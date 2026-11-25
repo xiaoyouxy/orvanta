@@ -12,10 +12,12 @@ import {
   getStaticIPStatusVariant,
   getSupportedOperations,
   isInstanceRenewable,
+  isProxyFormatProtocolMismatch,
   isStaticIPFulfillment,
   maskProxyString,
   parseStaticIPDelivery,
   resolveBatchRenewEligibility,
+  resolveInstanceProxyFormat,
 } from '../src/utils/staticIp.ts'
 import type { StaticIPCapabilities, StaticIPInstanceData, StaticIPRenewPlanData } from '../src/api/types.ts'
 
@@ -130,6 +132,44 @@ test('maskProxyString hides password while preserving format and username', () =
   assert.equal(maskProxyString(item, 'colon'), '198.51.100.25:1080:bob:••••••••')
   assert.equal(maskProxyString(item, 'http'), 'http://bob:••••••••@198.51.100.25:1080')
   assert.equal(maskProxyString(item, 'socks5'), 'socks5://bob:••••••••@198.51.100.25:1080')
+})
+
+test('resolveInstanceProxyFormat resolves auto mode by instance protocol and respects explicit modes', () => {
+  assert.equal(resolveInstanceProxyFormat('auto', 'socks5'), 'socks5')
+  assert.equal(resolveInstanceProxyFormat('auto', 'SOCKS5'), 'socks5')
+  assert.equal(resolveInstanceProxyFormat('auto', ' socks5h '), 'socks5')
+  assert.equal(resolveInstanceProxyFormat('auto', 'http'), 'http')
+  assert.equal(resolveInstanceProxyFormat('auto', 'HTTP'), 'http')
+  assert.equal(resolveInstanceProxyFormat('auto', 'https'), 'http')
+  assert.equal(resolveInstanceProxyFormat('auto', 'http/socks5'), 'colon')
+  assert.equal(resolveInstanceProxyFormat('auto', 'SOCKS5+HTTP'), 'colon')
+  assert.equal(resolveInstanceProxyFormat('auto', ''), 'colon')
+  assert.equal(resolveInstanceProxyFormat('auto', null), 'colon')
+  assert.equal(resolveInstanceProxyFormat('auto', undefined), 'colon')
+  assert.equal(resolveInstanceProxyFormat('auto', 'wireguard'), 'colon')
+
+  assert.equal(resolveInstanceProxyFormat('colon', 'socks5'), 'colon')
+  assert.equal(resolveInstanceProxyFormat('http', 'socks5'), 'http')
+  assert.equal(resolveInstanceProxyFormat('socks5', 'http'), 'socks5')
+})
+
+test('isProxyFormatProtocolMismatch flags only explicit single-protocol mismatches', () => {
+  assert.equal(isProxyFormatProtocolMismatch('http', 'socks5'), true)
+  assert.equal(isProxyFormatProtocolMismatch('http', 'SOCKS5'), true)
+  assert.equal(isProxyFormatProtocolMismatch('socks5', 'http'), true)
+  assert.equal(isProxyFormatProtocolMismatch('socks5', 'HTTPS'), true)
+
+  assert.equal(isProxyFormatProtocolMismatch('auto', 'socks5'), false)
+  assert.equal(isProxyFormatProtocolMismatch('auto', 'http'), false)
+  assert.equal(isProxyFormatProtocolMismatch('colon', 'socks5'), false)
+  assert.equal(isProxyFormatProtocolMismatch('colon', 'http'), false)
+  assert.equal(isProxyFormatProtocolMismatch('http', 'http'), false)
+  assert.equal(isProxyFormatProtocolMismatch('socks5', 'socks5'), false)
+  assert.equal(isProxyFormatProtocolMismatch('http', 'http/socks5'), false)
+  assert.equal(isProxyFormatProtocolMismatch('socks5', 'http/socks5'), false)
+  assert.equal(isProxyFormatProtocolMismatch('http', ''), false)
+  assert.equal(isProxyFormatProtocolMismatch('socks5', null), false)
+  assert.equal(isProxyFormatProtocolMismatch('http', 'unknown'), false)
 })
 
 test('parseStaticIPDelivery parses purchase, renew, and rejects non-static-ip fulfillments', () => {

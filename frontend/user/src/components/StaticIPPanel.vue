@@ -1,14 +1,24 @@
 <template>
-  <div class="space-y-4">
+  <div class="space-y-4" :class="selectedIds.length > 0 ? 'pb-24' : ''">
     <PanelHeading
       :title="t('staticIp.title')"
       :description="t('staticIp.subtitle')"
       :icon="Globe"
     >
       <template #actions>
-        <Badge variant="neutral" size="sm" class="rounded-full">
-          {{ t('staticIp.pageInfo', { page: pagination.page, total: pagination.total_page }) }}
+        <Badge variant="neutral" size="sm" class="rounded-full font-mono tabular-nums">
+          {{ headerSummaryText }}
         </Badge>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="loading"
+          @click="refreshCurrentPage"
+        >
+          <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
+          {{ t('staticIp.filters.refresh') }}
+        </Button>
       </template>
     </PanelHeading>
 
@@ -20,59 +30,62 @@
       <AlertDescription>{{ panelAlert.message }}</AlertDescription>
     </Alert>
 
-    <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <StatCard
-        :label="t('staticIp.stats.total')"
-        :value="pagination.total"
-        :icon="Globe"
-        tone="info"
-        mono
-      />
-      <StatCard
-        :label="t('staticIp.stats.active')"
-        :value="activeCount"
-        :icon="CheckCircle2"
-        tone="success"
-        mono
-      />
-      <StatCard
-        :label="t('staticIp.stats.expiringSoon')"
-        :value="expiringSoonCount"
-        :icon="Clock"
-        tone="warning"
-        mono
-      />
-      <StatCard
-        :label="t('staticIp.stats.expired')"
-        :value="expiredCount"
-        :icon="AlertTriangle"
-        tone="neutral"
-        mono
-      />
+    <div
+      class="grid grid-cols-2 gap-2.5 lg:grid-cols-4"
+      role="tablist"
+      :aria-label="t('staticIp.filters.status')"
+    >
+      <button
+        v-for="tab in PRIMARY_STATUS_TABS"
+        :key="tab.status || 'all'"
+        type="button"
+        role="tab"
+        :aria-selected="filters.status === tab.status"
+        class="rounded-2xl border bg-card px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition-all cursor-pointer hover:bg-secondary/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        :class="filters.status === tab.status ? 'static-ip-tab-active' : ''"
+        @click="selectStatusTab(tab.status)"
+      >
+        <span class="flex min-w-0 items-center gap-2">
+          <span class="h-2 w-2 shrink-0 rounded-full" :class="tab.dotClass" />
+          <span
+            class="truncate text-xs transition-colors"
+            :class="filters.status === tab.status ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground'"
+          >
+            {{ t(tab.labelKey) }}
+          </span>
+        </span>
+        <span class="font-mono text-base font-bold tabular-nums text-foreground">
+          {{ summaryCounts[tab.countKey] }}
+        </span>
+      </button>
     </div>
 
-    <div class="rounded-2xl border bg-card p-4 shadow-sm">
-      <div class="flex flex-col gap-3 lg:flex-row lg:items-end">
-        <div class="w-full lg:max-w-sm">
-          <Label class="mb-1 block text-xs font-semibold text-muted-foreground">
-            {{ t('staticIp.filters.keyword') }}
-          </Label>
+    <div class="rounded-2xl border bg-card p-3 shadow-sm space-y-2.5">
+      <div class="flex flex-col gap-2.5 lg:flex-row lg:items-center">
+        <div class="relative flex-1 min-w-0">
+          <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             v-model="filters.keyword"
             type="text"
             :placeholder="t('staticIp.filters.keywordPlaceholder')"
-            class="h-11"
+            class="h-9 pl-9 pr-8 text-sm"
             @input="handleKeywordInput"
             @keyup.enter="applyFilters"
           />
+          <button
+            v-if="filters.keyword"
+            type="button"
+            class="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground cursor-pointer"
+            :aria-label="t('staticIp.actions.clearSearch')"
+            @click="clearKeyword"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
         </div>
 
-        <div class="w-full lg:w-52">
-          <Label class="mb-1 block text-xs font-semibold text-muted-foreground">
-            {{ t('staticIp.filters.status') }}
-          </Label>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
           <Select v-model="statusProxy">
-            <SelectTrigger class="h-11 w-full">
+            <SelectTrigger class="h-9 w-36 text-xs" :aria-label="t('staticIp.filters.status')">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -85,87 +98,62 @@
               </SelectItem>
             </SelectContent>
           </Select>
-        </div>
 
-        <div class="flex w-full flex-wrap items-center gap-2 lg:w-auto">
-          <Button type="button" class="h-11 font-bold" @click="applyFilters">
-            {{ t('staticIp.filters.search') }}
+          <Button
+            v-if="hasActiveFilters"
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="h-9 text-xs text-muted-foreground"
+            @click="resetFilters"
+          >
+            {{ t('staticIp.actions.resetFilters') }}
           </Button>
-          <Button type="button" variant="outline" class="h-11 font-semibold" @click="resetFilters">
-            {{ t('staticIp.filters.reset') }}
-          </Button>
-          <Button type="button" variant="outline" class="h-11 font-semibold" :disabled="loading" @click="refreshCurrentPage">
-            <RefreshCw class="h-4 w-4" :class="loading ? 'animate-spin' : ''" />
-            {{ t('staticIp.filters.refresh') }}
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-9 text-xs"
+            :disabled="renewablePageInstances.length === 0"
+            @click="selectAllSameConnectionRenewable"
+          >
+            {{ t('staticIp.actions.selectAllRenewable') }}
           </Button>
         </div>
       </div>
-    </div>
 
-    <div class="rounded-2xl border bg-card p-4 shadow-sm space-y-3">
-      <div class="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-xs font-semibold text-muted-foreground">{{ t('staticIp.formats.label') }}:</span>
-          <div class="inline-flex rounded-lg border bg-secondary/50 p-0.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <span class="shrink-0 text-xs font-semibold text-muted-foreground">
+            {{ t('staticIp.formats.copyFormatLabel') }}
+          </span>
+          <div class="inline-flex max-w-full items-center overflow-x-auto whitespace-nowrap rounded-lg border bg-secondary/50 p-0.5">
             <button
               v-for="fmt in formatOptions"
               :key="fmt.value"
               type="button"
-              class="rounded-md px-2.5 py-1 font-mono text-xs font-medium transition-colors"
-              :class="selectedFormat === fmt.value
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground'"
-              @click="selectedFormat = fmt.value"
+              class="shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer"
+              :class="[
+                fmt.value === 'auto' ? '' : 'font-mono',
+                selectedFormatMode === fmt.value
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              ]"
+              @click="selectedFormatMode = fmt.value"
             >
               {{ fmt.label }}
             </button>
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="renewablePageInstances.length === 0"
-            @click="selectAllSameConnectionRenewable"
-          >
-            {{ t('staticIp.actions.selectAllRenewable') }}
-          </Button>
-          <Button
-            v-if="selectedIds.length > 0"
-            type="button"
-            variant="ghost"
-            size="sm"
-            @click="clearSelection"
-          >
-            {{ t('staticIp.actions.clearSelection') }}
-          </Button>
-          <Badge v-if="selectedIds.length > 0" variant="info" size="sm">
-            {{ t('staticIp.batch.selectedCount', { count: selectedIds.length }) }}
-          </Badge>
-          <Button
-            type="button"
-            size="sm"
-            class="font-semibold"
-            :disabled="!batchEligibility.eligible"
-            @click="openBatchRenewModal"
-          >
-            <RotateCw class="h-3.5 w-3.5" />
-            {{ t('staticIp.actions.batchRenew') }}
-          </Button>
-        </div>
-      </div>
-
-      <div
-        v-if="selectedInstances.length > 0 && !batchEligibility.eligible && batchEligibility.reason"
-        class="rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs font-medium text-warning"
-      >
-        {{ t(`staticIp.batch.reasons.${batchEligibility.reason}`) }}
+        <span class="text-[11px] text-muted-foreground">
+          {{ t('staticIp.formats.copyFormatHint') }}
+        </span>
       </div>
     </div>
 
-    <div v-if="loading" class="space-y-4">
+    <div v-if="loading" class="space-y-3">
       <div v-for="i in 3" :key="i" class="h-36 animate-pulse rounded-2xl border bg-muted"></div>
     </div>
 
@@ -174,19 +162,19 @@
       icon="inbox"
       :title="hasActiveFilters ? t('staticIp.messages.emptyFiltered') : t('staticIp.messages.empty')"
       :description="hasActiveFilters ? t('staticIp.messages.emptyFilteredDesc') : t('staticIp.messages.emptyDesc')"
-      :action-label="hasActiveFilters ? t('staticIp.filters.reset') : t('staticIp.actions.browseProducts')"
+      :action-label="hasActiveFilters ? t('staticIp.actions.resetFilters') : t('staticIp.actions.browseProducts')"
       :action-to="hasActiveFilters ? undefined : '/products'"
       @action="resetFilters"
     />
 
-    <div v-else class="space-y-4">
+    <div v-else class="space-y-3">
       <div
         v-for="inst in instances"
         :key="inst.id"
-        class="rounded-2xl border bg-card p-5 shadow-sm transition-colors"
-        :class="isSelected(inst.id) ? 'border-primary/50 ring-1 ring-primary/20' : ''"
+        class="rounded-2xl border bg-card p-4 sm:p-5 shadow-sm transition-all"
+        :class="isSelected(inst.id) ? 'static-ip-card-selected' : ''"
       >
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
           <div class="flex items-start gap-3 min-w-0">
             <div class="pt-0.5">
               <Checkbox
@@ -196,6 +184,7 @@
                 @update:model-value="toggleSelection(inst.id, $event === true)"
               />
             </div>
+
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-mono text-base font-bold text-foreground break-all">
@@ -204,90 +193,177 @@
                 <Badge :variant="getStaticIPStatusVariant(inst.status)" size="sm">
                   {{ statusLabel(inst.status) }}
                 </Badge>
-                <Badge v-if="inst.protocol" variant="neutral" size="xs" class="font-mono uppercase">
-                  {{ inst.protocol }}
-                </Badge>
-                <Badge v-if="inst.mbps > 0" variant="info" size="xs">
-                  {{ t('staticIp.fields.bandwidthValue', { mbps: inst.mbps }) }}
-                </Badge>
               </div>
 
-              <div class="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                 <span class="inline-flex items-center gap-1">
                   <MapPin class="h-3.5 w-3.5 shrink-0" />
                   {{ formatStaticIPRegion(inst) }}
                 </span>
-                <span v-if="inst.host || inst.port" class="font-mono">
-                  {{ t('staticIp.fields.hostPort') }}: {{ hostPortText(inst) }}
-                </span>
-                <span v-if="inst.order_no">
-                  {{ t('staticIp.fields.orderNo') }}:
-                  <RouterLink
-                    :to="`/orders/${inst.order_no}`"
-                    class="font-mono font-medium text-primary hover:underline"
-                  >
-                    {{ inst.order_no }}
-                  </RouterLink>
-                </span>
+                <template v-if="inst.protocol">
+                  <span aria-hidden="true" class="opacity-40">·</span>
+                  <span class="font-mono font-medium uppercase text-foreground/80">
+                    {{ inst.protocol }}
+                  </span>
+                </template>
+                <template v-if="inst.mbps > 0">
+                  <span aria-hidden="true" class="opacity-40">·</span>
+                  <span class="font-mono">
+                    {{ t('staticIp.fields.bandwidthValue', { mbps: inst.mbps }) }}
+                  </span>
+                </template>
               </div>
             </div>
           </div>
 
-          <div class="flex flex-col items-start gap-1 sm:items-end shrink-0">
-            <Badge
-              v-if="inst.expire_at"
-              :variant="countdownVariant(inst.expire_at)"
-              size="sm"
-            >
+          <div
+            v-if="inst.expire_at"
+            class="flex flex-row flex-wrap items-center gap-2 sm:flex-col sm:items-end sm:gap-1 sm:text-right shrink-0"
+          >
+            <Badge :variant="countdownVariant(inst.expire_at)" size="sm">
               <Clock class="h-3 w-3" />
               {{ countdownLabel(inst.expire_at) }}
             </Badge>
-            <div v-if="inst.expire_at" class="text-xs text-muted-foreground">
-              {{ t('staticIp.fields.expireAt') }}:
-              <span class="font-mono text-foreground">{{ formatDate(inst.expire_at) }}</span>
+            <span class="font-mono text-xs text-muted-foreground">
+              {{ formatCompactDate(inst.expire_at) }}
+            </span>
+          </div>
+        </div>
+
+        <template v-if="hasProxyString(inst)">
+          <div class="mt-3 rounded-xl border bg-secondary/45 p-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <code class="min-w-0 flex-1 break-all px-1.5 py-0.5 font-mono text-xs text-foreground select-all">
+              {{ displayProxyString(inst) }}
+            </code>
+
+            <div class="flex items-center justify-end gap-1.5 shrink-0">
+              <Button
+                v-if="inst.password"
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                class="text-muted-foreground hover:text-foreground"
+                :title="revealedPasswords[inst.id] ? t('staticIp.actions.hidePassword') : t('staticIp.actions.showPassword')"
+                :aria-label="revealedPasswords[inst.id] ? t('staticIp.actions.hidePassword') : t('staticIp.actions.showPassword')"
+                @click="togglePassword(inst.id)"
+              >
+                <EyeOff v-if="revealedPasswords[inst.id]" class="h-3.5 w-3.5" />
+                <Eye v-else class="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                type="button"
+                size="sm"
+                class="h-8 px-3 text-xs font-semibold"
+                :class="copiedId === inst.id ? 'bg-success text-white hover:bg-success/90' : ''"
+                @click="handleCopyProxy(inst)"
+              >
+                <Check v-if="copiedId === inst.id" class="h-3.5 w-3.5" />
+                <Copy v-else class="h-3.5 w-3.5" />
+                {{ copiedId === inst.id ? t('staticIp.actions.copied') : t('staticIp.actions.copyConnection') }}
+              </Button>
             </div>
-            <div v-if="inst.last_synced_at" class="text-[11px] text-muted-foreground">
-              {{ t('staticIp.fields.lastSyncedAt') }}:
-              <span class="font-mono">{{ formatDate(inst.last_synced_at) }}</span>
-            </div>
+          </div>
+
+          <p
+            v-if="isProxyFormatProtocolMismatch(selectedFormatMode, inst.protocol)"
+            class="mt-1.5 flex items-center gap-1.5 text-[11px] text-warning"
+          >
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {{
+                t('staticIp.formats.protocolMismatch', {
+                  format: selectedFormatLabel,
+                  protocol: (inst.protocol || '').toUpperCase(),
+                })
+              }}
+            </span>
+          </p>
+        </template>
+
+        <div class="mt-3 pt-2.5 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-3 text-xs">
+            <RouterLink
+              v-if="inst.order_no"
+              :to="`/orders/${inst.order_no}`"
+              class="font-mono font-medium text-muted-foreground transition-colors hover:text-primary hover:underline"
+            >
+              {{ inst.order_no }}
+            </RouterLink>
+
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+              :aria-expanded="Boolean(expandedIds[inst.id])"
+              @click="toggleDetails(inst.id)"
+            >
+              <span>
+                {{ expandedIds[inst.id] ? t('staticIp.actions.hideDetails') : t('staticIp.actions.showDetails') }}
+              </span>
+              <ChevronUp v-if="expandedIds[inst.id]" class="h-3.5 w-3.5" />
+              <ChevronDown v-else class="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              class="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+              :disabled="Boolean(syncingIds[inst.id])"
+              @click="handleSyncInstance(inst)"
+            >
+              <RefreshCw class="h-3.5 w-3.5" :class="syncingIds[inst.id] ? 'animate-spin' : ''" />
+              {{ syncingIds[inst.id] ? t('staticIp.actions.syncing') : t('staticIp.actions.sync') }}
+            </Button>
+
+            <template v-if="isInstanceRenewable(inst)">
+              <Button
+                v-if="isRenewUrgent(inst)"
+                type="button"
+                size="sm"
+                class="h-8 bg-warning text-white hover:bg-warning/90 font-semibold text-xs"
+                @click="openSingleRenewModal(inst)"
+              >
+                <RotateCw class="h-3.5 w-3.5" />
+                {{ t('staticIp.actions.renewNow') }}
+              </Button>
+              <Button
+                v-else
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-8 font-medium text-xs"
+                @click="openSingleRenewModal(inst)"
+              >
+                <RotateCw class="h-3.5 w-3.5" />
+                {{ t('staticIp.actions.renew') }}
+              </Button>
+            </template>
+
+            <span v-else class="text-xs text-muted-foreground">
+              {{ t('staticIp.batch.nonRenewable') }}
+            </span>
           </div>
         </div>
 
         <div
-          v-if="formatProxyString(inst, selectedFormat)"
-          class="mt-3.5 flex flex-wrap items-center gap-1.5 rounded-xl border bg-secondary/40 p-2.5"
+          v-if="expandedIds[inst.id]"
+          class="mt-2.5 rounded-xl bg-secondary/45 px-3 py-2.5 text-xs space-y-2"
         >
-          <code class="min-w-0 flex-1 break-all px-1 font-mono text-xs text-foreground select-all">
-            {{ displayProxyString(inst) }}
-          </code>
-          <Button
-            v-if="inst.password"
-            type="button"
-            variant="ghost"
-            size="sm"
-            class="h-8 px-2 text-muted-foreground hover:text-foreground"
-            :title="revealedPasswords[inst.id] ? t('staticIp.actions.hidePassword') : t('staticIp.actions.showPassword')"
-            :aria-label="revealedPasswords[inst.id] ? t('staticIp.actions.hidePassword') : t('staticIp.actions.showPassword')"
-            @click="togglePassword(inst.id)"
-          >
-            <EyeOff v-if="revealedPasswords[inst.id]" class="h-3.5 w-3.5" />
-            <Eye v-else class="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            class="h-8 px-2.5 text-xs"
-            @click="handleCopyProxy(inst)"
-          >
-            <Check v-if="copiedId === inst.id" class="h-3.5 w-3.5 text-success" />
-            <Copy v-else class="h-3.5 w-3.5" />
-            {{ copiedId === inst.id ? t('staticIp.actions.copied') : t('staticIp.actions.copy') }}
-          </Button>
-        </div>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-muted-foreground">
+            <span>
+              {{ t('staticIp.fields.hostPort') }}:
+              <span class="font-mono text-foreground">{{ hostPortText(inst) }}</span>
+            </span>
+            <span v-if="inst.last_synced_at">
+              {{ t('staticIp.fields.lastSyncedAt') }}:
+              <span class="font-mono text-foreground">{{ formatDate(inst.last_synced_at) }}</span>
+            </span>
+          </div>
 
-        <div class="mt-3.5 flex flex-col gap-3 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="flex flex-wrap items-center gap-1.5">
+          <div v-if="visibleCapabilities(inst).length > 0" class="flex flex-wrap items-center gap-1.5">
             <Badge
               v-for="cap in visibleCapabilities(inst)"
               :key="cap"
@@ -296,38 +372,6 @@
             >
               {{ t(`staticIp.capabilities.${cap}`) }}
             </Badge>
-            <Badge
-              v-if="!isInstanceRenewable(inst)"
-              variant="neutral"
-              size="xs"
-              class="opacity-75"
-            >
-              {{ t('staticIp.batch.nonRenewable') }}
-            </Badge>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              :disabled="Boolean(syncingIds[inst.id])"
-              @click="handleSyncInstance(inst)"
-            >
-              <RefreshCw class="h-3.5 w-3.5" :class="syncingIds[inst.id] ? 'animate-spin' : ''" />
-              {{ syncingIds[inst.id] ? t('staticIp.actions.syncing') : t('staticIp.actions.sync') }}
-            </Button>
-
-            <Button
-              v-if="isInstanceRenewable(inst)"
-              type="button"
-              size="sm"
-              class="font-semibold"
-              @click="openSingleRenewModal(inst)"
-            >
-              <RotateCw class="h-3.5 w-3.5" />
-              {{ t('staticIp.actions.renew') }}
-            </Button>
           </div>
         </div>
       </div>
@@ -340,6 +384,60 @@
       :scroll-top="false"
       @change-page="changePage"
     />
+
+    <Transition name="fade">
+      <div
+        v-if="selectedIds.length > 0"
+        class="fixed inset-x-3 bottom-4 z-40 mx-auto max-w-2xl rounded-2xl border bg-card/95 p-3 shadow-2xl backdrop-blur-md space-y-2"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <Badge variant="info" size="sm">
+              {{ t('staticIp.batch.selectedCount', { count: selectedIds.length }) }}
+            </Badge>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 text-xs"
+              :disabled="renewablePageInstances.length === 0"
+              @click="selectAllSameConnectionRenewable"
+            >
+              {{ t('staticIp.actions.selectAllRenewable') }}
+            </Button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              class="h-8 text-xs"
+              @click="clearSelection"
+            >
+              {{ t('staticIp.actions.clearSelection') }}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              class="h-8 font-semibold text-xs"
+              :disabled="!batchEligibility.eligible"
+              @click="openBatchRenewModal"
+            >
+              <RotateCw class="h-3.5 w-3.5" />
+              {{ t('staticIp.actions.batchRenew') }}
+            </Button>
+          </div>
+        </div>
+
+        <div
+          v-if="!batchEligibility.eligible && batchEligibility.reason"
+          class="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs font-medium text-warning"
+        >
+          {{ t(`staticIp.batch.reasons.${batchEligibility.reason}`) }}
+        </div>
+      </div>
+    </Transition>
 
     <Teleport to="body">
       <Transition name="fade">
@@ -494,7 +592,8 @@ import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
   Check,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Eye,
@@ -503,6 +602,7 @@ import {
   MapPin,
   RefreshCw,
   RotateCw,
+  Search,
   X,
 } from 'lucide-vue-next'
 import { staticIPAPI, type StaticIPInstanceData, type StaticIPRenewPlanData } from '../api'
@@ -518,9 +618,11 @@ import {
   getStaticIPStatusVariant,
   getSupportedOperations,
   isInstanceRenewable,
+  isProxyFormatProtocolMismatch,
   maskProxyString,
   resolveBatchRenewEligibility,
-  type ProxyFormat,
+  resolveInstanceProxyFormat,
+  type ProxyCopyFormatMode,
   type StaticIPBadgeVariant,
   type StaticIPCapabilityKey,
 } from '../utils/staticIp'
@@ -529,12 +631,33 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import EmptyState from './EmptyState.vue'
 import PaginationNav from './PaginationNav.vue'
 import PanelHeading from './shared/PanelHeading.vue'
-import StatCard from './shared/StatCard.vue'
+
+type PrimaryStatusTab = '' | 'active' | 'expiring_soon' | 'expired'
+
+interface SummaryCounts {
+  total: number
+  active: number
+  expiringSoon: number
+  expired: number
+}
+
+interface StatusTabDescriptor {
+  status: PrimaryStatusTab
+  labelKey: string
+  countKey: keyof SummaryCounts
+  dotClass: string
+}
+
+const PRIMARY_STATUS_TABS: readonly StatusTabDescriptor[] = [
+  { status: '', labelKey: 'staticIp.stats.total', countKey: 'total', dotClass: 'bg-primary' },
+  { status: 'active', labelKey: 'staticIp.stats.active', countKey: 'active', dotClass: 'bg-success' },
+  { status: 'expiring_soon', labelKey: 'staticIp.stats.expiringSoon', countKey: 'expiringSoon', dotClass: 'bg-warning' },
+  { status: 'expired', labelKey: 'staticIp.stats.expired', countKey: 'expired', dotClass: 'bg-destructive' },
+]
 
 const router = useRouter()
 const { t } = useI18n()
@@ -542,10 +665,12 @@ const { t } = useI18n()
 const loading = ref(true)
 const instances = ref<StaticIPInstanceData[]>([])
 const pagination = ref({ page: 1, page_size: 20, total: 0, total_page: 1 })
+const summaryCounts = ref<SummaryCounts>({ total: 0, active: 0, expiringSoon: 0, expired: 0 })
 const filters = reactive({ keyword: '', status: '' })
 const panelAlert = ref<PageAlert | null>(null)
-const selectedFormat = ref<ProxyFormat>('colon')
+const selectedFormatMode = ref<ProxyCopyFormatMode>('auto')
 const revealedPasswords = ref<Record<number, boolean>>({})
+const expandedIds = ref<Record<number, boolean>>({})
 const syncingIds = ref<Record<number, boolean>>({})
 const copiedId = ref<number | null>(null)
 const selectedIds = ref<number[]>([])
@@ -569,17 +694,29 @@ const statusOptions = computed(() => [
   { value: 'released', label: t('staticIp.status.released') },
 ])
 
-const formatOptions = computed<Array<{ value: ProxyFormat; label: string }>>(() => [
+const formatOptions = computed<Array<{ value: ProxyCopyFormatMode; label: string }>>(() => [
+  { value: 'auto', label: t('staticIp.formats.auto') },
   { value: 'colon', label: t('staticIp.formats.colon') },
   { value: 'http', label: t('staticIp.formats.http') },
   { value: 'socks5', label: t('staticIp.formats.socks5') },
 ])
 
+const selectedFormatLabel = computed(
+  () => formatOptions.value.find((opt) => opt.value === selectedFormatMode.value)?.label ?? selectedFormatMode.value,
+)
+
 const hasActiveFilters = computed(() => Boolean(filters.keyword.trim() || filters.status))
 
-const activeCount = computed(() => instances.value.filter((i) => i.status === 'active').length)
-const expiringSoonCount = computed(() => instances.value.filter((i) => i.status === 'expiring_soon').length)
-const expiredCount = computed(() => instances.value.filter((i) => i.status === 'expired').length)
+const headerSummaryText = computed(() => {
+  if (pagination.value.total_page > 1) {
+    return t('staticIp.totalSummary', {
+      total: pagination.value.total,
+      page: pagination.value.page,
+      totalPage: pagination.value.total_page,
+    })
+  }
+  return t('staticIp.delivery.itemCount', { count: pagination.value.total })
+})
 
 const renewablePageInstances = computed(() => instances.value.filter((i) => isInstanceRenewable(i)))
 
@@ -599,9 +736,19 @@ const renewTotalAmount = computed(() => {
   return calculateRenewTotalAmount(selectedRenewPlan.value.price_amount, renewModalInstances.value.length)
 })
 
+const refreshSummaryFromUnfilteredPage = () => {
+  summaryCounts.value = {
+    total: pagination.value.total,
+    active: instances.value.filter((i) => i.status === 'active').length,
+    expiringSoon: instances.value.filter((i) => i.status === 'expiring_soon').length,
+    expired: instances.value.filter((i) => i.status === 'expired').length,
+  }
+}
+
 const loadInstances = async (page = 1) => {
   loading.value = true
   panelAlert.value = null
+  const isUnfiltered = !filters.status && !filters.keyword.trim()
   try {
     const response = await staticIPAPI.list({
       page,
@@ -612,6 +759,9 @@ const loadInstances = async (page = 1) => {
     instances.value = Array.isArray(response.data.data) ? response.data.data : []
     if (response.data.pagination) {
       pagination.value = response.data.pagination
+    }
+    if (isUnfiltered) {
+      refreshSummaryFromUnfilteredPage()
     }
     const validIds = new Set(instances.value.map((item) => item.id))
     selectedIds.value = selectedIds.value.filter((id) => validIds.has(id))
@@ -629,20 +779,42 @@ const loadInstances = async (page = 1) => {
 const debouncedLoadInstances = debounceAsync(loadInstances, 300)
 
 const handleKeywordInput = () => debouncedLoadInstances(1)
-const applyFilters = () => loadInstances(1)
+const applyFilters = () => {
+  debouncedLoadInstances.cancel()
+  loadInstances(1)
+}
 const refreshCurrentPage = () => loadInstances(pagination.value.page)
+
+const clearKeyword = () => {
+  filters.keyword = ''
+  debouncedLoadInstances.cancel()
+  loadInstances(1)
+}
+
+const selectStatusTab = (status: PrimaryStatusTab) => {
+  if (filters.status === status) return
+  filters.status = status
+  selectedIds.value = []
+  debouncedLoadInstances.cancel()
+  loadInstances(1)
+}
 
 const resetFilters = () => {
   filters.keyword = ''
   filters.status = ''
   selectedIds.value = []
+  debouncedLoadInstances.cancel()
   loadInstances(1)
 }
 
 const statusProxy = computed({
   get: () => filters.status || 'all',
   set: (value: string) => {
-    filters.status = value === 'all' ? '' : value
+    const next = value === 'all' ? '' : value
+    if (filters.status === next) return
+    filters.status = next
+    selectedIds.value = []
+    debouncedLoadInstances.cancel()
     loadInstances(1)
   },
 })
@@ -678,6 +850,9 @@ const clearSelection = () => {
   selectedIds.value = []
 }
 
+const isRenewUrgent = (inst: StaticIPInstanceData) =>
+  inst.status === 'expiring_soon' || inst.status === 'expired'
+
 const statusLabel = (status?: string) => {
   if (!status) return '-'
   const key = `staticIp.status.${status}`
@@ -695,6 +870,19 @@ const formatDate = (raw?: string | null) => {
   const date = new Date(raw)
   if (Number.isNaN(date.getTime())) return raw
   return date.toLocaleString()
+}
+
+const formatCompactDate = (raw?: string | null) => {
+  if (!raw) return '-'
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return raw
+  return date.toLocaleString(undefined, {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 
 const formatMoney = (amount?: string, currency?: string) => {
@@ -726,11 +914,25 @@ const togglePassword = (id: number) => {
   }
 }
 
-const displayProxyString = (inst: StaticIPInstanceData) => {
-  if (revealedPasswords.value[inst.id]) {
-    return formatProxyString(inst, selectedFormat.value)
+const toggleDetails = (id: number) => {
+  expandedIds.value = {
+    ...expandedIds.value,
+    [id]: !expandedIds.value[id],
   }
-  return maskProxyString(inst, selectedFormat.value)
+}
+
+const resolvedFormatFor = (inst: StaticIPInstanceData) =>
+  resolveInstanceProxyFormat(selectedFormatMode.value, inst.protocol)
+
+const hasProxyString = (inst: StaticIPInstanceData) =>
+  Boolean(formatProxyString(inst, resolvedFormatFor(inst)))
+
+const displayProxyString = (inst: StaticIPInstanceData) => {
+  const format = resolvedFormatFor(inst)
+  if (revealedPasswords.value[inst.id]) {
+    return formatProxyString(inst, format)
+  }
+  return maskProxyString(inst, format)
 }
 
 const visibleCapabilities = (inst: StaticIPInstanceData): StaticIPCapabilityKey[] => {
@@ -739,7 +941,7 @@ const visibleCapabilities = (inst: StaticIPInstanceData): StaticIPCapabilityKey[
 }
 
 const handleCopyProxy = async (inst: StaticIPInstanceData) => {
-  const value = formatProxyString(inst, selectedFormat.value)
+  const value = formatProxyString(inst, resolvedFormatFor(inst))
   if (!value) return
   try {
     await copyText(value)
@@ -764,6 +966,9 @@ const handleSyncInstance = async (inst: StaticIPInstanceData) => {
     const updated = response.data.data
     if (updated) {
       instances.value = instances.value.map((item) => (item.id === inst.id ? updated : item))
+      if (!filters.status && !filters.keyword.trim()) {
+        refreshSummaryFromUnfilteredPage()
+      }
     }
     panelAlert.value = {
       level: 'success',
@@ -848,6 +1053,21 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.static-ip-tab-active {
+  background-color: color-mix(in srgb, var(--ui-accent) 6%, var(--ui-bg-elevated));
+  outline: 2px solid var(--ui-accent);
+  outline-offset: -2px;
+}
+
+.static-ip-tab-active:focus-visible {
+  outline-offset: 2px;
+}
+
+.static-ip-card-selected {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: -2px;
+}
+
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity 0.2s ease;

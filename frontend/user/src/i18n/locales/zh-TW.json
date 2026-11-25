@@ -1786,6 +1786,7 @@
     "title": "我的靜態 IP",
     "subtitle": "查看已購代理資產、一鍵複製連線字串並按需同步或續費",
     "pageInfo": "第 {page} / {total} 頁",
+    "totalSummary": "共 {total} 個 · 第 {page}/{totalPage} 頁",
     "status": {
       "all": "全部狀態",
       "provisioning": "開通中",
@@ -1811,9 +1812,13 @@
     },
     "formats": {
       "label": "連線格式",
+      "copyFormatLabel": "複製格式",
+      "copyFormatHint": "僅切換複製文字格式，不改變實例伺服器端協定",
+      "auto": "依協定",
       "colon": "host:port:user:pass",
       "http": "http://",
-      "socks5": "socks5://"
+      "socks5": "socks5://",
+      "protocolMismatch": "目前僅切換為 {format} 複製格式，該實例實際協定為 {protocol}"
     },
     "fields": {
       "region": "地區",
@@ -1840,6 +1845,7 @@
     },
     "actions": {
       "copy": "複製",
+      "copyConnection": "複製連線",
       "copied": "已複製",
       "copyAll": "複製全部",
       "copiedAll": "已複製全部",
@@ -1848,9 +1854,14 @@
       "sync": "同步狀態",
       "syncing": "同步中...",
       "renew": "續費",
+      "renewNow": "立即續費",
       "batchRenew": "批次續費",
       "selectAllRenewable": "全選同連線可續費",
       "clearSelection": "清空選擇",
+      "showDetails": "主機與能力",
+      "hideDetails": "收起詳情",
+      "clearSearch": "清空搜尋",
+      "resetFilters": "重置篩選",
       "manageMyStaticIps": "管理我的靜態 IP",
       "viewOrder": "查看訂單",
       "browseProducts": "瀏覽商品"

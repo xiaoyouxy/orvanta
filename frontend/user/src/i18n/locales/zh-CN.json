@@ -1786,6 +1786,7 @@
     "title": "我的静态 IP",
     "subtitle": "查看已购代理资产、一键复制连接串并按需同步或续费",
     "pageInfo": "第 {page} / {total} 页",
+    "totalSummary": "共 {total} 个 · 第 {page}/{totalPage} 页",
     "status": {
       "all": "全部状态",
       "provisioning": "开通中",
@@ -1811,9 +1812,13 @@
     },
     "formats": {
       "label": "连接格式",
+      "copyFormatLabel": "复制格式",
+      "copyFormatHint": "仅切换复制文本格式，不改变实例服务端协议",
+      "auto": "按协议",
       "colon": "host:port:user:pass",
       "http": "http://",
-      "socks5": "socks5://"
+      "socks5": "socks5://",
+      "protocolMismatch": "当前仅切换为 {format} 复制格式，该实例实际协议为 {protocol}"
     },
     "fields": {
       "region": "地区",
@@ -1840,6 +1845,7 @@
     },
     "actions": {
       "copy": "复制",
+      "copyConnection": "复制连接",
       "copied": "已复制",
       "copyAll": "复制全部",
       "copiedAll": "已复制全部",
@@ -1848,9 +1854,14 @@
       "sync": "同步状态",
       "syncing": "同步中...",
       "renew": "续费",
+      "renewNow": "立即续费",
       "batchRenew": "批量续费",
       "selectAllRenewable": "全选同连接可续费",
       "clearSelection": "清空选择",
+      "showDetails": "主机与能力",
+      "hideDetails": "收起详情",
+      "clearSearch": "清空搜索",
+      "resetFilters": "重置筛选",
       "manageMyStaticIps": "管理我的静态 IP",
       "viewOrder": "查看订单",
       "browseProducts": "浏览商品"

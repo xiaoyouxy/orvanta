@@ -1786,6 +1786,7 @@
     "title": "My Static IPs",
     "subtitle": "View purchased proxy assets, copy credentials in one click, and sync or renew on demand",
     "pageInfo": "Page {page} / {total}",
+    "totalSummary": "{total} total · Page {page}/{totalPage}",
     "status": {
       "all": "All statuses",
       "provisioning": "Provisioning",
@@ -1811,9 +1812,13 @@
     },
     "formats": {
       "label": "Format",
+      "copyFormatLabel": "Copy format",
+      "copyFormatHint": "Changes copied text format only; does not alter instance protocol",
+      "auto": "By protocol",
       "colon": "host:port:user:pass",
       "http": "http://",
-      "socks5": "socks5://"
+      "socks5": "socks5://",
+      "protocolMismatch": "Copy format is set to {format}, while this instance uses {protocol}"
     },
     "fields": {
       "region": "Region",
@@ -1840,6 +1845,7 @@
     },
     "actions": {
       "copy": "Copy",
+      "copyConnection": "Copy",
       "copied": "Copied",
       "copyAll": "Copy All",
       "copiedAll": "Copied All",
@@ -1848,9 +1854,14 @@
       "sync": "Sync",
       "syncing": "Syncing...",
       "renew": "Renew",
+      "renewNow": "Renew Now",
       "batchRenew": "Batch Renew",
       "selectAllRenewable": "Select Renewable (Same Connection)",
       "clearSelection": "Clear Selection",
+      "showDetails": "Host & Capabilities",
+      "hideDetails": "Hide Details",
+      "clearSearch": "Clear search",
+      "resetFilters": "Reset filters",
       "manageMyStaticIps": "Manage My Static IPs",
       "viewOrder": "View Order",
       "browseProducts": "Browse Products"

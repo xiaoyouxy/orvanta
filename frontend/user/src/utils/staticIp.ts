@@ -9,6 +9,10 @@ import type {
 
 export type ProxyFormat = 'colon' | 'http' | 'socks5'
 
+export type ProxyCopyFormatMode = 'auto' | ProxyFormat
+
+type DetectedProtocol = 'http' | 'socks5' | 'mixed' | 'unknown'
+
 export type StaticIPBadgeVariant = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
 
 export type StaticIPExpiryState = 'expired' | 'expiring_soon' | 'active' | 'unknown'
@@ -88,6 +92,31 @@ function cleanStr(value: unknown): string {
 function formatUrlHostPort(host: string, port: string): string {
     const normalizedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
     return port ? `${normalizedHost}:${port}` : normalizedHost
+}
+
+function detectInstanceProtocol(protocol?: string | null): DetectedProtocol {
+    const normalized = cleanStr(protocol).toLowerCase()
+    if (!normalized) return 'unknown'
+    const hasSocks = normalized.includes('socks')
+    const hasHttp = normalized.includes('http')
+    if (hasSocks && hasHttp) return 'mixed'
+    if (hasSocks) return 'socks5'
+    if (hasHttp) return 'http'
+    return 'unknown'
+}
+
+export function resolveInstanceProxyFormat(mode: ProxyCopyFormatMode, protocol?: string | null): ProxyFormat {
+    if (mode !== 'auto') return mode
+    const detected = detectInstanceProtocol(protocol)
+    if (detected === 'socks5') return 'socks5'
+    if (detected === 'http') return 'http'
+    return 'colon'
+}
+
+export function isProxyFormatProtocolMismatch(mode: ProxyCopyFormatMode, protocol?: string | null): boolean {
+    if (mode !== 'http' && mode !== 'socks5') return false
+    const detected = detectInstanceProtocol(protocol)
+    return (mode === 'http' && detected === 'socks5') || (mode === 'socks5' && detected === 'http')
 }
 
 export function formatProxyString(item: ProxyEndpointLike | null | undefined, format: ProxyFormat): string {
