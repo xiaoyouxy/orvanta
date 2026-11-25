@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
@@ -21,6 +22,10 @@ func (s *Service) RetryManual(id uint) error {
 	}
 
 	if procOrder.Status != "failed" && procOrder.Status != "rejected" {
+		return procurementcontract.ErrStatusInvalid
+	}
+	// 上游已生成单号（如部分开通成功被挂起人工介入）严禁直接重新发起新采购，防止重复扣款。
+	if procOrder.UpstreamOrderID > 0 || strings.TrimSpace(procOrder.UpstreamOrderNo) != "" {
 		return procurementcontract.ErrStatusInvalid
 	}
 
@@ -74,7 +79,15 @@ func (s *Service) CancelManual(id uint) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if err := connection.CancelOrder(ctx, procOrder.UpstreamOrderID); err != nil {
+		reqNo := strings.TrimSpace(procOrder.ExternalReqNo)
+		if reqNo == "" {
+			reqNo = strings.TrimSpace(procOrder.LocalOrderNo)
+		}
+		if err := connection.CancelOrder(ctx, procurementcontract.UpstreamOrderRef{
+			OrderID:           procOrder.UpstreamOrderID,
+			OrderNo:           strings.TrimSpace(procOrder.UpstreamOrderNo),
+			DownstreamOrderNo: reqNo,
+		}); err != nil {
 			logger.Warnw("procurement_cancel_upstream_failed",
 				"procurement_order_id", procOrder.ID,
 				"upstream_order_id", procOrder.UpstreamOrderID,

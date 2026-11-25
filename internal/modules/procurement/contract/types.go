@@ -20,15 +20,43 @@ type ListFilter struct {
 }
 
 type Fulfillment struct {
-	Type         string
-	Status       string
-	Payload      string
-	DeliveryData jsonmap.JSON
-	DeliveredAt  *time.Time
+	Type             string
+	Status           string
+	Payload          string
+	DeliveryData     jsonmap.JSON
+	DeliveredAt      *time.Time
+	UpstreamAmount   string
+	UpstreamCurrency string
+	SuccessCount     int
+	FailedCount      int
+}
+
+type UpstreamOrderRef struct {
+	OrderID           uint
+	OrderNo           string
+	DownstreamOrderNo string
+}
+
+func (r UpstreamOrderRef) IsEmpty() bool {
+	return r.OrderID == 0 && r.OrderNo == ""
+}
+
+type UpstreamSKURef struct {
+	SKUID uint
+	Spec  jsonmap.JSON
+}
+
+type OperationSpec struct {
+	ConnectionID     uint
+	ActionType       string
+	TargetSpec       jsonmap.JSON
+	ExpectedQuantity int
 }
 
 type CreateOrderRequest struct {
 	SKUID             uint
+	UpstreamSpec      jsonmap.JSON
+	ActionType        string
 	Quantity          int
 	ManualFormData    jsonmap.JSON
 	DownstreamOrderNo string
@@ -54,17 +82,27 @@ type UpstreamOrder struct {
 	Amount         string
 	RefundedAmount string
 	Currency       string
+	ExpectedCount  int
+	SuccessCount   int
+	FailedCount    int
 	Fulfillment    *Fulfillment
 	RefundRecords  []jsonmap.JSON
 }
 
 type UpstreamConnection interface {
+	Protocol() string
 	CallbackURL() string
 	RetryMax() int
 	RetryIntervals() string
+	AllowNewPurchase() bool
+	AllowRenew() bool
+	SupportsWebhook() bool
+	IdempotentOnReqOrderNo() bool
 	CreateOrder(ctx context.Context, request CreateOrderRequest) (*CreateOrderResult, error)
-	GetOrder(ctx context.Context, orderID uint) (*UpstreamOrder, error)
-	CancelOrder(ctx context.Context, orderID uint) error
+	RenewOrder(ctx context.Context, request CreateOrderRequest) (*CreateOrderResult, error)
+	GetOrder(ctx context.Context, ref UpstreamOrderRef) (*UpstreamOrder, error)
+	FindOrderByReqNo(ctx context.Context, reqOrderNo string, submittedAt *time.Time) (*UpstreamOrder, error)
+	CancelOrder(ctx context.Context, ref UpstreamOrderRef) error
 }
 
 // UseCase 是支付、HTTP、上游回调与 Worker 共享的正式采购应用契约。

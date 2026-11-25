@@ -65,14 +65,21 @@ func (s *upstreamProviderStub) Open(uint) (reconciliationcontract.UpstreamOrderR
 }
 
 type upstreamReaderStub struct {
-	calls   int
-	details map[uint]reconciliationcontract.UpstreamOrder
+	calls     int
+	details   map[uint]reconciliationcontract.UpstreamOrder
+	byOrderNo map[string]reconciliationcontract.UpstreamOrder
 }
 
-func (s *upstreamReaderStub) Get(_ context.Context, orderID uint) (*reconciliationcontract.UpstreamOrder, error) {
+func (s *upstreamReaderStub) Get(_ context.Context, ref reconciliationcontract.UpstreamOrderRef) (*reconciliationcontract.UpstreamOrder, error) {
 	s.calls++
-	detail := s.details[orderID]
-	return &detail, nil
+	if ref.OrderID > 0 {
+		detail := s.details[ref.OrderID]
+		return &detail, nil
+	}
+	if detail, ok := s.byOrderNo[ref.OrderNo]; ok {
+		return &detail, nil
+	}
+	return &reconciliationcontract.UpstreamOrder{}, nil
 }
 
 type enqueuerStub struct{ jobIDs []uint }
@@ -145,5 +152,42 @@ func TestExecuteOpensUpstreamOnceAndPersistsMismatch(t *testing.T) {
 	}
 	if notifier.calls != 1 {
 		t.Fatalf("expected one mismatch notification, got %d", notifier.calls)
+	}
+}
+
+func TestExecuteReconcilesStringUpstreamOrderNoWithoutNumericID(t *testing.T) {
+	jobs := &jobRepositoryStub{job: &reconciliationdomain.Job{
+		ID: 2, ConnectionID: 8, Type: constants.ReconciliationTypeFull,
+		Status: constants.ReconciliationJobStatusPending,
+	}}
+	items := &itemRepositoryStub{}
+	upstreamOrders := &upstreamReaderStub{byOrderNo: map[string]reconciliationcontract.UpstreamOrder{
+		"IPD-20261125-001": {Status: "delivered", Amount: "12.50"},
+		"IPD-20261125-002": {Status: "delivered", Amount: "15.00"},
+	}}
+	upstreamProvider := &upstreamProviderStub{reader: upstreamOrders}
+	notifier := &notifierStub{}
+	svc := NewService(Options{
+		Jobs:  jobs,
+		Items: items,
+		Procurements: procurementReaderStub{orders: []reconciliationcontract.ProcurementOrder{
+			{ID: 31, UpstreamOrderID: 0, LocalOrderNo: "DJ-1", ExternalReqNo: "DJ-1", UpstreamOrderNo: "IPD-20261125-001", Status: constants.ProcurementStatusFulfilled, UpstreamAmount: money.FromDecimal(decimal.RequireFromString("12.50"))},
+			{ID: 32, UpstreamOrderID: 0, LocalOrderNo: "DJ-2", ExternalReqNo: "DJ-2", UpstreamOrderNo: "IPD-20261125-002", Status: constants.ProcurementStatusFulfilled, UpstreamAmount: money.FromDecimal(decimal.RequireFromString("12.50"))},
+			{ID: 33, UpstreamOrderID: 0, LocalOrderNo: "DJ-3", UpstreamOrderNo: "", Status: constants.ProcurementStatusPending},
+		}},
+		Upstream: upstreamProvider, Notifications: notifier,
+	})
+
+	if err := svc.Execute(context.Background(), 2); err != nil {
+		t.Fatalf("execute string-order reconciliation: %v", err)
+	}
+	if upstreamOrders.calls != 2 {
+		t.Fatalf("expected 2 string-order upstream checks (1 skipped), got %d", upstreamOrders.calls)
+	}
+	if jobs.job.TotalCount != 2 || jobs.job.MatchedCount != 1 || jobs.job.MismatchedCount != 1 {
+		t.Fatalf("unexpected job summary: %+v", jobs.job)
+	}
+	if len(items.created) != 1 || items.created[0].UpstreamOrderNo != "IPD-20261125-002" || items.created[0].MismatchType != constants.MismatchTypeAmount {
+		t.Fatalf("unexpected mismatch item: %+v", items.created)
 	}
 }

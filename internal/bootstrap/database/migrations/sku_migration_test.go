@@ -589,9 +589,12 @@ type procurementOrderIndexSchema struct {
 	ConnectionID    uint       `gorm:"index"`
 	LocalOrderID    uint       `gorm:"index"`
 	LocalOrderNo    string     `gorm:"index"`
+	ExternalReqNo   string     `gorm:"index"`
+	ActionType      string     `gorm:"index"`
 	UpstreamOrderNo string     `gorm:"index"`
 	Status          string     `gorm:"index"`
 	NextRetryAt     *time.Time `gorm:"index"`
+	SubmittedAt     *time.Time `gorm:"index"`
 	TraceID         string     `gorm:"index"`
 	CreatedAt       time.Time  `gorm:"index"`
 	UpdatedAt       time.Time  `gorm:"index"`

@@ -45,8 +45,12 @@ func (r *Reader) Open(connectionID uint) (reconciliationcontract.UpstreamOrderRe
 	return &session{adapter: adapter}, nil
 }
 
-func (s *session) Get(ctx context.Context, upstreamOrderID uint) (*reconciliationcontract.UpstreamOrder, error) {
-	detail, err := s.adapter.GetOrder(ctx, upstream.UpstreamOrderRef{OrderID: upstreamOrderID})
+func (s *session) Get(ctx context.Context, ref reconciliationcontract.UpstreamOrderRef) (*reconciliationcontract.UpstreamOrder, error) {
+	detail, err := s.adapter.GetOrder(ctx, upstream.UpstreamOrderRef{
+		OrderID:           ref.OrderID,
+		OrderNo:           ref.OrderNo,
+		DownstreamOrderNo: ref.DownstreamOrderNo,
+	})
 	if err != nil {
 		return nil, err
 	}

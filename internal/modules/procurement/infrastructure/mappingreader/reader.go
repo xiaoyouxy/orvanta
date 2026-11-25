@@ -37,3 +37,14 @@ func (r *SKUReader) FindUpstreamSKUID(skuID uint) (uint, bool, error) {
 	}
 	return mapping.UpstreamSKUID, true, nil
 }
+
+func (r *SKUReader) FindUpstreamSKU(skuID uint) (procurementcontract.UpstreamSKURef, bool, error) {
+	mapping, err := r.source.GetByLocalSKUID(skuID)
+	if err != nil || mapping == nil {
+		return procurementcontract.UpstreamSKURef{}, false, err
+	}
+	return procurementcontract.UpstreamSKURef{
+		SKUID: mapping.UpstreamSKUID,
+		Spec:  mapping.UpstreamSpec,
+	}, true, nil
+}

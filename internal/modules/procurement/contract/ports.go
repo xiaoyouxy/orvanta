@@ -31,6 +31,15 @@ type ProductMappingReader interface {
 
 type SKUMappingReader interface {
 	FindUpstreamSKUID(skuID uint) (upstreamSKUID uint, found bool, err error)
+	FindUpstreamSKU(skuID uint) (sku UpstreamSKURef, found bool, err error)
+}
+
+type OperationResolver interface {
+	ResolveForOrder(orderID uint) (*OperationSpec, bool, error)
+}
+
+type FulfillmentHook interface {
+	OnProcurementFulfilled(order *procurementdomain.Order, fulfillment *Fulfillment) error
 }
 
 type ConnectionProvider interface {

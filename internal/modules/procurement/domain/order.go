@@ -17,6 +17,10 @@ type Order struct {
 	ConnectionID             uint         `gorm:"index;not null" json:"connection_id"`
 	LocalOrderID             uint         `gorm:"index;not null" json:"local_order_id"`
 	LocalOrderNo             string       `gorm:"type:varchar(64);index" json:"local_order_no"`
+	ExternalReqNo            string       `gorm:"type:varchar(64);index" json:"external_req_no,omitempty"`
+	ActionType               string       `gorm:"type:varchar(20);not null;default:'purchase';index" json:"action_type"`
+	ExpectedQuantity         int          `gorm:"not null;default:0" json:"expected_quantity"`
+	DeliveredQuantity        int          `gorm:"not null;default:0" json:"delivered_quantity"`
 	UpstreamOrderID          uint         `json:"-"`
 	UpstreamOrderNo          string       `gorm:"type:varchar(64);index" json:"upstream_order_no,omitempty"`
 	Status                   string       `gorm:"type:varchar(20);not null;default:'pending';index" json:"status"`
@@ -27,6 +31,8 @@ type Order struct {
 	ErrorMessage             string       `gorm:"type:text" json:"error_message,omitempty"`
 	RetryCount               int          `gorm:"not null;default:0" json:"retry_count"`
 	NextRetryAt              *time.Time   `gorm:"index" json:"next_retry_at,omitempty"`
+	SubmittedAt              *time.Time   `gorm:"index" json:"submitted_at,omitempty"`
+	UpstreamSpec             jsonmap.JSON `gorm:"type:json" json:"upstream_spec,omitempty"`
 	UpstreamPayload          string       `gorm:"type:text" json:"upstream_payload,omitempty"`
 	UpstreamPayloadLineCount int          `gorm:"-" json:"upstream_payload_line_count"`
 	TraceID                  string       `gorm:"type:varchar(64);index" json:"trace_id"`

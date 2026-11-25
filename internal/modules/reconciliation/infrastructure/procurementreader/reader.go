@@ -31,9 +31,13 @@ func (r *Reader) ListByConnectionAndTimeRange(connectionID uint, start, end time
 	}
 	result := make([]reconciliationcontract.ProcurementOrder, 0, len(orders))
 	for _, order := range orders {
+		reqNo := order.ExternalReqNo
+		if reqNo == "" {
+			reqNo = order.LocalOrderNo
+		}
 		result = append(result, reconciliationcontract.ProcurementOrder{
 			ID: order.ID, UpstreamOrderID: order.UpstreamOrderID,
-			LocalOrderNo: order.LocalOrderNo, UpstreamOrderNo: order.UpstreamOrderNo,
+			LocalOrderNo: order.LocalOrderNo, ExternalReqNo: reqNo, UpstreamOrderNo: order.UpstreamOrderNo,
 			Status: order.Status, UpstreamAmount: order.UpstreamAmount,
 		})
 	}

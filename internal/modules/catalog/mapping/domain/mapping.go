@@ -5,6 +5,7 @@ import (
 
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 )
 
@@ -21,9 +22,10 @@ type Mapping struct {
 	ConnectionID            uint       `gorm:"index;not null" json:"connection_id"`
 	LocalProductID          uint       `gorm:"uniqueIndex;not null" json:"local_product_id"`
 	UpstreamProductID       uint       `gorm:"not null" json:"upstream_product_id"`
-	UpstreamCategoryID      uint       `gorm:"not null;default:0" json:"upstream_category_id"`                              // 上游分类 ID，用于按分类加价；0 表示未知或上游未分类
-	UpstreamFulfillmentType string     `gorm:"type:varchar(20);not null;default:'manual'" json:"upstream_fulfillment_type"` // 上游原始交付类型（auto/manual）
-	UpstreamStatus          string     `gorm:"type:varchar(16);not null;default:'active';index" json:"upstream_status"`     // 上游商品状态：active/inactive/deleted
+	UpstreamProductKey      string     `gorm:"type:varchar(128);not null;default:'';index" json:"upstream_product_key,omitempty"` // 非数字上游商品标识（如静态代理地区规格键）
+	UpstreamCategoryID      uint       `gorm:"not null;default:0" json:"upstream_category_id"`                                    // 上游分类 ID，用于按分类加价；0 表示未知或上游未分类
+	UpstreamFulfillmentType string     `gorm:"type:varchar(20);not null;default:'manual'" json:"upstream_fulfillment_type"`       // 上游原始交付类型（auto/manual）
+	UpstreamStatus          string     `gorm:"type:varchar(16);not null;default:'active';index" json:"upstream_status"`           // 上游商品状态：active/inactive/deleted
 	IsActive                bool       `gorm:"not null;default:true" json:"is_active"`
 	LastSyncedAt            *time.Time `json:"last_synced_at,omitempty"`
 	CreatedAt               time.Time  `gorm:"index" json:"created_at"`
@@ -45,6 +47,7 @@ type SKUMapping struct {
 	ProductMappingID uint         `gorm:"index;not null" json:"product_mapping_id"`
 	LocalSKUID       uint         `gorm:"column:local_sku_id;index;not null" json:"local_sku_id"`
 	UpstreamSKUID    uint         `gorm:"column:upstream_sku_id;not null" json:"upstream_sku_id"`
+	UpstreamSpec     jsonmap.JSON `gorm:"type:json" json:"upstream_spec,omitempty"` // 供应商复合采购规格（如静态代理地区/套餐/带宽元组）
 	UpstreamPrice    money.Amount `gorm:"type:decimal(20,2);not null;default:0" json:"upstream_price"`
 	UpstreamStock    int          `gorm:"not null;default:0" json:"upstream_stock"`
 	UpstreamIsActive bool         `gorm:"not null;default:true" json:"upstream_is_active"`

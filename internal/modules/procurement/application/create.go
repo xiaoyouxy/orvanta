@@ -61,28 +61,59 @@ func (s *Service) createProcurementForSingleOrder(order *procurementdomain.Local
 		return procurementcontract.ErrExists
 	}
 
-	if len(order.Items) == 0 {
-		return fmt.Errorf("order %d has no items", order.ID)
-	}
-	item := order.Items[0]
+	var (
+		connectionID     uint
+		actionType       = constants.ProcurementActionPurchase
+		expectedQuantity int
+		upstreamSpec     = map[string]interface{}(nil)
+	)
 
-	// 查找商品映射
-	connectionID, found, err := s.mappingRepo.FindConnectionID(item.ProductID)
-	if err != nil {
-		return fmt.Errorf("lookup product mapping: %w", err)
+	// 优先检查是否为静态 IP 续费等关联操作订单（强路由到实例出生连接，不受商品新购路由切换影响）。
+	if s.operationResolver != nil {
+		opSpec, resolved, err := s.operationResolver.ResolveForOrder(order.ID)
+		if err != nil {
+			return fmt.Errorf("resolve procurement operation: %w", err)
+		}
+		if resolved && opSpec != nil {
+			connectionID = opSpec.ConnectionID
+			if strings.TrimSpace(opSpec.ActionType) != "" {
+				actionType = strings.TrimSpace(opSpec.ActionType)
+			}
+			expectedQuantity = opSpec.ExpectedQuantity
+			upstreamSpec = opSpec.TargetSpec
+		}
 	}
-	if !found {
-		return fmt.Errorf("no product mapping for product %d", item.ProductID)
+
+	if connectionID == 0 {
+		if len(order.Items) == 0 {
+			return fmt.Errorf("order %d has no items", order.ID)
+		}
+		item := order.Items[0]
+		expectedQuantity = item.Quantity
+
+		// 查找商品映射
+		foundConnID, found, err := s.mappingRepo.FindConnectionID(item.ProductID)
+		if err != nil {
+			return fmt.Errorf("lookup product mapping: %w", err)
+		}
+		if !found {
+			return fmt.Errorf("no product mapping for product %d", item.ProductID)
+		}
+		connectionID = foundConnID
 	}
 
 	procOrder := &procurementdomain.Order{
-		ConnectionID:    connectionID,
-		LocalOrderID:    order.ID,
-		LocalOrderNo:    order.OrderNo,
-		Status:          "pending",
-		LocalSellAmount: order.TotalAmount,
-		Currency:        order.Currency,
-		TraceID:         uuid.NewString(),
+		ConnectionID:     connectionID,
+		LocalOrderID:     order.ID,
+		LocalOrderNo:     order.OrderNo,
+		ExternalReqNo:    order.OrderNo,
+		ActionType:       actionType,
+		ExpectedQuantity: expectedQuantity,
+		UpstreamSpec:     upstreamSpec,
+		Status:           "pending",
+		LocalSellAmount:  order.TotalAmount,
+		Currency:         order.Currency,
+		TraceID:          uuid.NewString(),
 	}
 
 	if err := s.procRepo.Create(procOrder); err != nil {

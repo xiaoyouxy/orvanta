@@ -48,7 +48,25 @@ func (r *Store) GetByApiKey(apiKey string) (*siteconnectiondomain.Connection, er
 
 // Create 创建连接
 func (r *Store) Create(conn *siteconnectiondomain.Connection) error {
-	return r.db.Create(conn).Error
+	// 先保存入参布尔值：GORM Create 对带 default:true 的 false 字段会回填 true 并覆盖内存字段。
+	allowNewPurchase := conn.AllowNewPurchase
+	allowRenew := conn.AllowRenew
+	if err := r.db.Create(conn).Error; err != nil {
+		return err
+	}
+	if !allowNewPurchase || !allowRenew {
+		if err := r.db.Model(&siteconnectiondomain.Connection{}).
+			Where("id = ?", conn.ID).
+			Updates(map[string]interface{}{
+				"allow_new_purchase": allowNewPurchase,
+				"allow_renew":        allowRenew,
+			}).Error; err != nil {
+			return err
+		}
+		conn.AllowNewPurchase = allowNewPurchase
+		conn.AllowRenew = allowRenew
+	}
+	return nil
 }
 
 // Update 更新连接

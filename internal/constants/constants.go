@@ -439,6 +439,13 @@ const (
 	ConnectionProtocolIPDeep     = "ipdeep"
 )
 
+// 采购单动作类型常量
+const (
+	ProcurementActionPurchase        = "purchase"
+	ProcurementActionRenew           = "renew"
+	ProcurementActionChangeBandwidth = "change_bandwidth"
+)
+
 // API 凭证状态常量
 const (
 	ApiCredentialStatusPendingReview = "pending_review"

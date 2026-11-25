@@ -1,8 +1,21 @@
 package procurement_test
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"sort"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,4 +153,96 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	restore()
 	os.Exit(code)
+}
+
+type mockIPDeepEnvelope struct {
+	Key       string  `json:"key"`
+	Timestamp int64   `json:"timestamp"`
+	Nonce     string  `json:"nonce"`
+	Data      *string `json:"data"`
+	Language  string  `json:"language"`
+	Sign      string  `json:"sign"`
+}
+
+func newMockIPDeepProcurementServer(t *testing.T, apiKey, apiSecret string, handler func(path string, bizPlain string) (bool, string, string, any)) *httptest.Server {
+	t.Helper()
+	aesKeyAndIV := func() ([]byte, []byte) {
+		sum := sha256.Sum256([]byte(apiKey + apiSecret))
+		hexHash := hex.EncodeToString(sum[:])
+		return []byte(hexHash[:32]), []byte(hexHash[:16])
+	}
+	encrypt := func(plain string) string {
+		key, iv := aesKeyAndIV()
+		block, _ := aes.NewCipher(key)
+		pad := block.BlockSize() - len(plain)%block.BlockSize()
+		padded := append([]byte(plain), bytes.Repeat([]byte{byte(pad)}, pad)...)
+		out := make([]byte, len(padded))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(out, padded)
+		return base64.StdEncoding.EncodeToString(out)
+	}
+	decrypt := func(b64 string) string {
+		key, iv := aesKeyAndIV()
+		raw, _ := base64.StdEncoding.DecodeString(b64)
+		block, _ := aes.NewCipher(key)
+		out := make([]byte, len(raw))
+		cipher.NewCBCDecrypter(block, iv).CryptBlocks(out, raw)
+		pad := int(out[len(out)-1])
+		return string(out[:len(out)-pad])
+	}
+	signParams := func(params map[string]string) string {
+		keys := make([]string, 0, len(params))
+		for k, v := range params {
+			if v != "" {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, k+"="+params[k])
+		}
+		mac := hmac.New(sha256.New, []byte(apiKey))
+		_, _ = mac.Write([]byte(strings.Join(parts, "&")))
+		return hex.EncodeToString(mac.Sum(nil))
+	}
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var env mockIPDeepEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		dataForSign := ""
+		if env.Data != nil {
+			dataForSign = *env.Data
+		}
+		if env.Sign != signParams(map[string]string{
+			"key":       env.Key,
+			"timestamp": strconv.FormatInt(env.Timestamp, 10),
+			"nonce":     env.Nonce,
+			"data":      dataForSign,
+			"language":  env.Language,
+		}) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"Success": false, "ErrCode": "10006", "ErrMsg": "Invalid signature"})
+			return
+		}
+		bizPlain := ""
+		if env.Data != nil && *env.Data != "" {
+			bizPlain = decrypt(*env.Data)
+		}
+		ok, errCode, errMsg, resObj := handler(r.URL.Path, bizPlain)
+		var resData any
+		if ok && resObj != nil {
+			raw, _ := json.Marshal(resObj)
+			resData = encrypt(string(raw))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Success": ok,
+			"ErrCode": errCode,
+			"ErrMsg":  errMsg,
+			"ResData": resData,
+		})
+	}))
 }

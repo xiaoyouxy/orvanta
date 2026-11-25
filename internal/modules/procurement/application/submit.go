@@ -24,8 +24,10 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		return procurementcontract.ErrNotFound
 	}
 
-	// 校验状态
-	if procOrder.Status != "pending" && procOrder.Status != "failed" {
+	// 校验状态：支持 pending/failed 首次或失败重试提交，以及 submitted 超时后的先查单恢复
+	if procOrder.Status != constants.ProcurementStatusPending &&
+		procOrder.Status != constants.ProcurementStatusFailed &&
+		procOrder.Status != constants.ProcurementStatusSubmitted {
 		return procurementcontract.ErrStatusInvalid
 	}
 
@@ -50,47 +52,205 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		s.rejectProcurement(procOrder, fmt.Sprintf("local order %d not found", procOrder.LocalOrderID))
 		return nil // 永久性错误，不重试
 	}
+
+	reqNo := strings.TrimSpace(procOrder.ExternalReqNo)
+	if reqNo == "" {
+		reqNo = strings.TrimSpace(localOrder.OrderNo)
+	}
+
+	// submitted 状态表示上次请求可能已发往上游但结果不确定（超时/宕机）：必须先查单，绝不盲目重复扣款。
+	// 若 submitted_at 仍在租约窗口（45s，大于 30s HTTP 超时）内且非延迟重试触发，说明另一 Worker 正在提交中，直接跳过。
+	if procOrder.Status == constants.ProcurementStatusSubmitted {
+		if procOrder.NextRetryAt == nil && procOrder.SubmittedAt != nil && time.Since(*procOrder.SubmittedAt) < 45*time.Second {
+			return nil
+		}
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		existing, probeErr := connection.FindOrderByReqNo(probeCtx, reqNo, procOrder.SubmittedAt)
+		probeCancel()
+		if probeErr != nil {
+			now := time.Now()
+			if procOrder.RetryCount < connection.RetryMax() {
+				intervals := parseRetryIntervals(connection.RetryIntervals())
+				idx := procOrder.RetryCount
+				if idx >= len(intervals) {
+					idx = len(intervals) - 1
+				}
+				delay := intervals[idx]
+				nextRetry := now.Add(delay)
+				_, _ = s.procRepo.UpdateStatus(procOrder.ID, constants.ProcurementStatusSubmitted, constants.ProcurementStatusSubmitted, map[string]interface{}{
+					"retry_count":   procOrder.RetryCount + 1,
+					"next_retry_at": &nextRetry,
+					"error_message": fmt.Sprintf("reconcile submitted order failed: %v", probeErr),
+					"updated_at":    now,
+				})
+				if s.queue != nil {
+					_ = s.queue.EnqueueSubmit(procOrder.ID, delay)
+				}
+				return nil
+			}
+			s.rejectProcurement(procOrder, fmt.Sprintf("reconcile submitted order exhausted retries: %v", probeErr))
+			return fmt.Errorf("reconcile submitted order failed: %w", probeErr)
+		}
+		if existing != nil && (existing.OrderID > 0 || strings.TrimSpace(existing.OrderNo) != "") {
+			now := time.Now()
+			upstreamFields := map[string]interface{}{
+				"upstream_order_id": existing.OrderID,
+				"upstream_order_no": existing.OrderNo,
+				"upstream_currency": existing.Currency,
+				"updated_at":        now,
+			}
+			if strings.TrimSpace(existing.Amount) != "" {
+				upstreamFields["upstream_amount"] = existing.Amount
+			}
+			updates := maps.Clone(upstreamFields)
+			updates["error_message"] = ""
+			updates["retry_count"] = 0
+			accepted, err := s.procRepo.UpdateStatus(procOrder.ID, constants.ProcurementStatusSubmitted, constants.ProcurementStatusAccepted, updates)
+			if err != nil {
+				return fmt.Errorf("update reconciled procurement status: %w", err)
+			}
+			if !accepted {
+				return s.recordUpstreamOrderAfterStatusChanged(procOrder.ID, existing.OrderNo, upstreamFields)
+			}
+			_ = s.orderRepo.UpdateStatus(localOrder.ID, constants.OrderStatusFulfilling, map[string]interface{}{"updated_at": now})
+			if s.queue != nil {
+				pollDelay := 30 * time.Second
+				if !connection.SupportsWebhook() {
+					pollDelay = 5 * time.Second
+				}
+				_ = s.queue.EnqueuePoll(procOrder.ID, pollDelay)
+			}
+			return nil
+		}
+		if !connection.IdempotentOnReqOrderNo() {
+			s.rejectProcurement(procOrder, "upstream submission outcome uncertain and order not found by req_no; manual verification required")
+			return nil
+		}
+	}
+
 	// 本地订单已退款/取消等不再需要采购（如巡检补投的历史积压单），不能再去上游扣款
 	if localOrder.Status != constants.OrderStatusPaid && localOrder.Status != constants.OrderStatusFulfilling {
 		s.rejectProcurement(procOrder, fmt.Sprintf("local order %d status %s no longer needs procurement", localOrder.ID, localOrder.Status))
 		return nil // 永久性错误，不重试
 	}
-	if len(localOrder.Items) == 0 {
-		s.rejectProcurement(procOrder, fmt.Sprintf("local order %d has no items", localOrder.ID))
-		return nil // 永久性错误，不重试
-	}
-	item := localOrder.Items[0]
 
-	// 查找 SKU 映射
-	upstreamSKUID, found, err := s.skuMapRepo.FindUpstreamSKUID(item.SKUID)
-	if err != nil {
-		s.markProcurementError(procOrder, fmt.Sprintf("lookup sku mapping failed: %v", err))
-		return fmt.Errorf("lookup sku mapping: %w", err)
+	actionType := strings.TrimSpace(procOrder.ActionType)
+	if actionType == "" {
+		actionType = constants.ProcurementActionPurchase
 	}
-	if !found {
-		s.rejectProcurement(procOrder, fmt.Sprintf("no sku mapping for local sku %d", item.SKUID))
-		return nil // 永久性错误，不重试
+	if actionType == constants.ProcurementActionPurchase && !connection.AllowNewPurchase() {
+		s.rejectProcurement(procOrder, fmt.Sprintf("connection %d disabled for new purchases", procOrder.ConnectionID))
+		return nil
+	}
+	if actionType == constants.ProcurementActionRenew && !connection.AllowRenew() {
+		s.rejectProcurement(procOrder, fmt.Sprintf("connection %d disabled for renewals", procOrder.ConnectionID))
+		return nil
 	}
 
-	// 构建上游请求
-	req := procurementcontract.CreateOrderRequest{
-		SKUID:             upstreamSKUID,
-		Quantity:          item.Quantity,
-		DownstreamOrderNo: localOrder.OrderNo,
-		TraceID:           procOrder.TraceID,
-		CallbackURL:       connection.CallbackURL(),
+	var req procurementcontract.CreateOrderRequest
+	if actionType == constants.ProcurementActionRenew {
+		qty := procOrder.ExpectedQuantity
+		if qty <= 0 {
+			qty = 1
+		}
+		req = procurementcontract.CreateOrderRequest{
+			UpstreamSpec:      procOrder.UpstreamSpec,
+			ActionType:        actionType,
+			Quantity:          qty,
+			DownstreamOrderNo: reqNo,
+			TraceID:           procOrder.TraceID,
+			CallbackURL:       connection.CallbackURL(),
+		}
+	} else {
+		if len(localOrder.Items) == 0 {
+			s.rejectProcurement(procOrder, fmt.Sprintf("local order %d has no items", localOrder.ID))
+			return nil // 永久性错误，不重试
+		}
+		item := localOrder.Items[0]
+
+		// 查找 SKU 映射（兼容数字 SKU ID 与代理复合规格 UpstreamSpec）
+		upstreamSKU, found, err := s.skuMapRepo.FindUpstreamSKU(item.SKUID)
+		if err != nil {
+			s.markProcurementError(procOrder, fmt.Sprintf("lookup sku mapping failed: %v", err))
+			return fmt.Errorf("lookup sku mapping: %w", err)
+		}
+		if !found || (upstreamSKU.SKUID == 0 && len(upstreamSKU.Spec) == 0) {
+			s.rejectProcurement(procOrder, fmt.Sprintf("no sku mapping for local sku %d", item.SKUID))
+			return nil // 永久性错误，不重试
+		}
+
+		req = procurementcontract.CreateOrderRequest{
+			SKUID:             upstreamSKU.SKUID,
+			UpstreamSpec:      upstreamSKU.Spec,
+			ActionType:        actionType,
+			Quantity:          item.Quantity,
+			DownstreamOrderNo: reqNo,
+			TraceID:           procOrder.TraceID,
+			CallbackURL:       connection.CallbackURL(),
+		}
+		if len(item.ManualFormSubmissionJSON) > 0 {
+			req.ManualFormData = item.ManualFormSubmissionJSON
+		}
 	}
 
-	// 传递人工表单数据（如有）
-	if len(item.ManualFormSubmissionJSON) > 0 {
-		req.ManualFormData = item.ManualFormSubmissionJSON
+	// 发 HTTP 前先以 CAS 切入 submitted 租约态，消除并发 Worker 或巡检补投造成的双扣款窗口。
+	claimNow := time.Now()
+	if procOrder.Status != constants.ProcurementStatusSubmitted {
+		claimUpdates := map[string]interface{}{
+			"external_req_no": reqNo,
+			"submitted_at":    &claimNow,
+			"updated_at":      claimNow,
+		}
+		if procOrder.ExpectedQuantity == 0 && req.Quantity > 0 {
+			claimUpdates["expected_quantity"] = req.Quantity
+		}
+		claimed, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusSubmitted, claimUpdates)
+		if err != nil {
+			return fmt.Errorf("claim procurement submission lease: %w", err)
+		}
+		if !claimed {
+			return nil
+		}
+		procOrder.Status = constants.ProcurementStatusSubmitted
+		procOrder.ExternalReqNo = reqNo
+		procOrder.SubmittedAt = &claimNow
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	resp, err := connection.CreateOrder(ctx, req)
+	var resp *procurementcontract.CreateOrderResult
+	if actionType == constants.ProcurementActionRenew {
+		resp, err = connection.RenewOrder(ctx, req)
+	} else {
+		resp, err = connection.CreateOrder(ctx, req)
+	}
 	if err != nil {
+		if !connection.IdempotentOnReqOrderNo() {
+			now := time.Now()
+			errMsg := fmt.Sprintf("upstream request error (uncertain outcome): %v", err)
+			if procOrder.RetryCount < connection.RetryMax() {
+				intervals := parseRetryIntervals(connection.RetryIntervals())
+				idx := procOrder.RetryCount
+				if idx >= len(intervals) {
+					idx = len(intervals) - 1
+				}
+				delay := intervals[idx]
+				nextRetry := now.Add(delay)
+				_, _ = s.procRepo.UpdateStatus(procOrder.ID, constants.ProcurementStatusSubmitted, constants.ProcurementStatusSubmitted, map[string]interface{}{
+					"retry_count":   procOrder.RetryCount + 1,
+					"next_retry_at": &nextRetry,
+					"error_message": errMsg,
+					"updated_at":    now,
+				})
+				if s.queue != nil {
+					_ = s.queue.EnqueueSubmit(procOrder.ID, delay)
+				}
+				return nil
+			}
+			s.rejectProcurement(procOrder, errMsg)
+			return fmt.Errorf("procurement rejected: %s", errMsg)
+		}
 		return s.handleSubmitFailure(procOrder, connection, fmt.Sprintf("upstream request error: %v", err), true)
 	}
 
@@ -108,9 +268,11 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 	upstreamFields := map[string]interface{}{
 		"upstream_order_id": resp.OrderID,
 		"upstream_order_no": resp.OrderNo,
-		"upstream_amount":   resp.Amount,
 		"upstream_currency": resp.Currency,
 		"updated_at":        now,
+	}
+	if strings.TrimSpace(resp.Amount) != "" {
+		upstreamFields["upstream_amount"] = resp.Amount
 	}
 	updates := maps.Clone(upstreamFields)
 	updates["error_message"] = ""
@@ -136,9 +298,13 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		"updated_at": now,
 	})
 
-	// 入队轮询任务（30s 延迟，作为回调的 fallback）
+	// 入队轮询任务（无 Webhook 的代理协议采用 5s 快轮询起步，有回调协议 30s 兜底）
 	if s.queue != nil {
-		_ = s.queue.EnqueuePoll(procOrder.ID, 30*time.Second)
+		pollDelay := 30 * time.Second
+		if !connection.SupportsWebhook() {
+			pollDelay = 5 * time.Second
+		}
+		_ = s.queue.EnqueuePoll(procOrder.ID, pollDelay)
 	}
 
 	return nil
@@ -313,6 +479,7 @@ func isRetryableErrorCode(code string) bool {
 		"forbidden":            true,
 		"duplicate_order":      true,
 		"product_out_of_stock": true,
+		"not_found":            true,
 	}
 	return !nonRetryable[strings.ToLower(strings.TrimSpace(code))]
 }

@@ -43,6 +43,9 @@ func (s *Service) SyncProduct(mappingID uint) error {
 	if conn == nil {
 		return siteconnectioncontract.ErrNotFound
 	}
+	if conn.Protocol != "" && !upstream.ProtocolCapabilities(conn.Protocol).SupportsCatalogSync {
+		return nil
+	}
 
 	adapter, err := s.connections.GetAdapter(conn)
 	if err != nil {
@@ -494,6 +497,9 @@ func (s *Service) SyncConnectionStock(connectionID uint, connMappings []mappingd
 	conn, err := s.connections.GetByID(connectionID)
 	if err != nil || conn == nil {
 		return fmt.Errorf("get connection %d: %w", connectionID, err)
+	}
+	if conn.Protocol != "" && !upstream.ProtocolCapabilities(conn.Protocol).SupportsCatalogSync {
+		return nil
 	}
 
 	adapter, err := s.connections.GetAdapter(conn)

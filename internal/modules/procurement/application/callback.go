@@ -51,12 +51,34 @@ func (s *Service) HandleUpstreamCallback(procurementOrderID uint, upstreamStatus
 			}
 		}
 
-		// 更新采购单状态
+		// 更新采购单状态（同步回填轮询期才拿到的真实上游金额与已开通数量）
 		updates := map[string]interface{}{
 			"updated_at": now,
 		}
 		if fulfillment != nil {
 			updates["upstream_payload"] = fulfillment.Payload
+			if strings.TrimSpace(fulfillment.UpstreamAmount) != "" {
+				updates["upstream_amount"] = strings.TrimSpace(fulfillment.UpstreamAmount)
+			}
+			if strings.TrimSpace(fulfillment.UpstreamCurrency) != "" {
+				updates["upstream_currency"] = strings.TrimSpace(fulfillment.UpstreamCurrency)
+			}
+			if fulfillment.SuccessCount > 0 {
+				updates["delivered_quantity"] = fulfillment.SuccessCount
+			} else if procOrder.ExpectedQuantity > 0 {
+				updates["delivered_quantity"] = procOrder.ExpectedQuantity
+			}
+		}
+		// 资产落库钩子（幂等）：在推进采购单为 fulfilled 前执行，若落库瞬态失败可随轮询重试收敛。
+		if delivered && s.fulfillmentHook != nil {
+			if hookErr := s.fulfillmentHook.OnProcurementFulfilled(procOrder, fulfillment); hookErr != nil {
+				logger.Warnw("procurement_fulfillment_hook_failed",
+					"procurement_order_id", procOrder.ID,
+					"local_order_id", procOrder.LocalOrderID,
+					"error", hookErr,
+				)
+				return hookErr
+			}
 		}
 		fulfilled, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusFulfilled, updates)
 		if err != nil {
@@ -162,6 +184,56 @@ func (s *Service) HandleUpstreamCallback(procurementOrderID uint, upstreamStatus
 			"local_status", targetStatus,
 		)
 
+	case "partial_failed":
+		// 部分开通成功：绝不自动交付缺货结果，置为 rejected 阻止自动重提双扣款并立刻告警人工介入。
+		successCount := 0
+		if fulfillment != nil {
+			successCount = fulfillment.SuccessCount
+		}
+		errMsg := fmt.Sprintf("partial provisioning: %d/%d succeeded, manual intervention required", successCount, procOrder.ExpectedQuantity)
+		updates := map[string]interface{}{
+			"delivered_quantity": successCount,
+			"error_message":      errMsg,
+			"updated_at":         now,
+		}
+		if fulfillment != nil {
+			if strings.TrimSpace(fulfillment.UpstreamAmount) != "" {
+				updates["upstream_amount"] = strings.TrimSpace(fulfillment.UpstreamAmount)
+			}
+			if strings.TrimSpace(fulfillment.UpstreamCurrency) != "" {
+				updates["upstream_currency"] = strings.TrimSpace(fulfillment.UpstreamCurrency)
+			}
+		}
+		rejected, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusRejected, updates)
+		if err != nil {
+			return fmt.Errorf("update procurement status (partial_failed): %w", err)
+		}
+		if !rejected {
+			return nil
+		}
+		logger.Warnw("procurement_partial_provisioning_suspended",
+			"procurement_order_id", procOrder.ID,
+			"local_order_id", procOrder.LocalOrderID,
+			"delivered_quantity", successCount,
+			"expected_quantity", procOrder.ExpectedQuantity,
+		)
+		s.notifyProcurementFailure(procOrder, errMsg)
+
+	case "provision_failed":
+		errMsg := "upstream provisioning failed"
+		updates := map[string]interface{}{
+			"error_message": errMsg,
+			"updated_at":    now,
+		}
+		rejected, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusRejected, updates)
+		if err != nil {
+			return fmt.Errorf("update procurement status (provision_failed): %w", err)
+		}
+		if !rejected {
+			return nil
+		}
+		s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
+
 	default:
 		logger.Warnw("procurement_unknown_upstream_status",
 			"procurement_order_id", procOrder.ID,
@@ -185,7 +257,7 @@ func isUpstreamTransitionAllowed(current, upstreamStatus string) bool {
 	switch upstreamStatus {
 	case "partially_refunded":
 		return current != constants.ProcurementStatusRefunded
-	case "delivered", "completed", "fulfilled", "canceled":
+	case "delivered", "completed", "fulfilled", "canceled", "partial_failed", "provision_failed":
 		switch current {
 		case constants.ProcurementStatusFulfilled, constants.ProcurementStatusCompleted,
 			constants.ProcurementStatusRefunded, constants.ProcurementStatusCanceled:

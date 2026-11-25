@@ -217,16 +217,27 @@ func (s *Service) fillUpstreamRefundRecordsForProcurementOrder(parent context.Co
 	}
 	order.UpstreamRefundRecords = nil
 	order.UpstreamRefundedAmount = ""
-	if s.connections == nil || order.UpstreamOrderID == 0 || !shouldSyncUpstreamRefundStatus(order.Status) {
+	if s.connections == nil || (order.UpstreamOrderID == 0 && strings.TrimSpace(order.UpstreamOrderNo) == "") || !shouldSyncUpstreamRefundStatus(order.Status) {
 		return
 	}
 	connection, err := s.connections.Open(order.ConnectionID)
 	if err != nil || connection == nil {
 		return
 	}
+	if connection.Protocol() == constants.ConnectionProtocolIPDeep {
+		return
+	}
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	detail, err := connection.GetOrder(ctx, order.UpstreamOrderID)
+	reqNo := strings.TrimSpace(order.ExternalReqNo)
+	if reqNo == "" {
+		reqNo = strings.TrimSpace(order.LocalOrderNo)
+	}
+	detail, err := connection.GetOrder(ctx, procurementcontract.UpstreamOrderRef{
+		OrderID:           order.UpstreamOrderID,
+		OrderNo:           strings.TrimSpace(order.UpstreamOrderNo),
+		DownstreamOrderNo: reqNo,
+	})
 	if err != nil || detail == nil {
 		return
 	}

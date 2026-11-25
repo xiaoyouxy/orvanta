@@ -5,15 +5,27 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 
-	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
-
+	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
+	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
+	mappinggormstore "github.com/dujiao-next/internal/modules/catalog/mapping/infrastructure/gormstore"
+	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
+	procurementapp "github.com/dujiao-next/internal/modules/procurement/application"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
+	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
+	procurementgormstore "github.com/dujiao-next/internal/modules/procurement/infrastructure/gormstore"
+	procurementmapping "github.com/dujiao-next/internal/modules/procurement/infrastructure/mappingreader"
+	procurementorder "github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
+	procurementupstream "github.com/dujiao-next/internal/modules/procurement/infrastructure/upstreamgateway"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 )
 
 // ── SubmitToUpstream tests ──
@@ -370,5 +382,290 @@ func TestSubmitToUpstream_StatusChangedDuringRequest_KeepsStatusAndRecordsUpstre
 					concurrent, updated.Status, updated.UpstreamOrderID, updated.UpstreamOrderNo)
 			}
 		})
+	}
+}
+
+type captureEnqueuer struct {
+	mu           sync.Mutex
+	submits      []uint
+	pollDelays   []time.Duration
+	submitDelays []time.Duration
+}
+
+func (c *captureEnqueuer) EnqueueSubmit(id uint, delay time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.submits = append(c.submits, id)
+	c.submitDelays = append(c.submitDelays, delay)
+	return nil
+}
+
+func (c *captureEnqueuer) EnqueuePoll(_ uint, delay time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pollDelays = append(c.pollDelays, delay)
+	return nil
+}
+
+type captureNotifier struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+func (n *captureNotifier) NotifyFailure(_ *procurementdomain.Order, msg string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.messages = append(n.messages, msg)
+	return nil
+}
+
+type stubOperationResolver struct {
+	spec *procurementcontract.OperationSpec
+}
+
+func (r *stubOperationResolver) ResolveForOrder(uint) (*procurementcontract.OperationSpec, bool, error) {
+	if r.spec == nil {
+		return nil, false, nil
+	}
+	return r.spec, true, nil
+}
+
+func TestSubmitToUpstream_IPDeepConcurrentLeasePreventsDoubleCharge(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	order := createProcTestOrder(t, db, "IPD-CONC-001", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+
+	var buyCalls atomic.Int32
+	server := newMockIPDeepProcurementServer(t, "k1", "s1", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyBuyStaticIp" {
+			buyCalls.Add(1)
+			time.Sleep(50 * time.Millisecond)
+			return true, "0", "Success", map[string]any{
+				"OrderNo":     "IPD-ORD-100",
+				"ReqOrderNo":  "IPD-CONC-001",
+				"OrderStatus": 0,
+			}
+		}
+		return false, "60001", "not found", nil
+	})
+	defer server.Close()
+
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-conn", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
+		Protocol: constants.ConnectionProtocolIPDeep,
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	pm := &mappingdomain.Mapping{ConnectionID: conn.ID, LocalProductID: 1, UpstreamProductKey: "staticResidential:US:LAX", IsActive: true}
+	db.Create(pm)
+	db.Create(&mappingdomain.SKUMapping{
+		ProductMappingID: pm.ID, LocalSKUID: 1, UpstreamIsActive: true, UpstreamStock: -1,
+		UpstreamSpec: jsonmap.JSON{"area_code": "NA", "country_code": "US", "city_code": "LAX", "setmeal_id": "101", "native_type": 1, "mbps": 10},
+	})
+
+	queueCap := &captureEnqueuer{}
+	orders := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	svc := procurementapp.NewService(procurementapp.Options{
+		Repository:      procurementgormstore.New(db),
+		Orders:          procurementorder.New(orders),
+		ProductMappings: procurementmapping.NewProducts(mappinggormstore.NewMappingStore(db)),
+		SKUMappings:     procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
+		Connections:     procurementupstream.New(connSvc),
+		Queue:           queueCap,
+		OrderLifecycle:  procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+	})
+	if err := svc.CreateForOrder(order.ID); err != nil {
+		t.Fatalf("CreateForOrder: %v", err)
+	}
+	var proc ProcurementOrder
+	db.Where("local_order_id = ?", order.ID).First(&proc)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			defer wg.Done()
+			_ = svc.SubmitToUpstream(proc.ID)
+		}()
+	}
+	wg.Wait()
+
+	if got := buyCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 upstream buy call under concurrency, got %d", got)
+	}
+	db.First(&proc, proc.ID)
+	if proc.Status != constants.ProcurementStatusAccepted || proc.UpstreamOrderNo != "IPD-ORD-100" || proc.ExternalReqNo != "IPD-CONC-001" {
+		t.Fatalf("unexpected procurement state: %+v", proc)
+	}
+	if len(queueCap.pollDelays) != 1 || queueCap.pollDelays[0] != 5*time.Second {
+		t.Fatalf("expected fast 5s initial poll for non-webhook protocol, got %v", queueCap.pollDelays)
+	}
+}
+
+func TestSubmitToUpstream_IPDeepTimeoutReconcilesBeforeRetrying(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	order := createProcTestOrder(t, db, "IPD-TIMEOUT-001", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+
+	var buyCalls, infoCalls atomic.Int32
+	server := newMockIPDeepProcurementServer(t, "k1", "s1", func(path string, _ string) (bool, string, string, any) {
+		switch path {
+		case "/openApi/V2/PayOrder/MoneyBuyStaticIp":
+			buyCalls.Add(1)
+			return false, "10001", "unexpected second buy", nil
+		case "/openApi/V2/PayOrder/info":
+			infoCalls.Add(1)
+			return true, "0", "Success", map[string]any{
+				"OrderNo":      "IPD-RECOVERED-1",
+				"OrderStatus":  0,
+				"OrderPrice":   "8.50",
+				"SuccessCount": 0,
+			}
+		default:
+			return false, "60001", "not found", nil
+		}
+	})
+	defer server.Close()
+
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-timeout", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
+		Protocol: constants.ConnectionProtocolIPDeep,
+	})
+	now := time.Now().Add(-3 * time.Minute)
+	proc := createTestProcurementOrder(t, db, conn.ID, order.ID, order.OrderNo, constants.ProcurementStatusSubmitted)
+	db.Model(proc).Updates(map[string]any{"external_req_no": order.OrderNo, "submitted_at": &now})
+
+	svc := newTestProcurementService(db, connSvc)
+	if err := svc.SubmitToUpstream(proc.ID); err != nil {
+		t.Fatalf("SubmitToUpstream reconcile failed: %v", err)
+	}
+	if buyCalls.Load() != 0 || infoCalls.Load() != 1 {
+		t.Fatalf("expected reconcile probe without re-buy: buy=%d info=%d", buyCalls.Load(), infoCalls.Load())
+	}
+	var reloaded ProcurementOrder
+	db.First(&reloaded, proc.ID)
+	if reloaded.Status != constants.ProcurementStatusAccepted || reloaded.UpstreamOrderNo != "IPD-RECOVERED-1" {
+		t.Fatalf("expected reconciled accepted order, got %+v", reloaded)
+	}
+}
+
+func TestSubmitToUpstream_IPDeepTimeoutNotFoundRefusesBlindRebuy(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	order := createProcTestOrder(t, db, "IPD-TIMEOUT-002", constants.OrderStatusFulfilling, constants.FulfillmentTypeUpstream)
+
+	var buyCalls atomic.Int32
+	server := newMockIPDeepProcurementServer(t, "k1", "s1", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyBuyStaticIp" {
+			buyCalls.Add(1)
+		}
+		return false, "60001", "Data not found", nil
+	})
+	defer server.Close()
+
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-timeout-notfound", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
+		Protocol: constants.ConnectionProtocolIPDeep,
+	})
+	proc := createTestProcurementOrder(t, db, conn.ID, order.ID, order.OrderNo, constants.ProcurementStatusSubmitted)
+	expiredLease := time.Now().Add(-3 * time.Minute)
+	db.Model(proc).Updates(map[string]any{"external_req_no": order.OrderNo, "submitted_at": &expiredLease})
+	notifier := &captureNotifier{}
+	orders := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	svc := procurementapp.NewService(procurementapp.Options{
+		Repository:     procurementgormstore.New(db),
+		Orders:         procurementorder.New(orders),
+		Connections:    procurementupstream.New(connSvc),
+		OrderLifecycle: procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		Notifications:  notifier,
+	})
+
+	if err := svc.SubmitToUpstream(proc.ID); err != nil {
+		t.Fatalf("SubmitToUpstream: %v", err)
+	}
+	if buyCalls.Load() != 0 {
+		t.Fatalf("non-idempotent provider must not blind-rebuy, got buyCalls=%d", buyCalls.Load())
+	}
+	var reloaded ProcurementOrder
+	db.First(&reloaded, proc.ID)
+	if reloaded.Status != constants.ProcurementStatusRejected || len(notifier.messages) != 1 {
+		t.Fatalf("expected rejected + alert, got status=%q alerts=%v", reloaded.Status, notifier.messages)
+	}
+}
+
+func TestSubmitToUpstream_LifecycleSwitchesAndRenewRouting(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	falseVal := false
+	trueVal := true
+
+	var renewCalls atomic.Int32
+	server := newMockIPDeepProcurementServer(t, "k1", "s1", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyRenewStaticIp" {
+			renewCalls.Add(1)
+			return true, "0", "Success", map[string]any{"OrderNo": "IPD-RENEW-9", "ReqOrderNo": "RENEW-ORD-1", "Status": 0}
+		}
+		return false, "60001", "not found", nil
+	})
+	defer server.Close()
+
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	// 停新购、保续费连接
+	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-sunset", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &falseVal, AllowRenew: &trueVal,
+	})
+
+	// 1. 新购必须被拒绝
+	buyOrder := createProcTestOrder(t, db, "BUY-BLOCKED-1", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+	pm := &mappingdomain.Mapping{ConnectionID: conn.ID, LocalProductID: 1, IsActive: true}
+	db.Create(pm)
+	db.Create(&mappingdomain.SKUMapping{ProductMappingID: pm.ID, LocalSKUID: 1, UpstreamSpec: jsonmap.JSON{"area_code": "NA", "country_code": "US", "city_code": "LAX", "setmeal_id": "101"}})
+	buyProc := createTestProcurementOrder(t, db, conn.ID, buyOrder.ID, buyOrder.OrderNo, constants.ProcurementStatusPending)
+	svc := newTestProcurementService(db, connSvc)
+	if err := svc.SubmitToUpstream(buyProc.ID); err != nil {
+		t.Fatalf("SubmitToUpstream blocked buy: %v", err)
+	}
+	var reloadedBuy ProcurementOrder
+	db.First(&reloadedBuy, buyProc.ID)
+	if reloadedBuy.Status != constants.ProcurementStatusRejected {
+		t.Fatalf("expected new purchase rejected when allow_new_purchase=false, got %q", reloadedBuy.Status)
+	}
+
+	// 2. 续费通过 OperationResolver 路由到原连接并成功执行 MoneyRenewStaticIp
+	renewOrder := createProcTestOrder(t, db, "RENEW-ORD-1", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+	orders := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	renewSvc := procurementapp.NewService(procurementapp.Options{
+		Repository:      procurementgormstore.New(db),
+		Orders:          procurementorder.New(orders),
+		ProductMappings: procurementmapping.NewProducts(mappinggormstore.NewMappingStore(db)),
+		SKUMappings:     procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
+		Connections:     procurementupstream.New(connSvc),
+		OrderLifecycle:  procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		OperationResolver: &stubOperationResolver{spec: &procurementcontract.OperationSpec{
+			ConnectionID:     conn.ID,
+			ActionType:       constants.ProcurementActionRenew,
+			ExpectedQuantity: 1,
+			TargetSpec: jsonmap.JSON{
+				"external_instance_ids": []string{"10001"},
+				"provider_plan_id":      "101",
+				"duration_days":         30,
+			},
+		}},
+	})
+	if err := renewSvc.CreateForOrder(renewOrder.ID); err != nil {
+		t.Fatalf("CreateForOrder renew: %v", err)
+	}
+	var renewProc ProcurementOrder
+	db.Where("local_order_id = ?", renewOrder.ID).First(&renewProc)
+	if renewProc.ActionType != constants.ProcurementActionRenew || renewProc.ConnectionID != conn.ID {
+		t.Fatalf("unexpected renew procurement: %+v", renewProc)
+	}
+	if err := renewSvc.SubmitToUpstream(renewProc.ID); err != nil {
+		t.Fatalf("SubmitToUpstream renew: %v", err)
+	}
+	db.First(&renewProc, renewProc.ID)
+	if renewCalls.Load() != 1 || renewProc.Status != constants.ProcurementStatusAccepted || renewProc.UpstreamOrderNo != "IPD-RENEW-9" {
+		t.Fatalf("expected renew accepted, calls=%d proc=%+v", renewCalls.Load(), renewProc)
 	}
 }

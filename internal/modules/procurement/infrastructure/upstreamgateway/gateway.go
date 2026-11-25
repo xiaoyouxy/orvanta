@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/upstream"
 )
 
@@ -47,14 +50,26 @@ type session struct {
 
 var _ procurementcontract.UpstreamConnection = (*session)(nil)
 
+func (s *session) Protocol() string       { return s.connection.Protocol }
 func (s *session) CallbackURL() string    { return s.connection.CallbackURL }
 func (s *session) RetryMax() int          { return s.connection.RetryMax }
 func (s *session) RetryIntervals() string { return s.connection.RetryIntervals }
+func (s *session) AllowNewPurchase() bool { return s.connection.AllowNewPurchase }
+func (s *session) AllowRenew() bool       { return s.connection.AllowRenew }
+func (s *session) SupportsWebhook() bool  { return s.adapter.Capabilities().SupportsWebhook }
+func (s *session) IdempotentOnReqOrderNo() bool {
+	return s.adapter.Capabilities().IdempotentOnReqOrderNo
+}
 
 func (s *session) CreateOrder(ctx context.Context, request procurementcontract.CreateOrderRequest) (*procurementcontract.CreateOrderResult, error) {
 	result, err := s.adapter.CreateOrder(ctx, upstream.CreateUpstreamOrderReq{
-		SKUID: request.SKUID, Quantity: request.Quantity, ManualFormData: request.ManualFormData,
-		DownstreamOrderNo: request.DownstreamOrderNo, TraceID: request.TraceID, CallbackURL: request.CallbackURL,
+		SKUID:             request.SKUID,
+		UpstreamSpec:      request.UpstreamSpec,
+		Quantity:          request.Quantity,
+		ManualFormData:    request.ManualFormData,
+		DownstreamOrderNo: request.DownstreamOrderNo,
+		TraceID:           request.TraceID,
+		CallbackURL:       request.CallbackURL,
 	})
 	if err != nil {
 		return nil, err
@@ -66,28 +81,96 @@ func (s *session) CreateOrder(ctx context.Context, request procurementcontract.C
 	}, nil
 }
 
-func (s *session) GetOrder(ctx context.Context, orderID uint) (*procurementcontract.UpstreamOrder, error) {
-	detail, err := s.adapter.GetOrder(ctx, upstream.UpstreamOrderRef{OrderID: orderID})
+func (s *session) RenewOrder(ctx context.Context, request procurementcontract.CreateOrderRequest) (*procurementcontract.CreateOrderResult, error) {
+	provider, ok := s.adapter.(upstream.StaticProxyProvider)
+	if !ok || !s.adapter.Capabilities().SupportsRenew {
+		return &procurementcontract.CreateOrderResult{
+			OK:           false,
+			ErrorCode:    "invalid_request",
+			ErrorMessage: fmt.Sprintf("protocol %s does not support renewals", s.connection.Protocol),
+		}, nil
+	}
+	instanceIDs := extractStringSlice(request.UpstreamSpec, "external_instance_ids")
+	planID := extractSpecString(request.UpstreamSpec, "provider_plan_id")
+	durationDays := extractSpecInt(request.UpstreamSpec, "duration_days")
+	result, err := provider.RenewStaticIPs(ctx, upstream.RenewStaticIPReq{
+		DownstreamOrderNo:   request.DownstreamOrderNo,
+		ExternalInstanceIDs: instanceIDs,
+		ProviderPlanID:      planID,
+		DurationDays:        durationDays,
+		ExtraSpec:           request.UpstreamSpec,
+	})
 	if err != nil {
 		return nil, err
 	}
-	result := &procurementcontract.UpstreamOrder{
-		OrderID: detail.OrderID, OrderNo: detail.OrderNo, Status: detail.Status,
-		Amount: detail.Amount, RefundedAmount: detail.RefundedAmount,
-		Currency: detail.Currency, RefundRecords: detail.RefundRecords,
-	}
-	if detail.Fulfillment != nil {
-		result.Fulfillment = fromUpstreamFulfillment(detail.Fulfillment)
-	}
-	return result, nil
+	return &procurementcontract.CreateOrderResult{
+		OK: result.OK, OrderID: result.OrderID, OrderNo: result.OrderNo,
+		Status: result.Status, Amount: result.Amount, Currency: result.Currency,
+		ErrorCode: result.ErrorCode, ErrorMessage: result.ErrorMessage,
+	}, nil
 }
 
-func (s *session) CancelOrder(ctx context.Context, orderID uint) error {
-	err := s.adapter.CancelOrder(ctx, upstream.UpstreamOrderRef{OrderID: orderID})
+func (s *session) GetOrder(ctx context.Context, ref procurementcontract.UpstreamOrderRef) (*procurementcontract.UpstreamOrder, error) {
+	detail, err := s.adapter.GetOrder(ctx, upstream.UpstreamOrderRef{
+		OrderID:           ref.OrderID,
+		OrderNo:           ref.OrderNo,
+		DownstreamOrderNo: ref.DownstreamOrderNo,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return fromUpstreamOrderDetail(detail), nil
+}
+
+func (s *session) FindOrderByReqNo(ctx context.Context, reqOrderNo string, submittedAt *time.Time) (*procurementcontract.UpstreamOrder, error) {
+	provider, ok := s.adapter.(upstream.StaticProxyProvider)
+	if !ok {
+		return nil, nil
+	}
+	detail, err := provider.FindOrderByReqNo(ctx, reqOrderNo, submittedAt)
+	if err != nil || detail == nil {
+		return nil, err
+	}
+	return fromUpstreamOrderDetail(detail), nil
+}
+
+func (s *session) CancelOrder(ctx context.Context, ref procurementcontract.UpstreamOrderRef) error {
+	err := s.adapter.CancelOrder(ctx, upstream.UpstreamOrderRef{
+		OrderID:           ref.OrderID,
+		OrderNo:           ref.OrderNo,
+		DownstreamOrderNo: ref.DownstreamOrderNo,
+	})
 	if errors.Is(err, upstream.ErrUpstreamCancelNotAllowed) {
 		return fmt.Errorf("%w: %v", procurementcontract.ErrUpstreamCancelRefused, err)
 	}
 	return err
+}
+
+func fromUpstreamOrderDetail(detail *upstream.UpstreamOrderDetail) *procurementcontract.UpstreamOrder {
+	if detail == nil {
+		return nil
+	}
+	result := &procurementcontract.UpstreamOrder{
+		OrderID:        detail.OrderID,
+		OrderNo:        detail.OrderNo,
+		Status:         detail.Status,
+		Amount:         detail.Amount,
+		RefundedAmount: detail.RefundedAmount,
+		Currency:       detail.Currency,
+		ExpectedCount:  detail.ExpectedCount,
+		SuccessCount:   detail.SuccessCount,
+		FailedCount:    detail.FailedCount,
+		RefundRecords:  detail.RefundRecords,
+	}
+	if detail.Fulfillment != nil {
+		fulfillment := fromUpstreamFulfillment(detail.Fulfillment)
+		fulfillment.UpstreamAmount = detail.Amount
+		fulfillment.UpstreamCurrency = detail.Currency
+		fulfillment.SuccessCount = detail.SuccessCount
+		fulfillment.FailedCount = detail.FailedCount
+		result.Fulfillment = fulfillment
+	}
+	return result
 }
 
 func fromUpstreamFulfillment(value *upstream.UpstreamFulfillment) *procurementcontract.Fulfillment {
@@ -97,5 +180,55 @@ func fromUpstreamFulfillment(value *upstream.UpstreamFulfillment) *procurementco
 	return &procurementcontract.Fulfillment{
 		Type: value.Type, Status: value.Status, Payload: value.Payload,
 		DeliveryData: value.DeliveryData, DeliveredAt: value.DeliveredAt,
+	}
+}
+
+func extractStringSlice(spec jsonmap.JSON, key string) []string {
+	if len(spec) == 0 {
+		return nil
+	}
+	raw, ok := spec[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch typed := raw.(type) {
+	case []string:
+		return typed
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func extractSpecString(spec jsonmap.JSON, key string) string {
+	if len(spec) == 0 {
+		return ""
+	}
+	if s, ok := spec[key].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func extractSpecInt(spec jsonmap.JSON, key string) int {
+	if len(spec) == 0 {
+		return 0
+	}
+	switch v := spec[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return 0
 	}
 }

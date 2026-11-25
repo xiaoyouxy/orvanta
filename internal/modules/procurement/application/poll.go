@@ -23,6 +23,14 @@ var pollIntervals = []time.Duration{
 	10 * time.Minute,
 }
 
+// fastPollIntervals 无 Webhook 协议（如静态代理供应商）前段加密轮询间隔。
+var fastPollIntervals = []time.Duration{
+	5 * time.Second, 10 * time.Second, 15 * time.Second,
+	30 * time.Second, 30 * time.Second,
+	1 * time.Minute, 2 * time.Minute,
+	5 * time.Minute, 10 * time.Minute,
+}
+
 // PollUpstreamStatus Worker 调用：轮询上游订单状态
 func (s *Service) PollUpstreamStatus(procurementOrderID uint) error {
 	procOrder, err := s.procRepo.GetByID(procurementOrderID)
@@ -38,6 +46,19 @@ func (s *Service) PollUpstreamStatus(procurementOrderID uint) error {
 		return nil
 	}
 
+	reqNo := strings.TrimSpace(procOrder.ExternalReqNo)
+	if reqNo == "" {
+		reqNo = strings.TrimSpace(procOrder.LocalOrderNo)
+	}
+	ref := procurementcontract.UpstreamOrderRef{
+		OrderID:           procOrder.UpstreamOrderID,
+		OrderNo:           strings.TrimSpace(procOrder.UpstreamOrderNo),
+		DownstreamOrderNo: reqNo,
+	}
+	if ref.IsEmpty() {
+		return nil
+	}
+
 	connection, err := s.connections.Open(procOrder.ConnectionID)
 	if err != nil {
 		return fmt.Errorf("load connection: %w", err)
@@ -49,11 +70,12 @@ func (s *Service) PollUpstreamStatus(procurementOrderID uint) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	detail, err := connection.GetOrder(ctx, procOrder.UpstreamOrderID)
+	detail, err := connection.GetOrder(ctx, ref)
 	if err != nil {
 		logger.Warnw("procurement_poll_status_error",
 			"procurement_order_id", procOrder.ID,
 			"upstream_order_id", procOrder.UpstreamOrderID,
+			"upstream_order_no", procOrder.UpstreamOrderNo,
 			"error", err,
 		)
 		// 轮询失败，重新入队
@@ -61,6 +83,9 @@ func (s *Service) PollUpstreamStatus(procurementOrderID uint) error {
 	}
 
 	mappedStatus := mapProcurementUpstreamStatus(detail.Status)
+	if mappedStatus == "delivered" && procOrder.ExpectedQuantity > 0 && detail.SuccessCount > 0 && detail.SuccessCount < procOrder.ExpectedQuantity {
+		mappedStatus = "partial_failed"
+	}
 	switch mappedStatus {
 	case "delivered":
 		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, detail.Fulfillment)
@@ -68,6 +93,14 @@ func (s *Service) PollUpstreamStatus(procurementOrderID uint) error {
 		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, nil)
 	case "refunded", "partially_refunded":
 		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, detail.Fulfillment)
+	case "partial_failed", "provision_failed":
+		meta := &procurementcontract.Fulfillment{
+			UpstreamAmount:   detail.Amount,
+			UpstreamCurrency: detail.Currency,
+			SuccessCount:     detail.SuccessCount,
+			FailedCount:      detail.FailedCount,
+		}
+		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, meta)
 	default:
 		// 状态未变，继续轮询
 		return s.requeuePoll(procOrder)
@@ -80,8 +113,13 @@ func (s *Service) requeuePoll(procOrder *procurementdomain.Order) error {
 		return nil
 	}
 
+	intervals := pollIntervals
+	if procOrder.Connection != nil && procOrder.Connection.Protocol == constants.ConnectionProtocolIPDeep {
+		intervals = fastPollIntervals
+	}
+
 	idx := procOrder.RetryCount
-	if idx >= len(pollIntervals) {
+	if idx >= len(intervals) {
 		// 短期轮询结束，后续由定时巡检和回调接管，不标记失败
 		logger.Infow("procurement_poll_handoff_to_periodic_sync",
 			"procurement_order_id", procOrder.ID,
@@ -90,7 +128,7 @@ func (s *Service) requeuePoll(procOrder *procurementdomain.Order) error {
 		return nil
 	}
 
-	delay := pollIntervals[idx]
+	delay := intervals[idx]
 
 	// 递增轮询计数
 	now := time.Now()
@@ -143,14 +181,22 @@ func (s *Service) SyncAcceptedOrders() {
 // stalledSubmissionGrace 提交任务应执行时间之后多久仍未推进，视为任务丢失（入队失败、Redis 重启等）。
 const stalledSubmissionGrace = 15 * time.Minute
 
-// requeueStalledSubmissions 为停滞的 pending / failed 采购单补投提交任务，否则对应订单会永远不发货。
+// stalledSubmittedGrace submitted 租约态滞留多久视为提交超时，需要进入先查单恢复。
+const stalledSubmittedGrace = 2 * time.Minute
+
+// requeueStalledSubmissions 为停滞的 pending / failed / submitted 采购单补投提交/查单任务。
 func (s *Service) requeueStalledSubmissions() {
 	if s.queue == nil {
 		return
 	}
-	cutoff := time.Now().Add(-stalledSubmissionGrace)
+	now := time.Now()
 	const pageSize = 200
-	for _, status := range []string{constants.ProcurementStatusPending, constants.ProcurementStatusFailed} {
+	for _, status := range []string{constants.ProcurementStatusPending, constants.ProcurementStatusFailed, constants.ProcurementStatusSubmitted} {
+		grace := stalledSubmissionGrace
+		if status == constants.ProcurementStatusSubmitted {
+			grace = stalledSubmittedGrace
+		}
+		cutoff := now.Add(-grace)
 		for page := 1; ; page++ {
 			orders, total, err := s.procRepo.List(procurementcontract.ListFilter{Status: status, Page: page, PageSize: pageSize})
 			if err != nil {
@@ -161,6 +207,8 @@ func (s *Service) requeueStalledSubmissions() {
 				dueAt := orders[i].UpdatedAt
 				if orders[i].NextRetryAt != nil {
 					dueAt = *orders[i].NextRetryAt
+				} else if status == constants.ProcurementStatusSubmitted && orders[i].SubmittedAt != nil {
+					dueAt = *orders[i].SubmittedAt
 				}
 				if dueAt.After(cutoff) {
 					continue
@@ -179,7 +227,16 @@ func (s *Service) requeueStalledSubmissions() {
 }
 
 func (s *Service) syncAcceptedOrder(ctx context.Context, procOrder *procurementdomain.Order) {
-	if procOrder.UpstreamOrderID == 0 {
+	reqNo := strings.TrimSpace(procOrder.ExternalReqNo)
+	if reqNo == "" {
+		reqNo = strings.TrimSpace(procOrder.LocalOrderNo)
+	}
+	ref := procurementcontract.UpstreamOrderRef{
+		OrderID:           procOrder.UpstreamOrderID,
+		OrderNo:           strings.TrimSpace(procOrder.UpstreamOrderNo),
+		DownstreamOrderNo: reqNo,
+	}
+	if ref.IsEmpty() {
 		return
 	}
 	connection, err := s.connections.Open(procOrder.ConnectionID)
@@ -187,23 +244,35 @@ func (s *Service) syncAcceptedOrder(ctx context.Context, procOrder *procurementd
 		return
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	detail, err := connection.GetOrder(reqCtx, procOrder.UpstreamOrderID)
+	detail, err := connection.GetOrder(reqCtx, ref)
 	cancel()
 	if err != nil {
 		logger.Warnw("procurement_sync_accepted_poll_error",
 			"procurement_order_id", procOrder.ID,
 			"upstream_order_id", procOrder.UpstreamOrderID,
+			"upstream_order_no", procOrder.UpstreamOrderNo,
 			"error", err,
 		)
 		return
 	}
 
 	mappedStatus := mapProcurementUpstreamStatus(detail.Status)
+	if mappedStatus == "delivered" && procOrder.ExpectedQuantity > 0 && detail.SuccessCount > 0 && detail.SuccessCount < procOrder.ExpectedQuantity {
+		mappedStatus = "partial_failed"
+	}
 	switch mappedStatus {
-	case "delivered", "canceled", "refunded", "partially_refunded":
+	case "delivered", "canceled", "refunded", "partially_refunded", "partial_failed", "provision_failed":
 		fulfillment := detail.Fulfillment
 		if mappedStatus == "canceled" {
 			fulfillment = nil
+		}
+		if mappedStatus == "partial_failed" || mappedStatus == "provision_failed" {
+			fulfillment = &procurementcontract.Fulfillment{
+				UpstreamAmount:   detail.Amount,
+				UpstreamCurrency: detail.Currency,
+				SuccessCount:     detail.SuccessCount,
+				FailedCount:      detail.FailedCount,
+			}
 		}
 		if cbErr := s.HandleUpstreamCallback(procOrder.ID, mappedStatus, fulfillment); cbErr != nil {
 			logger.Warnw("procurement_sync_accepted_apply_failed",
@@ -230,6 +299,7 @@ func (s *Service) syncAcceptedOrder(ctx context.Context, procOrder *procurementd
 		logger.Warnw("procurement_accepted_timeout",
 			"procurement_order_id", procOrder.ID,
 			"upstream_order_id", procOrder.UpstreamOrderID,
+			"upstream_order_no", procOrder.UpstreamOrderNo,
 			"accepted_duration", acceptedDuration.String(),
 		)
 		s.notifyProcurementFailure(procOrder, fmt.Sprintf(
@@ -246,7 +316,7 @@ func mapProcurementUpstreamStatus(status string) string {
 		return "delivered"
 	case "canceled", "cancelled":
 		return "canceled"
-	case "refunded", "partially_refunded":
+	case "refunded", "partially_refunded", "partial_failed", "provision_failed":
 		return normalized
 	default:
 		return normalized
