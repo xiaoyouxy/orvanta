@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dujiao-next/internal/config"
 	"github.com/gin-gonic/gin"
 )
 
@@ -96,5 +97,33 @@ func TestJWTAuthMiddlewareMissingSecret(t *testing.T) {
 	}
 	if resp.StatusCode != 401 {
 		t.Fatalf("status_code want 401 got %d", resp.StatusCode)
+	}
+}
+
+func TestCORSMiddlewareAllowsXLangByDefault(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	r := gin.New()
+	r.Use(CORSMiddleware(config.CORSConfig{
+		AllowedOrigins:   []string{"*"},
+		AllowCredentials: true,
+	}))
+	r.GET("/api/v1/public/config", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodOptions, "/api/v1/public/config", nil)
+	req.Header.Set("Origin", "http://127.0.0.1:5174")
+	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	req.Header.Set("Access-Control-Request-Headers", "Authorization, X-Lang")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("preflight status want 204 got %d", w.Code)
+	}
+	allowHeaders := w.Header().Get("Access-Control-Allow-Headers")
+	if !strings.Contains(allowHeaders, "X-Lang") {
+		t.Fatalf("default CORS Access-Control-Allow-Headers must include X-Lang (sent by admin/user frontends), got %q", allowHeaders)
 	}
 }

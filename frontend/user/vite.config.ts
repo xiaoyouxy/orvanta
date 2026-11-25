@@ -14,6 +14,8 @@ const cfAsyncModuleScriptPlugin = () => ({
   },
 })
 
+const apiProxyTarget = process.env.VITE_API_PROXY_TARGET || 'http://localhost:8080'
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
   plugins: [
@@ -54,19 +56,19 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       // changeOrigin 必须为 false：保留原始子域名 Host，后端才能据此解析分销商租户
       '/api': {
-        target: 'http://localhost:8080',
+        target: apiProxyTarget,
         changeOrigin: false,
       },
       '/uploads': {
-        target: 'http://localhost:8080',
+        target: apiProxyTarget,
         changeOrigin: false,
       },
       '/sitemap.xml': {
-        target: 'http://localhost:8080',
+        target: apiProxyTarget,
         changeOrigin: false,
       },
       '/robots.txt': {
-        target: 'http://localhost:8080',
+        target: apiProxyTarget,
         changeOrigin: false,
       },
     }
