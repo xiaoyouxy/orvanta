@@ -143,3 +143,63 @@ func legacyProcurementPaths() []string {
 		"internal/integration/procurement",
 	}
 }
+
+func TestStaticIPUsesCompleteVerticalLayout(t *testing.T) {
+	repositoryRoot := findRepositoryRoot(t)
+	moduleRoot := filepath.Join(repositoryRoot, "internal", "modules", "staticip")
+	applicationRoot := filepath.Join(moduleRoot, "application")
+	contractRoot := filepath.Join(moduleRoot, "contract")
+	domainRoot := filepath.Join(moduleRoot, "domain")
+	storeRoot := filepath.Join(moduleRoot, "infrastructure", "gormstore")
+	notifierRoot := filepath.Join(moduleRoot, "infrastructure", "notifier")
+	orderAdapterRoot := filepath.Join(moduleRoot, "infrastructure", "orderadapter")
+	orderReaderRoot := filepath.Join(moduleRoot, "infrastructure", "orderreader")
+	providerGatewayRoot := filepath.Join(moduleRoot, "infrastructure", "providergateway")
+	transportRoot := filepath.Join(moduleRoot, "transport", "http")
+	integrationTestRoot := filepath.Join(moduleRoot, "integrationtest")
+
+	production, total := countDirectGoFiles(t, moduleRoot)
+	if production != 0 || total != 0 {
+		t.Fatalf("staticip module root must remain structural only, got production=%d total=%d", production, total)
+	}
+	assertDirectoryGoFileBudget(t, applicationRoot, 8)
+	assertDirectoryGoFileBudget(t, contractRoot, 3)
+	assertDirectoryGoFileBudget(t, domainRoot, 2)
+	assertDirectoryGoFileBudget(t, storeRoot, 1)
+	assertDirectoryGoFileBudget(t, notifierRoot, 1)
+	assertDirectoryGoFileBudget(t, orderAdapterRoot, 2)
+	assertDirectoryGoFileBudget(t, orderReaderRoot, 1)
+	assertDirectoryGoFileBudget(t, providerGatewayRoot, 1)
+	assertDirectoryGoFileBudget(t, transportRoot, 3)
+	assertDirectoryGoFileBudget(t, integrationTestRoot, 2)
+
+	assertFileDeclaresTypes(t, filepath.Join(applicationRoot, "service.go"), []string{"Service", "Options"})
+	assertFileDeclaresFunctions(t, filepath.Join(applicationRoot, "service.go"), []string{"NewService"})
+	assertFileDeclaresTypes(t, filepath.Join(contractRoot, "ports.go"), []string{
+		"InstanceRepository", "RenewPlanRepository", "BindingStore", "ProviderGateway",
+		"OrderReader", "CurrencyProvider", "OperationRepository", "RenewOrderCreator", "ExpiryNotifier",
+	})
+	assertFileDeclaresTypes(t, filepath.Join(domainRoot, "instance.go"), []string{"Instance", "RenewPlan", "Spec", "Capabilities"})
+	assertFileDeclaresTypes(t, filepath.Join(domainRoot, "operation.go"), []string{"Operation"})
+	assertFileDeclaresTypes(t, filepath.Join(storeRoot, "store.go"), []string{"Store", "RenewPlanStore"})
+	assertFileDeclaresFunctions(t, filepath.Join(transportRoot, "routes.go"), []string{"RegisterAdminRoutes", "RegisterUserRoutes"})
+
+	for _, forbiddenImport := range []string{
+		moduleImportPath + "/internal/models",
+		moduleImportPath + "/internal/queue",
+		moduleImportPath + "/internal/repository",
+		moduleImportPath + "/internal/modules/siteconnection",
+		"github.com/gin-gonic/gin",
+		"github.com/hibiken/asynq",
+		"gorm.io/gorm",
+	} {
+		assertProductionImportsAbsent(t, applicationRoot, forbiddenImport)
+	}
+	for _, root := range []string{contractRoot, domainRoot} {
+		assertProductionImportsAbsent(t, root, moduleImportPath+"/internal/models")
+		assertProductionImportsAbsent(t, root, moduleImportPath+"/internal/repository")
+		assertProductionImportsAbsent(t, root, "github.com/gin-gonic/gin")
+		assertProductionImportsAbsent(t, root, "gorm.io/gorm")
+	}
+	assertProductionImportsAbsent(t, transportRoot, moduleImportPath+"/internal/models")
+}
