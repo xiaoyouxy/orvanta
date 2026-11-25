@@ -332,6 +332,7 @@
       "affiliate": "推廣返利",
       "reseller": "分銷中心",
       "giftCard": "禮品卡兌換",
+      "staticIps": "我的靜態 IP",
       "api": "API 對接"
     },
     "common": {
@@ -1780,5 +1781,133 @@
     "authInvalid": "資訊不匹配，請重新輸入",
     "authSubmit": "保存並查詢",
     "authClear": "清除已保存資訊"
+  },
+  "staticIp": {
+    "title": "我的靜態 IP",
+    "subtitle": "查看已購代理資產、一鍵複製連線字串並按需同步或續費",
+    "pageInfo": "第 {page} / {total} 頁",
+    "status": {
+      "all": "全部狀態",
+      "provisioning": "開通中",
+      "active": "使用中",
+      "expiring_soon": "即將到期",
+      "expired": "已過期",
+      "failed": "異常",
+      "released": "已釋放"
+    },
+    "stats": {
+      "total": "總實例數",
+      "active": "使用中",
+      "expiringSoon": "即將到期",
+      "expired": "已過期"
+    },
+    "filters": {
+      "keyword": "關鍵字 / 出口 IP",
+      "keywordPlaceholder": "搜尋出口 IP、主機名或訂單號",
+      "status": "實例狀態",
+      "search": "搜尋",
+      "reset": "重置",
+      "refresh": "重新整理"
+    },
+    "formats": {
+      "label": "連線格式",
+      "colon": "host:port:user:pass",
+      "http": "http://",
+      "socks5": "socks5://"
+    },
+    "fields": {
+      "region": "地區",
+      "exitIp": "出口 IP",
+      "hostPort": "主機與連接埠",
+      "protocol": "協定",
+      "bandwidth": "頻寬",
+      "bandwidthValue": "{mbps} Mbps",
+      "expireAt": "到期時間",
+      "previousExpireAt": "原到期時間",
+      "activatedAt": "開通時間",
+      "lastSyncedAt": "上次同步",
+      "orderNo": "關聯訂單",
+      "proxyString": "代理連線字串",
+      "externalId": "實例識別",
+      "capabilities": "支援操作"
+    },
+    "countdown": {
+      "expired": "已過期",
+      "daysHours": "剩餘 {days} 天 {hours} 小時",
+      "hoursMinutes": "剩餘 {hours} 小時 {minutes} 分鐘",
+      "minutes": "剩餘 {minutes} 分鐘",
+      "unknown": "無到期資訊"
+    },
+    "actions": {
+      "copy": "複製",
+      "copied": "已複製",
+      "copyAll": "複製全部",
+      "copiedAll": "已複製全部",
+      "showPassword": "顯示密碼",
+      "hidePassword": "隱藏密碼",
+      "sync": "同步狀態",
+      "syncing": "同步中...",
+      "renew": "續費",
+      "batchRenew": "批次續費",
+      "selectAllRenewable": "全選同連線可續費",
+      "clearSelection": "清空選擇",
+      "manageMyStaticIps": "管理我的靜態 IP",
+      "viewOrder": "查看訂單",
+      "browseProducts": "瀏覽商品"
+    },
+    "capabilities": {
+      "supports_renew": "支援續費",
+      "supports_change_password": "支援改密",
+      "supports_change_bandwidth": "支援調整頻寬",
+      "supports_replace_ip": "支援更換 IP",
+      "supports_per_ip_whitelist": "支援白名單",
+      "supports_cancel_order": "支援取消",
+      "supports_catalog_sync": "支援同步",
+      "supports_webhook": "支援回調",
+      "idempotent_on_req_order_no": "冪等下單"
+    },
+    "delivery": {
+      "title": "靜態 IP 交付資訊",
+      "renewTitle": "靜態 IP 續費回執",
+      "itemCount": "共 {count} 個 IP",
+      "renewBadge": "續費完成",
+      "renewSummary": "本次續費 {count} 個實例，延長 {days} 天",
+      "emptyItems": "暫無可展示的靜態 IP 明細"
+    },
+    "batch": {
+      "selectedCount": "已選 {count} 個實例",
+      "nonRenewable": "目前不可續費",
+      "reasons": {
+        "empty": "請先選擇需要續費的實例",
+        "not_renewable": "所選實例包含不可續費或已失效的資產，請取消勾選後再試",
+        "mixed_connection": "單次批次續費僅支援同一上游連線的實例，請分批操作",
+        "no_common_plan": "所選實例沒有共同可用的續費方案，請分別續費"
+      }
+    },
+    "renewModal": {
+      "title": "靜態 IP 續費",
+      "subtitle": "選擇續費方案後將產生續費訂單並跳轉至收銀台支付",
+      "selectedInstances": "續費實例（{count}）",
+      "selectPlan": "選擇續費方案",
+      "durationDays": "+{days} 天",
+      "unitPrice": "單價",
+      "quantity": "數量",
+      "totalAmount": "應付總額",
+      "priceSummary": "{quantity} × {unitPrice} = {total}",
+      "cancel": "取消",
+      "confirm": "建立續費訂單並去支付",
+      "submitting": "正在建立訂單..."
+    },
+    "messages": {
+      "loadFailed": "載入靜態 IP 列表失敗，請稍後重試",
+      "syncSuccess": "實例狀態已同步",
+      "syncFailed": "同步失敗，請稍後重試",
+      "copyFailed": "複製失敗，請手動複製",
+      "renewCreateFailed": "建立續費訂單失敗，請稍後重試",
+      "empty": "暫無靜態 IP 實例",
+      "emptyDesc": "購買靜態 IP 商品並完成交付後，所有代理資產將集中顯示在這裡",
+      "emptyFiltered": "未找到符合條件的靜態 IP 實例",
+      "emptyFilteredDesc": "請嘗試調整篩選條件或清空搜尋關鍵字"
+    }
   }
 }

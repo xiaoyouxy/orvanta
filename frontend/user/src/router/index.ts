@@ -210,6 +210,13 @@ const router = createRouter({
             meta: { requiresUserAuth: true }
         },
         {
+            path: '/me/static-ips',
+            name: 'personal-center-static-ips',
+            component: templateView('PersonalCenter', () => import('../views/PersonalCenter.vue')),
+            props: { section: 'staticIps' },
+            meta: { requiresUserAuth: true }
+        },
+        {
             path: '/me/api',
             name: 'personal-center-api',
             component: templateView('PersonalCenter', () => import('../views/PersonalCenter.vue')),

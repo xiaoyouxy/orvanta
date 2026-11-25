@@ -50,6 +50,17 @@ export type {
     CreatePaymentPayload,
     PaymentCreateResult,
     CaptchaPayload,
+    StaticIPStatus,
+    StaticIPCapabilities,
+    StaticIPRenewPlanData,
+    StaticIPInstanceData,
+    StaticIPListParams,
+    CreateStaticIPRenewOrderPayload,
+    StaticIPRenewOrderData,
+    StaticIPDeliveryItem,
+    StaticIPRenewReceiptItem,
+    StaticIPRenewReceipt,
+    StaticIPDeliveryData,
 } from './types'
 
 // Re-export domain APIs
@@ -61,6 +72,7 @@ export { walletAPI, giftCardAPI } from './wallet'
 export { affiliateAPI } from './affiliate'
 export { resellerAPI } from './reseller'
 export { apiCredentialAPI } from './credential'
+export { staticIPAPI } from './staticIp'
 
 // Default export for backward compatibility
 export { default } from './client'

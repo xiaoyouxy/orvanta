@@ -94,7 +94,7 @@
                 {{ t('orderDetail.childFulfillmentTitle') }}
               </h3>
               <Button
-                v-if="child.fulfillment?.status === 'delivered'"
+                v-if="child.fulfillment?.status === 'delivered' && !isStaticIPFulfillment(child.fulfillment)"
                 size="sm"
                 class="h-8 rounded-[9px] bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
                 @click="$emit('copyFulfillment', child.fulfillment)"
@@ -109,7 +109,12 @@
                 <span>{{ t('orderDetail.fulfillmentType') }}：{{ fulfillmentTypeLabelText(child.fulfillment.type) }}</span>
                 <span>{{ t('orderDetail.fulfillmentStatus') }}：{{ fulfillmentStatusLabelText(child.fulfillment.status) }}</span>
               </div>
-              <div v-if="isFulfillmentTruncated(child.fulfillment)" class="mt-2 space-y-2">
+              <StaticIPDeliveryCard
+                v-if="isStaticIPFulfillment(child.fulfillment)"
+                :fulfillment="child.fulfillment"
+                variant="atelier"
+              />
+              <div v-else-if="isFulfillmentTruncated(child.fulfillment)" class="mt-2 space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="text-xs text-muted-foreground">
                     {{ t('orderDetail.fulfillmentTotalLines', { count: child.fulfillment.payload_line_count }) }}
@@ -181,7 +186,7 @@
             {{ fulfillmentDownloading ? t('orderDetail.fulfillmentDownloading') : t('orderDetail.fulfillmentDownload') }}
           </Button>
           <Button
-            v-if="order.fulfillment.status === 'delivered' && !isFulfillmentTruncated(order.fulfillment)"
+            v-if="order.fulfillment.status === 'delivered' && !isFulfillmentTruncated(order.fulfillment) && !isStaticIPFulfillment(order.fulfillment)"
             size="sm"
             class="h-8.5 rounded-[9px] bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
             @click="$emit('copyFulfillment', order.fulfillment)"
@@ -198,7 +203,12 @@
         <span>{{ t('orderDetail.fulfillmentStatus') }}：{{ fulfillmentStatusLabelText(order.fulfillment.status) }}</span>
       </div>
 
-      <div v-if="isFulfillmentTruncated(order.fulfillment)" class="mt-3.5 space-y-2">
+      <StaticIPDeliveryCard
+        v-if="isStaticIPFulfillment(order.fulfillment)"
+        :fulfillment="order.fulfillment"
+        variant="atelier"
+      />
+      <div v-else-if="isFulfillmentTruncated(order.fulfillment)" class="mt-3.5 space-y-2">
         <div class="text-xs text-muted-foreground">
           {{ t('orderDetail.fulfillmentTotalLines', { count: order.fulfillment.payload_line_count }) }}
         </div>
@@ -406,6 +416,8 @@ import { Badge, type BadgeVariants } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import SmartImage from '../../../components/SmartImage.vue'
+import StaticIPDeliveryCard from '../../../components/StaticIPDeliveryCard.vue'
+import { isStaticIPFulfillment } from '../../../utils/staticIp'
 
 withDefaults(defineProps<{
   order: any

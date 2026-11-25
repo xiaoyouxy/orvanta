@@ -599,8 +599,203 @@ export interface AdminSiteConnection {
   price_rounding_mode?: string
   category_markups?: Record<string, number> | null
   auto_sync_price?: boolean
+  allow_new_purchase?: boolean
+  allow_renew?: boolean
+  extra_config?: Record<string, unknown> | null
   created_at: string
   updated_at: string
+}
+
+export type AdminStaticIPStatus =
+  | 'provisioning'
+  | 'active'
+  | 'expiring_soon'
+  | 'expired'
+  | 'failed'
+  | 'released'
+
+export interface AdminStaticProxyPackage {
+  id: string
+  name: string
+  type: string
+  duration_days: number
+}
+
+export interface AdminStaticProxyProduct {
+  id: string
+  proxy_type: string
+  area_code: string
+  area_name: string
+  country_code: string
+  country_name: string
+  city_code: string
+  city_name: string
+  name: string
+  protocol: string
+  price: string
+  currency: string
+  provider_meta?: Record<string, unknown>
+}
+
+export interface AdminStaticProxyAreaNode {
+  code: string
+  name: string
+  level: number
+  sort_code: number
+  children?: AdminStaticProxyAreaNode[]
+}
+
+export interface AdminStaticIPSpec {
+  proxy_type: string
+  area_code: string
+  area_name: string
+  country_code: string
+  country_name: string
+  city_code: string
+  city_name: string
+  setmeal_id: string
+  duration_days: number
+  native_type: number
+  mbps: number
+  is_special_offer: boolean
+  protocol: string
+  upstream_product_id: string
+}
+
+export interface AdminStaticIPCapabilities {
+  supports_catalog_sync: boolean
+  supports_renew: boolean
+  supports_change_password: boolean
+  supports_change_bandwidth: boolean
+  supports_replace_ip: boolean
+  supports_per_ip_whitelist: boolean
+  supports_cancel_order: boolean
+  supports_webhook: boolean
+  idempotent_on_req_order_no: boolean
+}
+
+export interface AdminStaticIPRenewPlan {
+  id: number
+  connection_id: number
+  local_product_id: number
+  local_sku_id: number
+  spec_key: string
+  provider_plan_id: string
+  name: string
+  duration_days: number
+  upstream_price: string | number
+  upstream_currency: string
+  price_amount: string | number
+  currency: string
+  auto_pricing: boolean
+  is_active: boolean
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface AdminStaticIPRenewPlanInput {
+  provider_plan_id: string
+  name: string
+  duration_days: number
+  upstream_price?: string | number
+  upstream_currency?: string
+  price_amount?: string | number
+  currency?: string
+  auto_pricing: boolean
+  is_active?: boolean
+  sort_order: number
+}
+
+export interface AdminStaticIPBindingView {
+  connection_id: number
+  connection_name?: string
+  provider_protocol?: string
+  local_product_id: number
+  local_sku_id: number
+  product_mapping_id: number
+  sku_mapping_id: number
+  spec_key: string
+  spec: AdminStaticIPSpec
+  upstream_price: string | number
+  local_price_amount: string | number
+  local_cost_price_amount: string | number
+  purchase_type: string
+  fulfillment_type: string
+  renew_plans: AdminStaticIPRenewPlan[]
+}
+
+export interface AdminStaticIPBindSKUPayload {
+  connection_id: number
+  local_product_id: number
+  local_sku_id: number
+  spec: AdminStaticIPSpec
+  upstream_price?: string | number
+  local_price_amount?: string | number
+  local_cost_price_amount?: string | number
+  auto_pricing: boolean
+  replace_renew_plans: boolean
+  renew_plans?: AdminStaticIPRenewPlanInput[]
+}
+
+export interface AdminStaticIPSaveRenewPlansPayload {
+  connection_id: number
+  local_product_id?: number
+  local_sku_id: number
+  spec_key?: string
+  renew_plans: AdminStaticIPRenewPlanInput[]
+}
+
+export interface AdminStaticIPInstance {
+  id: number
+  user_id: number
+  order_id: number
+  order_no: string
+  procurement_order_id: number
+  connection_id: number
+  connection_name: string
+  provider_protocol: string
+  local_product_id: number
+  local_sku_id: number
+  spec_key: string
+  external_instance_id: string
+  proxy_type: string
+  area_code: string
+  area_name: string
+  country_code: string
+  country_name: string
+  city_code: string
+  city_name: string
+  host: string
+  exit_ip: string
+  port: string
+  username: string
+  password: string
+  protocol: string
+  status: AdminStaticIPStatus | string
+  native_type: number
+  mbps: number
+  is_special_offer: boolean
+  activated_at?: string
+  expire_at?: string
+  last_synced_at?: string
+  reminded_tier_days?: number
+  reminded_expire_at?: string
+  provider_meta?: Record<string, unknown>
+  allow_renew: boolean
+  capabilities: AdminStaticIPCapabilities
+  can_renew: boolean
+  renew_plans: AdminStaticIPRenewPlan[]
+  created_at: string
+  updated_at: string
+}
+
+export interface AdminStaticIPExpiryScanResult {
+  scanned_count: number
+  marked_expired_count: number
+  marked_expiring_soon_count: number
+  reminders_sent_count: number
+  skipped_by_lock: boolean
 }
 
 // --- ProductMapping ---

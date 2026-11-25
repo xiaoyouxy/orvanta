@@ -280,6 +280,7 @@
       "affiliate": "推广返利",
       "reseller": "分销中心",
       "giftCard": "礼品卡兑换",
+      "staticIps": "我的静态 IP",
       "api": "API 对接"
     },
     "common": {
@@ -1780,5 +1781,133 @@
     "label": "购买身份",
     "member": "会员购买",
     "guest": "游客可购"
+  },
+  "staticIp": {
+    "title": "我的静态 IP",
+    "subtitle": "查看已购代理资产、一键复制连接串并按需同步或续费",
+    "pageInfo": "第 {page} / {total} 页",
+    "status": {
+      "all": "全部状态",
+      "provisioning": "开通中",
+      "active": "使用中",
+      "expiring_soon": "即将到期",
+      "expired": "已过期",
+      "failed": "异常",
+      "released": "已释放"
+    },
+    "stats": {
+      "total": "总实例数",
+      "active": "使用中",
+      "expiringSoon": "即将到期",
+      "expired": "已过期"
+    },
+    "filters": {
+      "keyword": "关键词 / 出口 IP",
+      "keywordPlaceholder": "搜索出口 IP、主机名或订单号",
+      "status": "实例状态",
+      "search": "搜索",
+      "reset": "重置",
+      "refresh": "刷新"
+    },
+    "formats": {
+      "label": "连接格式",
+      "colon": "host:port:user:pass",
+      "http": "http://",
+      "socks5": "socks5://"
+    },
+    "fields": {
+      "region": "地区",
+      "exitIp": "出口 IP",
+      "hostPort": "主机与端口",
+      "protocol": "协议",
+      "bandwidth": "带宽",
+      "bandwidthValue": "{mbps} Mbps",
+      "expireAt": "到期时间",
+      "previousExpireAt": "原到期时间",
+      "activatedAt": "开通时间",
+      "lastSyncedAt": "上次同步",
+      "orderNo": "关联订单",
+      "proxyString": "代理连接串",
+      "externalId": "实例标识",
+      "capabilities": "支持操作"
+    },
+    "countdown": {
+      "expired": "已过期",
+      "daysHours": "剩余 {days} 天 {hours} 小时",
+      "hoursMinutes": "剩余 {hours} 小时 {minutes} 分钟",
+      "minutes": "剩余 {minutes} 分钟",
+      "unknown": "无到期信息"
+    },
+    "actions": {
+      "copy": "复制",
+      "copied": "已复制",
+      "copyAll": "复制全部",
+      "copiedAll": "已复制全部",
+      "showPassword": "显示密码",
+      "hidePassword": "隐藏密码",
+      "sync": "同步状态",
+      "syncing": "同步中...",
+      "renew": "续费",
+      "batchRenew": "批量续费",
+      "selectAllRenewable": "全选同连接可续费",
+      "clearSelection": "清空选择",
+      "manageMyStaticIps": "管理我的静态 IP",
+      "viewOrder": "查看订单",
+      "browseProducts": "浏览商品"
+    },
+    "capabilities": {
+      "supports_renew": "支持续费",
+      "supports_change_password": "支持改密",
+      "supports_change_bandwidth": "支持升降配",
+      "supports_replace_ip": "支持换 IP",
+      "supports_per_ip_whitelist": "支持白名单",
+      "supports_cancel_order": "支持取消",
+      "supports_catalog_sync": "支持同步",
+      "supports_webhook": "支持回调",
+      "idempotent_on_req_order_no": "幂等下单"
+    },
+    "delivery": {
+      "title": "静态 IP 交付信息",
+      "renewTitle": "静态 IP 续费回执",
+      "itemCount": "共 {count} 个 IP",
+      "renewBadge": "续费完成",
+      "renewSummary": "本次续费 {count} 个实例，延长 {days} 天",
+      "emptyItems": "暂无可展示的静态 IP 明细"
+    },
+    "batch": {
+      "selectedCount": "已选 {count} 个实例",
+      "nonRenewable": "当前不可续费",
+      "reasons": {
+        "empty": "请先选择需要续费的实例",
+        "not_renewable": "所选实例包含不可续费或已失效的资产，请取消勾选后再试",
+        "mixed_connection": "单次批量续费仅支持同一上游连接的实例，请分批操作",
+        "no_common_plan": "所选实例没有共同可用的续费方案，请分别续费"
+      }
+    },
+    "renewModal": {
+      "title": "静态 IP 续费",
+      "subtitle": "选择续费方案后将生成续费订单并跳转至收银台支付",
+      "selectedInstances": "续费实例（{count}）",
+      "selectPlan": "选择续费方案",
+      "durationDays": "+{days} 天",
+      "unitPrice": "单价",
+      "quantity": "数量",
+      "totalAmount": "应付总额",
+      "priceSummary": "{quantity} × {unitPrice} = {total}",
+      "cancel": "取消",
+      "confirm": "创建续费订单并去支付",
+      "submitting": "正在创建订单..."
+    },
+    "messages": {
+      "loadFailed": "加载静态 IP 列表失败，请稍后重试",
+      "syncSuccess": "实例状态已同步",
+      "syncFailed": "同步失败，请稍后重试",
+      "copyFailed": "复制失败，请手动复制",
+      "renewCreateFailed": "创建续费订单失败，请稍后重试",
+      "empty": "暂无静态 IP 实例",
+      "emptyDesc": "购买静态 IP 商品并完成交付后，所有代理资产将集中显示在这里",
+      "emptyFiltered": "未找到匹配的静态 IP 实例",
+      "emptyFilteredDesc": "请尝试调整筛选条件或清空搜索关键词"
+    }
   }
 }

@@ -332,6 +332,7 @@
       "affiliate": "Affiliate",
       "reseller": "Reseller Center",
       "giftCard": "Gift Card",
+      "staticIps": "My Static IPs",
       "api": "API Integration"
     },
     "common": {
@@ -1780,5 +1781,133 @@
     "authInvalid": "Credentials mismatch, please try again",
     "authSubmit": "Save and search",
     "authClear": "Clear saved info"
+  },
+  "staticIp": {
+    "title": "My Static IPs",
+    "subtitle": "View purchased proxy assets, copy credentials in one click, and sync or renew on demand",
+    "pageInfo": "Page {page} / {total}",
+    "status": {
+      "all": "All statuses",
+      "provisioning": "Provisioning",
+      "active": "Active",
+      "expiring_soon": "Expiring Soon",
+      "expired": "Expired",
+      "failed": "Failed",
+      "released": "Released"
+    },
+    "stats": {
+      "total": "Total Instances",
+      "active": "Active",
+      "expiringSoon": "Expiring Soon",
+      "expired": "Expired"
+    },
+    "filters": {
+      "keyword": "Keyword / Exit IP",
+      "keywordPlaceholder": "Search exit IP, host, or order no.",
+      "status": "Status",
+      "search": "Search",
+      "reset": "Reset",
+      "refresh": "Refresh"
+    },
+    "formats": {
+      "label": "Format",
+      "colon": "host:port:user:pass",
+      "http": "http://",
+      "socks5": "socks5://"
+    },
+    "fields": {
+      "region": "Region",
+      "exitIp": "Exit IP",
+      "hostPort": "Host & Port",
+      "protocol": "Protocol",
+      "bandwidth": "Bandwidth",
+      "bandwidthValue": "{mbps} Mbps",
+      "expireAt": "Expires At",
+      "previousExpireAt": "Previous Expiry",
+      "activatedAt": "Activated At",
+      "lastSyncedAt": "Last Synced",
+      "orderNo": "Order No.",
+      "proxyString": "Proxy String",
+      "externalId": "Instance ID",
+      "capabilities": "Supported Actions"
+    },
+    "countdown": {
+      "expired": "Expired",
+      "daysHours": "{days}d {hours}h left",
+      "hoursMinutes": "{hours}h {minutes}m left",
+      "minutes": "{minutes}m left",
+      "unknown": "No expiry info"
+    },
+    "actions": {
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyAll": "Copy All",
+      "copiedAll": "Copied All",
+      "showPassword": "Show password",
+      "hidePassword": "Hide password",
+      "sync": "Sync",
+      "syncing": "Syncing...",
+      "renew": "Renew",
+      "batchRenew": "Batch Renew",
+      "selectAllRenewable": "Select Renewable (Same Connection)",
+      "clearSelection": "Clear Selection",
+      "manageMyStaticIps": "Manage My Static IPs",
+      "viewOrder": "View Order",
+      "browseProducts": "Browse Products"
+    },
+    "capabilities": {
+      "supports_renew": "Renew",
+      "supports_change_password": "Change Password",
+      "supports_change_bandwidth": "Change Bandwidth",
+      "supports_replace_ip": "Replace IP",
+      "supports_per_ip_whitelist": "IP Whitelist",
+      "supports_cancel_order": "Cancel Order",
+      "supports_catalog_sync": "Catalog Sync",
+      "supports_webhook": "Webhook",
+      "idempotent_on_req_order_no": "Idempotent Order"
+    },
+    "delivery": {
+      "title": "Static IP Delivery",
+      "renewTitle": "Static IP Renewal Receipt",
+      "itemCount": "{count} IP(s)",
+      "renewBadge": "Renewed",
+      "renewSummary": "Renewed {count} instance(s) for +{days} days",
+      "emptyItems": "No static IP items available to display"
+    },
+    "batch": {
+      "selectedCount": "{count} selected",
+      "nonRenewable": "Not renewable",
+      "reasons": {
+        "empty": "Select at least one instance to renew",
+        "not_renewable": "Selection includes non-renewable or inactive instances",
+        "mixed_connection": "Batch renewal only supports instances from the same upstream connection",
+        "no_common_plan": "Selected instances do not share a common renewal plan"
+      }
+    },
+    "renewModal": {
+      "title": "Renew Static IPs",
+      "subtitle": "Choose a renewal plan to create an order and proceed to payment",
+      "selectedInstances": "Selected Instances ({count})",
+      "selectPlan": "Select Renewal Plan",
+      "durationDays": "+{days} days",
+      "unitPrice": "Unit Price",
+      "quantity": "Quantity",
+      "totalAmount": "Total Payable",
+      "priceSummary": "{quantity} × {unitPrice} = {total}",
+      "cancel": "Cancel",
+      "confirm": "Create Order & Pay",
+      "submitting": "Creating order..."
+    },
+    "messages": {
+      "loadFailed": "Failed to load static IPs. Please try again.",
+      "syncSuccess": "Instance synced successfully",
+      "syncFailed": "Failed to sync instance. Please try again.",
+      "copyFailed": "Copy failed. Please copy manually.",
+      "renewCreateFailed": "Failed to create renewal order. Please try again.",
+      "empty": "No static IP instances yet",
+      "emptyDesc": "Your delivered static IP proxy assets will appear here for management and renewal.",
+      "emptyFiltered": "No matching static IP instances",
+      "emptyFilteredDesc": "Try adjusting your filters or clearing the search keyword."
+    }
   }
 }

@@ -10,11 +10,15 @@ const t = (key: string, params?: Record<string, unknown>) =>
 
 interface NotifiedError extends Error {
   __notified?: boolean
+  statusCode?: number
 }
 
-const createNotifiedError = (message: string): NotifiedError => {
+const createNotifiedError = (message: string, statusCode?: number, notified = true): NotifiedError => {
   const error = new Error(message) as NotifiedError
-  error.__notified = true
+  error.__notified = notified
+  if (statusCode !== undefined) {
+    error.statusCode = statusCode
+  }
   return error
 }
 
@@ -33,6 +37,7 @@ interface RequestOptions {
   headers?: Record<string, string>
   blob?: boolean
   data?: any
+  silentStatuses?: number[]
   [key: string]: any
 }
 
@@ -187,8 +192,11 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
     if (status === 401 && !isLoginEndpoint(path)) {
       redirectToLogin()
     }
-    notifyError(message)
-    return Promise.reject(createNotifiedError(message))
+    const silent = Array.isArray(opts.silentStatuses) && opts.silentStatuses.includes(status)
+    if (!silent) {
+      notifyError(message)
+    }
+    return Promise.reject(createNotifiedError(message, status, !silent))
   }
 
   // Business error check
@@ -198,14 +206,17 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
     if (data.status_code === 401 && !isLoginEndpoint(path)) {
       notifyError(message)
       redirectToLogin()
-      return Promise.reject(createNotifiedError(message))
+      return Promise.reject(createNotifiedError(message, data.status_code))
     }
     // 合规声明拦截：消息由路由守卫/页面 wrapper 处理，不展示通用 toast
     if (message === 'compliance_required' || message === 'compliance_required_by_super_admin') {
-      return Promise.reject(createNotifiedError(message))
+      return Promise.reject(createNotifiedError(message, data.status_code))
     }
-    notifyError(message)
-    return Promise.reject(createNotifiedError(message))
+    const silent = Array.isArray(opts.silentStatuses) && opts.silentStatuses.includes(data.status_code)
+    if (!silent) {
+      notifyError(message)
+    }
+    return Promise.reject(createNotifiedError(message, data.status_code, !silent))
   }
 
   return { data }

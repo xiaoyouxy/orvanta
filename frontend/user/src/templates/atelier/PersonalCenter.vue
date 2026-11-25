@@ -302,6 +302,7 @@
             </Button>
           </div>
           <GiftCardPanel v-else-if="currentSection === 'giftCard'" />
+          <StaticIPPanel v-else-if="currentSection === 'staticIps'" />
           <ApiPanel v-else-if="currentSection === 'api'" />
           <OrdersPanel v-else />
         </section>
@@ -326,6 +327,7 @@ import WalletPanel from '../../views/personal/WalletPanel.vue'
 import GiftCardPanel from '../../views/personal/GiftCardPanel.vue'
 import AffiliatePanel from '../../views/personal/AffiliatePanel.vue'
 import ApiPanel from '../../views/personal/ApiPanel.vue'
+import StaticIPPanel from '../../components/StaticIPPanel.vue'
 import { usePersonalCenter, type PersonalSection } from '../../composables/usePersonalCenter'
 
 const { t } = useI18n()

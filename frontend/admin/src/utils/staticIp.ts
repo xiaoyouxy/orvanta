@@ -1,0 +1,501 @@
+import type {
+  AdminStaticIPBindSKUPayload,
+  AdminStaticIPCapabilities,
+  AdminStaticIPInstance,
+  AdminStaticIPRenewPlanInput,
+  AdminStaticIPSaveRenewPlansPayload,
+  AdminStaticIPSpec,
+  AdminStaticIPStatus,
+  AdminStaticProxyAreaNode,
+} from '@/api/types'
+
+export interface StaticIPStatusMeta {
+  value: AdminStaticIPStatus
+  labelKey: string
+  badgeClass: string
+}
+
+export const STATIC_IP_STATUS_META: Record<AdminStaticIPStatus, StaticIPStatusMeta> = {
+  provisioning: {
+    value: 'provisioning',
+    labelKey: 'staticIps.status.provisioning',
+    badgeClass: 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300',
+  },
+  active: {
+    value: 'active',
+    labelKey: 'staticIps.status.active',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300',
+  },
+  expiring_soon: {
+    value: 'expiring_soon',
+    labelKey: 'staticIps.status.expiring_soon',
+    badgeClass: 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300',
+  },
+  expired: {
+    value: 'expired',
+    labelKey: 'staticIps.status.expired',
+    badgeClass: 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300',
+  },
+  failed: {
+    value: 'failed',
+    labelKey: 'staticIps.status.failed',
+    badgeClass: 'border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300',
+  },
+  released: {
+    value: 'released',
+    labelKey: 'staticIps.status.released',
+    badgeClass: 'border-border bg-muted/40 text-muted-foreground',
+  },
+}
+
+export const STATIC_IP_STATUSES: AdminStaticIPStatus[] = [
+  'active',
+  'expiring_soon',
+  'expired',
+  'provisioning',
+  'failed',
+  'released',
+]
+
+export const getStaticIPStatusMeta = (status?: string): StaticIPStatusMeta => {
+  if (status && status in STATIC_IP_STATUS_META) {
+    return STATIC_IP_STATUS_META[status as AdminStaticIPStatus]
+  }
+  return STATIC_IP_STATUS_META.released
+}
+
+export interface ConnectionProtocolMeta {
+  value: 'dujiao-next' | 'ipdeep'
+  labelKey: string
+  isStaticProxy: boolean
+  supportsCategoryMarkups: boolean
+}
+
+export const CONNECTION_PROTOCOLS: ConnectionProtocolMeta[] = [
+  {
+    value: 'dujiao-next',
+    labelKey: 'siteConnections.protocols.dujiaoNext',
+    isStaticProxy: false,
+    supportsCategoryMarkups: true,
+  },
+  {
+    value: 'ipdeep',
+    labelKey: 'siteConnections.protocols.ipdeep',
+    isStaticProxy: true,
+    supportsCategoryMarkups: false,
+  },
+]
+
+const CONNECTION_PROTOCOL_MAP = new Map<string, ConnectionProtocolMeta>(
+  CONNECTION_PROTOCOLS.map((item) => [item.value, item]),
+)
+
+export const isStaticProxyProtocol = (protocol?: string): boolean => {
+  const key = String(protocol || '').trim().toLowerCase()
+  return CONNECTION_PROTOCOL_MAP.get(key)?.isStaticProxy ?? false
+}
+
+export const supportsCategoryMarkups = (protocol?: string): boolean => {
+  const key = String(protocol || '').trim().toLowerCase()
+  return CONNECTION_PROTOCOL_MAP.get(key)?.supportsCategoryMarkups ?? true
+}
+
+export interface StaticIPCapabilityItem {
+  key: keyof AdminStaticIPCapabilities
+  labelKey: string
+}
+
+export const STATIC_IP_CAPABILITY_ITEMS: StaticIPCapabilityItem[] = [
+  { key: 'supports_renew', labelKey: 'staticIps.capabilities.supports_renew' },
+  { key: 'supports_catalog_sync', labelKey: 'staticIps.capabilities.supports_catalog_sync' },
+  { key: 'supports_change_password', labelKey: 'staticIps.capabilities.supports_change_password' },
+  { key: 'supports_change_bandwidth', labelKey: 'staticIps.capabilities.supports_change_bandwidth' },
+  { key: 'supports_replace_ip', labelKey: 'staticIps.capabilities.supports_replace_ip' },
+  { key: 'supports_per_ip_whitelist', labelKey: 'staticIps.capabilities.supports_per_ip_whitelist' },
+  { key: 'supports_cancel_order', labelKey: 'staticIps.capabilities.supports_cancel_order' },
+  { key: 'supports_webhook', labelKey: 'staticIps.capabilities.supports_webhook' },
+  { key: 'idempotent_on_req_order_no', labelKey: 'staticIps.capabilities.idempotent_on_req_order_no' },
+]
+
+const roundToScale = (value: number, scale: number): number => {
+  const factor = 10 ** scale
+  const cleaned = Number(value.toPrecision(12))
+  return Math.round((cleaned + Number.EPSILON) * factor) / factor
+}
+
+const parseFiniteNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(String(value).trim())
+  return Number.isFinite(num) ? num : null
+}
+
+export type StaticIPPriceRoundingMode = 'none' | 'ceil_int' | 'ceil_tenth'
+
+const normalizePriceRoundingMode = (mode?: string): StaticIPPriceRoundingMode => {
+  const normalized = String(mode || 'none').trim()
+  if (normalized === 'ceil_int' || normalized === 'ceil_tenth') {
+    return normalized
+  }
+  return 'none'
+}
+
+export const calculateLocalPricePreview = (
+  upstreamPrice: string | number | null | undefined,
+  exchangeRate: string | number | null | undefined,
+  markupPercent: string | number | null | undefined,
+  roundingMode?: StaticIPPriceRoundingMode | string,
+): number | null => {
+  const base = parseFiniteNumber(upstreamPrice)
+  if (base === null || base <= 0) return null
+
+  const parsedRate = parseFiniteNumber(exchangeRate)
+  const effectiveExchangeRate = parsedRate !== null && parsedRate > 0 ? parsedRate : 1
+  const markup = parseFiniteNumber(markupPercent) ?? 0
+
+  const converted = Number((base * effectiveExchangeRate).toPrecision(12))
+  if (markup === 0) {
+    return roundToScale(converted, 2)
+  }
+
+  const rawResult = Number((converted * (1 + markup / 100)).toPrecision(12))
+  if (rawResult < 0) return 0
+
+  switch (normalizePriceRoundingMode(roundingMode)) {
+    case 'ceil_int': {
+      const floored = Math.floor(rawResult)
+      if (Math.abs(rawResult - floored) < 1e-9) {
+        return floored
+      }
+      return Math.ceil(rawResult)
+    }
+    case 'ceil_tenth': {
+      const scaled = Number((rawResult * 10).toPrecision(12))
+      const floored = Math.floor(scaled)
+      if (Math.abs(scaled - floored) < 1e-9) {
+        return roundToScale(floored / 10, 1)
+      }
+      return roundToScale(Math.ceil(scaled) / 10, 1)
+    }
+    case 'none':
+      return roundToScale(rawResult, 2)
+  }
+}
+
+export interface FlattenedStaticProxyAreaOption {
+  key: string
+  label: string
+  area_code: string
+  area_name: string
+  country_code: string
+  country_name: string
+  city_code: string
+  city_name: string
+  level: number
+}
+
+interface AreaPathState {
+  area_code: string
+  area_name: string
+  country_code: string
+  country_name: string
+  city_code: string
+  city_name: string
+}
+
+export const flattenStaticProxyAreas = (
+  nodes: AdminStaticProxyAreaNode[] | null | undefined,
+): FlattenedStaticProxyAreaOption[] => {
+  if (!Array.isArray(nodes) || nodes.length === 0) return []
+
+  const options: FlattenedStaticProxyAreaOption[] = []
+
+  const walk = (list: AdminStaticProxyAreaNode[], depth: number, path: AreaPathState) => {
+    const sorted = [...list].sort(
+      (a, b) => (a.sort_code ?? 0) - (b.sort_code ?? 0) || String(a.code).localeCompare(String(b.code)),
+    )
+    for (const node of sorted) {
+      const code = String(node.code || '').trim()
+      const name = String(node.name || '').trim()
+      const next: AreaPathState = { ...path }
+      const effectiveLevel = node.level > 0 ? node.level : depth + 1
+
+      if (effectiveLevel === 1) {
+        next.area_code = code
+        next.area_name = name || code
+      } else if (effectiveLevel === 2) {
+        next.country_code = code
+        next.country_name = name || code
+      } else {
+        next.city_code = code
+        next.city_name = name || code
+      }
+
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        walk(node.children, depth + 1, next)
+      } else {
+        const labelParts = [
+          next.area_name || next.area_code,
+          next.country_name || next.country_code,
+          next.city_name || next.city_code,
+        ].filter(Boolean)
+        const key = `${next.area_code}:${next.country_code}:${next.city_code}`
+        options.push({
+          key,
+          label: labelParts.join(' / ') || code || name,
+          ...next,
+          level: effectiveLevel,
+        })
+      }
+    }
+  }
+
+  walk(nodes, 0, {
+    area_code: '',
+    area_name: '',
+    country_code: '',
+    country_name: '',
+    city_code: '',
+    city_name: '',
+  })
+
+  return options
+}
+
+export interface StaticIPRenewPlanDraft {
+  provider_plan_id: string
+  name: string
+  duration_days: number | string
+  upstream_price: string | number
+  upstream_currency: string
+  price_amount: string | number
+  currency: string
+  auto_pricing: boolean
+  is_active: boolean
+  sort_order: number | string
+}
+
+export const createEmptyRenewPlanDraft = (sortOrder = 0): StaticIPRenewPlanDraft => ({
+  provider_plan_id: '',
+  name: '',
+  duration_days: 30,
+  upstream_price: '',
+  upstream_currency: 'USD',
+  price_amount: '',
+  currency: '',
+  auto_pricing: true,
+  is_active: true,
+  sort_order: sortOrder,
+})
+
+const normalizeOptionalDecimal = (raw: string | number | null | undefined): string | undefined => {
+  if (raw === null || raw === undefined) return undefined
+  const trimmed = String(raw).trim()
+  if (!trimmed) return undefined
+  const num = Number(trimmed)
+  if (!Number.isFinite(num)) return undefined
+  return trimmed
+}
+
+const normalizeSafeInt = (raw: string | number | null | undefined, fallback = 0): number => {
+  const num = parseFiniteNumber(raw)
+  if (num === null) return fallback
+  return Math.trunc(num)
+}
+
+export const normalizeRenewPlansInput = (
+  drafts: StaticIPRenewPlanDraft[],
+): AdminStaticIPRenewPlanInput[] =>
+  drafts.map((plan, index) => {
+    const item: AdminStaticIPRenewPlanInput = {
+      provider_plan_id: String(plan.provider_plan_id || '').trim(),
+      name: String(plan.name || '').trim(),
+      duration_days: Math.max(0, normalizeSafeInt(plan.duration_days, 0)),
+      auto_pricing: Boolean(plan.auto_pricing),
+      is_active: plan.is_active !== false,
+      sort_order: normalizeSafeInt(plan.sort_order, index),
+    }
+
+    const upstreamPrice = normalizeOptionalDecimal(plan.upstream_price)
+    if (upstreamPrice !== undefined) {
+      item.upstream_price = upstreamPrice
+    }
+
+    const upstreamCurrency = String(plan.upstream_currency || '').trim().toUpperCase()
+    if (upstreamCurrency) {
+      item.upstream_currency = upstreamCurrency
+    }
+
+    const priceAmount = normalizeOptionalDecimal(plan.price_amount)
+    if (priceAmount !== undefined) {
+      item.price_amount = priceAmount
+    }
+
+    const currency = String(plan.currency || '').trim().toUpperCase()
+    if (currency) {
+      item.currency = currency
+    }
+
+    return item
+  })
+
+export interface BindSKUFormInput {
+  connection_id: number | string
+  local_product_id: number | string
+  local_sku_id: number | string
+  spec: Partial<AdminStaticIPSpec>
+  upstream_price?: string | number | null
+  local_price_amount?: string | number | null
+  local_cost_price_amount?: string | number | null
+  auto_pricing: boolean
+  replace_renew_plans: boolean
+  renew_plans?: StaticIPRenewPlanDraft[]
+}
+
+export const buildBindSKUPayload = (input: BindSKUFormInput): AdminStaticIPBindSKUPayload => {
+  const spec: AdminStaticIPSpec = {
+    proxy_type: String(input.spec.proxy_type || '').trim(),
+    area_code: String(input.spec.area_code || '').trim(),
+    area_name: String(input.spec.area_name || '').trim(),
+    country_code: String(input.spec.country_code || '').trim(),
+    country_name: String(input.spec.country_name || '').trim(),
+    city_code: String(input.spec.city_code || '').trim(),
+    city_name: String(input.spec.city_name || '').trim(),
+    setmeal_id: String(input.spec.setmeal_id || '').trim(),
+    duration_days: Math.max(0, normalizeSafeInt(input.spec.duration_days, 0)),
+    native_type: Math.max(0, normalizeSafeInt(input.spec.native_type, 0)),
+    mbps: Math.max(0, normalizeSafeInt(input.spec.mbps, 0)),
+    is_special_offer: Boolean(input.spec.is_special_offer),
+    protocol: String(input.spec.protocol || '').trim(),
+    upstream_product_id: String(input.spec.upstream_product_id || '').trim(),
+  }
+
+  const payload: AdminStaticIPBindSKUPayload = {
+    connection_id: Math.max(0, normalizeSafeInt(input.connection_id, 0)),
+    local_product_id: Math.max(0, normalizeSafeInt(input.local_product_id, 0)),
+    local_sku_id: Math.max(0, normalizeSafeInt(input.local_sku_id, 0)),
+    spec,
+    auto_pricing: Boolean(input.auto_pricing),
+    replace_renew_plans: Boolean(input.replace_renew_plans),
+  }
+
+  const upstreamPrice = normalizeOptionalDecimal(input.upstream_price)
+  if (upstreamPrice !== undefined) {
+    payload.upstream_price = upstreamPrice
+  }
+
+  const localPrice = normalizeOptionalDecimal(input.local_price_amount)
+  if (localPrice !== undefined) {
+    payload.local_price_amount = localPrice
+  }
+
+  const localCost = normalizeOptionalDecimal(input.local_cost_price_amount)
+  if (localCost !== undefined) {
+    payload.local_cost_price_amount = localCost
+  }
+
+  if (input.replace_renew_plans || (Array.isArray(input.renew_plans) && input.renew_plans.length > 0)) {
+    payload.renew_plans = normalizeRenewPlansInput(input.renew_plans || [])
+  }
+
+  return payload
+}
+
+export interface SaveRenewPlansFormInput {
+  connection_id: number | string
+  local_product_id?: number | string
+  local_sku_id: number | string
+  spec_key?: string
+  renew_plans: StaticIPRenewPlanDraft[]
+}
+
+export const buildSaveRenewPlansPayload = (
+  input: SaveRenewPlansFormInput,
+): AdminStaticIPSaveRenewPlansPayload => {
+  const payload: AdminStaticIPSaveRenewPlansPayload = {
+    connection_id: Math.max(0, normalizeSafeInt(input.connection_id, 0)),
+    local_sku_id: Math.max(0, normalizeSafeInt(input.local_sku_id, 0)),
+    renew_plans: normalizeRenewPlansInput(input.renew_plans || []),
+  }
+
+  const productId = Math.max(0, normalizeSafeInt(input.local_product_id, 0))
+  if (productId > 0) {
+    payload.local_product_id = productId
+  }
+
+  const specKey = String(input.spec_key || '').trim()
+  if (specKey) {
+    payload.spec_key = specKey
+  }
+
+  return payload
+}
+
+export type ExpiryRemainingState = 'none' | 'expired' | 'expiring_soon' | 'active'
+
+export interface ExpiryRemainingInfo {
+  state: ExpiryRemainingState
+  days: number
+  hours: number
+}
+
+const HOUR_MS = 60 * 60 * 1000
+const EXPIRING_SOON_DAYS = 7
+
+export const formatExpiryRemaining = (
+  expireAt?: string | null,
+  nowMs: number = Date.now(),
+): ExpiryRemainingInfo => {
+  if (!expireAt) {
+    return { state: 'none', days: 0, hours: 0 }
+  }
+  const targetMs = Date.parse(expireAt)
+  if (Number.isNaN(targetMs)) {
+    return { state: 'none', days: 0, hours: 0 }
+  }
+  const diffMs = targetMs - nowMs
+  if (diffMs <= 0) {
+    return { state: 'expired', days: 0, hours: 0 }
+  }
+  const totalHours = Math.floor(diffMs / HOUR_MS)
+  const days = Math.floor(totalHours / 24)
+  const hours = totalHours % 24
+  return {
+    state: days < EXPIRING_SOON_DAYS ? 'expiring_soon' : 'active',
+    days,
+    hours,
+  }
+}
+
+export const formatStaticIPRegion = (
+  item: Pick<AdminStaticIPInstance, 'area_name' | 'area_code' | 'country_name' | 'country_code' | 'city_name' | 'city_code'>,
+): string => {
+  const parts = [
+    item.country_name || item.country_code,
+    item.city_name || item.city_code,
+  ].filter(Boolean)
+  if (parts.length > 0) return parts.join(' / ')
+  return item.area_name || item.area_code || '-'
+}
+
+export const formatStaticIPEndpoint = (
+  item: Pick<AdminStaticIPInstance, 'host' | 'port' | 'exit_ip'>,
+): string => {
+  const host = String(item.host || item.exit_ip || '').trim()
+  const port = String(item.port || '').trim()
+  if (!host) return '-'
+  return port ? `${host}:${port}` : host
+}
+
+export const formatStaticIPConnectionString = (
+  item: Pick<AdminStaticIPInstance, 'protocol' | 'username' | 'password' | 'host' | 'exit_ip' | 'port'>,
+): string => {
+  const endpoint = formatStaticIPEndpoint(item)
+  if (endpoint === '-') return '-'
+  const scheme = String(item.protocol || 'socks5').trim().toLowerCase()
+  const user = String(item.username || '').trim()
+  const pass = String(item.password || '').trim()
+  if (user || pass) {
+    return `${scheme}://${user}:${pass}@${endpoint}`
+  }
+  return `${scheme}://${endpoint}`
+}

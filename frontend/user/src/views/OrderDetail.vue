@@ -160,7 +160,7 @@
                 <div class="flex items-center justify-between mb-3">
                   <h3 class="text-sm font-semibold text-foreground">{{
                     t('orderDetail.childFulfillmentTitle') }}</h3>
-                  <Button v-if="child.fulfillment?.status === 'delivered'" size="sm"
+                  <Button v-if="child.fulfillment?.status === 'delivered' && !isStaticIPFulfillment(child.fulfillment)" size="sm"
                     @click="handleCopyFulfillment(child.fulfillment)">
                     <Copy v-if="!fulfillmentCopied" class="w-3.5 h-3.5" :stroke-width="2" />
                     <Check v-else class="w-3.5 h-3.5" :stroke-width="2" />
@@ -172,7 +172,12 @@
                     fulfillmentTypeLabelText(child.fulfillment.type) }}</div>
                   <div class="text-sm text-muted-foreground">{{ t('orderDetail.fulfillmentStatus') }}：{{
                     fulfillmentStatusLabelText(child.fulfillment.status) }}</div>
-                  <div v-if="isFulfillmentTruncated(child.fulfillment)" class="mt-3">
+                  <StaticIPDeliveryCard
+                    v-if="isStaticIPFulfillment(child.fulfillment)"
+                    :fulfillment="child.fulfillment"
+                    variant="classic"
+                  />
+                  <div v-else-if="isFulfillmentTruncated(child.fulfillment)" class="mt-3">
                     <div class="flex items-center justify-between mb-2">
                       <span class="text-sm text-muted-foreground">{{ t('orderDetail.fulfillmentTotalLines', { count: child.fulfillment.payload_line_count }) }}</span>
                       <Button size="sm"
@@ -224,7 +229,7 @@
                 <Download class="w-4 h-4" :stroke-width="2" />
                 {{ fulfillmentDownloading ? t('orderDetail.fulfillmentDownloading') : t('orderDetail.fulfillmentDownload') }}
               </Button>
-              <Button v-if="order.fulfillment.status === 'delivered' && !isFulfillmentTruncated(order.fulfillment)"
+              <Button v-if="order.fulfillment.status === 'delivered' && !isFulfillmentTruncated(order.fulfillment) && !isStaticIPFulfillment(order.fulfillment)"
                 @click="handleCopyFulfillment(order.fulfillment)">
                 <Copy v-if="!fulfillmentCopied" class="w-4 h-4" :stroke-width="2" />
                 <Check v-else class="w-4 h-4" :stroke-width="2" />
@@ -236,7 +241,12 @@
             fulfillmentTypeLabelText(order.fulfillment.type) }}</div>
           <div class="text-sm text-muted-foreground">{{ t('orderDetail.fulfillmentStatus') }}：{{
             fulfillmentStatusLabelText(order.fulfillment.status) }}</div>
-          <div v-if="isFulfillmentTruncated(order.fulfillment)" class="mt-4">
+          <StaticIPDeliveryCard
+            v-if="isStaticIPFulfillment(order.fulfillment)"
+            :fulfillment="order.fulfillment"
+            variant="classic"
+          />
+          <div v-else-if="isFulfillmentTruncated(order.fulfillment)" class="mt-4">
             <div class="text-sm text-muted-foreground mb-2">{{ t('orderDetail.fulfillmentTotalLines', { count: order.fulfillment.payload_line_count }) }}</div>
             <div class="mb-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
               {{ t('orderDetail.fulfillmentTruncatedHint') }}
@@ -438,6 +448,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import EmptyState from '../components/EmptyState.vue'
 import BreadcrumbNav from '../components/BreadcrumbNav.vue'
 import SmartImage from '../components/SmartImage.vue'
+import StaticIPDeliveryCard from '../components/StaticIPDeliveryCard.vue'
+import { isStaticIPFulfillment } from '../utils/staticIp'
 import { useOrderDetail } from '../composables/useOrderDetail'
 
 const { t } = useI18n()

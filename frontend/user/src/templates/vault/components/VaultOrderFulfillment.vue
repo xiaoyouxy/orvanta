@@ -15,7 +15,7 @@
           <Download /> {{ downloading ? t('orderDetail.fulfillmentDownloading') : t('orderDetail.fulfillmentDownload') }}
         </Button>
         <Button
-          v-if="fulfillment.status === 'delivered' && !isFulfillmentTruncated(fulfillment)"
+          v-if="fulfillment.status === 'delivered' && !isFulfillmentTruncated(fulfillment) && !isStaticIPFulfillment(fulfillment)"
           type="button"
           :variant="fulfillmentCopied ? 'default' : 'outline'"
           size="sm"
@@ -31,7 +31,12 @@
     <div class="flex justify-between gap-3 text-[13px]"><span class="text-muted-foreground">{{ t('orderDetail.fulfillmentType') }}</span><span class="font-semibold text-foreground">{{ fulfillmentTypeLabelText(fulfillment.type) }}</span></div>
     <div class="flex justify-between gap-3 text-[13px]"><span class="text-muted-foreground">{{ t('orderDetail.fulfillmentStatus') }}</span><span class="font-semibold text-foreground">{{ fulfillmentStatusLabelText(fulfillment.status) }}</span></div>
 
-    <template v-if="isFulfillmentTruncated(fulfillment)">
+    <StaticIPDeliveryCard
+      v-if="isStaticIPFulfillment(fulfillment)"
+      :fulfillment="fulfillment"
+      variant="vault"
+    />
+    <template v-else-if="isFulfillmentTruncated(fulfillment)">
       <div class="text-xs text-muted-foreground">{{ t('orderDetail.fulfillmentTotalLines', { count: fulfillment.payload_line_count }) }}</div>
       <div class="rounded-sm bg-warning/10 px-2.5 py-2 text-xs font-semibold text-warning">{{ t('orderDetail.fulfillmentTruncatedHint') }}</div>
       <pre class="mt-1 max-h-[260px] overflow-y-auto whitespace-pre-wrap break-all rounded-sm border bg-secondary p-3 font-mono text-[12.5px] text-muted-foreground">{{ fulfillment.payload }}</pre>
@@ -55,6 +60,8 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Copy, Check, Download, Info } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
+import StaticIPDeliveryCard from '../../../components/StaticIPDeliveryCard.vue'
+import { isStaticIPFulfillment } from '../../../utils/staticIp'
 import { useOrderDisplayHelpers } from '../../../composables/useOrderDisplayHelpers'
 
 defineProps<{

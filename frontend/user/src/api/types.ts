@@ -505,3 +505,157 @@ export interface CaptchaPayload {
     captcha_code?: string
     turnstile_token?: string
 }
+
+export type StaticIPStatus =
+    | 'provisioning'
+    | 'active'
+    | 'expiring_soon'
+    | 'expired'
+    | 'failed'
+    | 'released'
+
+export interface StaticIPCapabilities {
+    supports_catalog_sync: boolean
+    supports_renew: boolean
+    supports_change_password: boolean
+    supports_change_bandwidth: boolean
+    supports_replace_ip: boolean
+    supports_per_ip_whitelist: boolean
+    supports_cancel_order: boolean
+    supports_webhook: boolean
+    idempotent_on_req_order_no: boolean
+}
+
+export interface StaticIPRenewPlanData {
+    id: number
+    provider_plan_id: string
+    name: string
+    duration_days: number
+    price_amount: string
+    currency: string
+    sort_order: number
+}
+
+export interface StaticIPInstanceData {
+    id: number
+    user_id: number
+    order_id: number
+    order_no: string
+    connection_id: number
+    provider_protocol: string
+    local_product_id: number
+    local_sku_id: number
+    spec_key: string
+    external_instance_id: string
+    proxy_type: string
+    area_code: string
+    area_name: string
+    country_code: string
+    country_name: string
+    city_code: string
+    city_name: string
+    host: string
+    exit_ip: string
+    port: string
+    username: string
+    password: string
+    protocol: string
+    status: StaticIPStatus | string
+    native_type: number
+    mbps: number
+    is_special_offer: boolean
+    activated_at?: string | null
+    expire_at?: string | null
+    last_synced_at?: string | null
+    created_at: string
+    updated_at: string
+    capabilities: StaticIPCapabilities
+    can_renew: boolean
+    renew_plans: StaticIPRenewPlanData[]
+}
+
+export interface StaticIPListParams {
+    page?: number
+    page_size?: number
+    status?: string
+    order_no?: string
+    exit_ip?: string
+    keyword?: string
+}
+
+export interface CreateStaticIPRenewOrderPayload {
+    instance_ids: number[]
+    renew_plan_id: number
+}
+
+export interface StaticIPRenewOrderData {
+    order_id: number
+    order_no: string
+    operation_id: number
+    connection_id: number
+    renew_plan_id: number
+    provider_plan_id: string
+    duration_days: number
+    instance_ids: number[]
+    quantity: number
+    unit_price: string
+    total_amount: string
+    currency: string
+    status: string
+    expires_at?: string | null
+}
+
+export interface StaticIPDeliveryItem {
+    instance_id?: number
+    external_instance_id: string
+    proxy_type?: string
+    area_code?: string
+    country_code?: string
+    country_name?: string
+    city_code?: string
+    city_name?: string
+    host?: string
+    exit_ip?: string
+    port?: string
+    username?: string
+    password?: string
+    protocol?: string
+    status?: StaticIPStatus | string
+    mbps?: number
+    activated_at?: string | null
+    expire_at?: string | null
+    previous_expire_at?: string | null
+}
+
+export interface StaticIPRenewReceiptItem {
+    instance_id?: number
+    external_instance_id?: string
+    host?: string
+    exit_ip?: string
+    port?: string
+    previous_expire_at?: string
+    new_expire_at?: string
+    status?: string
+}
+
+export interface StaticIPRenewReceipt {
+    operation_id?: number
+    local_order_id?: number
+    local_order_no?: string
+    procurement_order_id?: number
+    upstream_order_no?: string
+    connection_id?: number
+    renew_plan_id?: number
+    provider_plan_id?: string
+    duration_days?: number
+    quantity?: number
+    completed_at?: string
+    instances?: StaticIPRenewReceiptItem[]
+}
+
+export interface StaticIPDeliveryData {
+    schema: 'static_ip_v1'
+    action?: 'purchase' | 'renew' | string
+    renew_receipt?: StaticIPRenewReceipt | null
+    items: StaticIPDeliveryItem[]
+}

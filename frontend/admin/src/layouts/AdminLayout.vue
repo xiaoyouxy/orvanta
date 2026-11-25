@@ -47,6 +47,7 @@ import {
   BadgeDollarSign,
   Bell,
   ImageIcon,
+  Globe,
 } from 'lucide-vue-next'
 import { Menu } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
@@ -458,6 +459,12 @@ const navGroups = computed<NavGroup[]>(() => {
           to: '/api-credentials',
           icon: KeyRound,
           permission: 'GET:/admin/api-credentials',
+        },
+        {
+          label: t('admin.navItems.staticIPs'),
+          to: '/static-ips',
+          icon: Globe,
+          permission: 'GET:/admin/static-ips',
         },
       ],
     },

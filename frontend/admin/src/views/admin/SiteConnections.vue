@@ -11,7 +11,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import TableSkeleton from '@/components/TableSkeleton.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { getLocalizedText } from '@/utils/format'
+import { CONNECTION_PROTOCOLS, supportsCategoryMarkups } from '@/utils/staticIp'
 import { confirmAction } from '@/utils/confirm'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import { useFormValidation, rules } from '@/composables/useFormValidation'
@@ -43,8 +45,11 @@ const form = reactive({
   price_markup_percent: 0,
   price_rounding_mode: 'none',
   auto_sync_price: 'false',
+  allow_new_purchase: true,
+  allow_renew: true,
 })
 const reapplyingId = ref<number | null>(null)
+const showCategoryMarkups = computed(() => supportsCategoryMarkups(form.protocol))
 
 // 按上游分类加价：键为上游分类 ID，值为输入框内容（空表示沿用默认加价）
 interface UpstreamCategoryItem {
@@ -165,6 +170,8 @@ const resetForm = () => {
     price_markup_percent: 0,
     price_rounding_mode: 'none',
     auto_sync_price: 'false',
+    allow_new_purchase: true,
+    allow_renew: true,
   })
   resetCategoryMarkups()
 }
@@ -204,6 +211,8 @@ const openEditModal = (conn: AdminSiteConnection) => {
     price_markup_percent: conn.price_markup_percent ?? 0,
     price_rounding_mode: conn.price_rounding_mode || 'none',
     auto_sync_price: conn.auto_sync_price ? 'true' : 'false',
+    allow_new_purchase: conn.allow_new_purchase !== false,
+    allow_renew: conn.allow_renew !== false,
   })
   resetCategoryMarkups(conn.category_markups)
   pricingSnapshot = pricingKey(buildPayload())
@@ -233,7 +242,9 @@ const buildPayload = () => {
     price_markup_percent: Number(form.price_markup_percent) || 0,
     price_rounding_mode: form.price_rounding_mode,
     auto_sync_price: form.auto_sync_price === 'true',
-    category_markups: buildCategoryMarkups(),
+    allow_new_purchase: Boolean(form.allow_new_purchase),
+    allow_renew: Boolean(form.allow_renew),
+    category_markups: supportsCategoryMarkups(form.protocol) ? buildCategoryMarkups() : {},
   }
 }
 
@@ -401,6 +412,7 @@ onMounted(() => {
             <TableHead class="min-w-[160px] px-6 py-3">{{ t('siteConnections.columns.name') }}</TableHead>
             <TableHead class="min-w-[200px] px-6 py-3">{{ t('siteConnections.columns.baseUrl') }}</TableHead>
             <TableHead class="min-w-[80px] px-6 py-3">{{ t('siteConnections.columns.protocol') }}</TableHead>
+            <TableHead class="min-w-[140px] px-6 py-3">{{ t('siteConnections.columns.policies') }}</TableHead>
             <TableHead class="min-w-[80px] px-6 py-3">{{ t('siteConnections.columns.markup') }}</TableHead>
             <TableHead class="min-w-[90px] px-6 py-3">{{ t('siteConnections.columns.status') }}</TableHead>
             <TableHead class="min-w-[80px] px-6 py-3">{{ t('siteConnections.columns.lastPing') }}</TableHead>
@@ -409,12 +421,12 @@ onMounted(() => {
         </TableHeader>
         <TableBody class="divide-y divide-border">
           <TableRow v-if="loading">
-            <TableCell :colspan="8" class="p-0">
-              <TableSkeleton :columns="8" :rows="5" />
+            <TableCell :colspan="9" class="p-0">
+              <TableSkeleton :columns="9" :rows="5" />
             </TableCell>
           </TableRow>
           <TableRow v-else-if="connections.length === 0">
-            <TableCell colspan="8" class="px-6 py-8 text-center text-muted-foreground">{{ t('siteConnections.empty') }}</TableCell>
+            <TableCell colspan="9" class="px-6 py-8 text-center text-muted-foreground">{{ t('siteConnections.empty') }}</TableCell>
           </TableRow>
           <TableRow v-for="conn in connections" :key="conn.id" class="hover:bg-muted/30">
             <TableCell class="px-6 py-4">
@@ -423,6 +435,22 @@ onMounted(() => {
             <TableCell class="min-w-[160px] px-6 py-4 font-medium text-foreground break-words">{{ conn.name }}</TableCell>
             <TableCell class="min-w-[200px] px-6 py-4 text-xs text-muted-foreground font-mono break-all">{{ conn.base_url }}</TableCell>
             <TableCell class="min-w-[80px] px-6 py-4 text-xs text-muted-foreground break-words">{{ conn.protocol }}</TableCell>
+            <TableCell class="min-w-[140px] px-6 py-4">
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  class="inline-flex rounded-full border px-2 py-0.5 text-xs"
+                  :class="conn.allow_new_purchase !== false ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300' : 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'"
+                >
+                  {{ conn.allow_new_purchase !== false ? t('siteConnections.policies.newPurchaseOn') : t('siteConnections.policies.newPurchaseOff') }}
+                </span>
+                <span
+                  class="inline-flex rounded-full border px-2 py-0.5 text-xs"
+                  :class="conn.allow_renew !== false ? 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300' : 'border-border bg-muted/40 text-muted-foreground'"
+                >
+                  {{ conn.allow_renew !== false ? t('siteConnections.policies.renewOn') : t('siteConnections.policies.renewOff') }}
+                </span>
+              </div>
+            </TableCell>
             <TableCell class="min-w-[80px] px-6 py-4 text-xs text-muted-foreground">
               <span v-if="conn.price_markup_percent && Number(conn.price_markup_percent) !== 0" class="inline-flex rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs text-blue-700">
                 +{{ conn.price_markup_percent }}%
@@ -513,7 +541,13 @@ onMounted(() => {
                   <SelectValue :placeholder="t('siteConnections.form.protocolPlaceholder')" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="dujiao-next">dujiao-next</SelectItem>
+                  <SelectItem
+                    v-for="item in CONNECTION_PROTOCOLS"
+                    :key="item.value"
+                    :value="item.value"
+                  >
+                    {{ t(item.labelKey) }}
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -528,6 +562,30 @@ onMounted(() => {
             <div>
               <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.retryIntervals') }}</label>
               <Input v-model="form.retry_intervals" placeholder="30,60,120" />
+            </div>
+          </div>
+
+          <div class="border-t border-border pt-4">
+            <h3 class="mb-3 text-sm font-medium text-foreground">{{ t('siteConnections.form.policySection') }}</h3>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div class="flex items-start justify-between gap-3 rounded-lg border border-border p-3">
+                <div class="space-y-1">
+                  <label for="conn-allow-new-purchase" class="block text-sm font-medium text-foreground">
+                    {{ t('siteConnections.form.allowNewPurchase') }}
+                  </label>
+                  <p class="text-xs text-muted-foreground">{{ t('siteConnections.form.allowNewPurchaseHint') }}</p>
+                </div>
+                <Switch id="conn-allow-new-purchase" v-model="form.allow_new_purchase" />
+              </div>
+              <div class="flex items-start justify-between gap-3 rounded-lg border border-border p-3">
+                <div class="space-y-1">
+                  <label for="conn-allow-renew" class="block text-sm font-medium text-foreground">
+                    {{ t('siteConnections.form.allowRenew') }}
+                  </label>
+                  <p class="text-xs text-muted-foreground">{{ t('siteConnections.form.allowRenewHint') }}</p>
+                </div>
+                <Switch id="conn-allow-renew" v-model="form.allow_renew" />
+              </div>
             </div>
           </div>
 
@@ -575,7 +633,7 @@ onMounted(() => {
               </div>
             </div>
 
-            <div class="mt-4">
+            <div v-if="showCategoryMarkups" class="mt-4">
               <div class="flex items-center justify-between gap-2">
                 <label class="block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.categoryMarkups') }}</label>
                 <Button

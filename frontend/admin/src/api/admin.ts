@@ -14,6 +14,8 @@ import type {
   AdminPaymentChannel,
   AdminUser,
   AdminSiteConnection,
+  AdminStaticIPBindSKUPayload,
+  AdminStaticIPSaveRenewPlansPayload,
   AdminResellerProfileApprovePayload,
   AdminResellerProfileUpdatePayload,
   AdminResellerProductSettingUpdatePayload,
@@ -658,6 +660,24 @@ export const adminAPI = {
   downloadProcurementUpstreamPayload: (id: number) => api.get(`/admin/procurement-orders/${id}/upstream-payload/download`, { blob: true }),
   retryProcurementOrder: (id: number) => api.post(`/admin/procurement-orders/${id}/retry`),
   cancelProcurementOrder: (id: number) => api.post(`/admin/procurement-orders/${id}/cancel`),
+
+  getStaticIPCatalogPackages: (params: { connection_id: number | string; proxy_type?: string }) =>
+    api.get('/admin/static-ips/catalog/packages', { params }),
+  getStaticIPCatalogProducts: (params: { connection_id: number | string; proxy_type?: string }) =>
+    api.get('/admin/static-ips/catalog/products', { params }),
+  getStaticIPCatalogAreas: (params: { connection_id: number | string; proxy_type?: string }) =>
+    api.get('/admin/static-ips/catalog/areas', { params }),
+  getStaticIPBinding: (skuId: number) =>
+    api.get(`/admin/static-ips/bindings/${skuId}`, { silentStatuses: [404] }),
+  bindStaticIPSKU: (data: AdminStaticIPBindSKUPayload) => api.post('/admin/static-ips/bindings', data),
+  getStaticIPRenewPlans: (params: { connection_id: number | string; local_sku_id: number | string }) =>
+    api.get('/admin/static-ips/renew-plans', { params }),
+  saveStaticIPRenewPlans: (data: AdminStaticIPSaveRenewPlansPayload) =>
+    api.put('/admin/static-ips/renew-plans', data),
+  getStaticIPInstances: (params?: Record<string, unknown>) => api.get('/admin/static-ips', { params }),
+  getStaticIPInstance: (id: number) => api.get(`/admin/static-ips/${id}`),
+  syncStaticIPInstance: (id: number) => api.post(`/admin/static-ips/${id}/sync`, {}),
+  triggerStaticIPExpiryScan: () => api.post('/admin/static-ips/expiry-scan', {}),
 
   // 对账管理
   runReconciliation: (data: { connection_id: number; type: string; time_range_start: string; time_range_end: string }) => api.post('/admin/reconciliation/run', data),

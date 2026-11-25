@@ -1,0 +1,318 @@
+import { describe, expect, it } from 'vitest'
+import i18n from '@/i18n'
+import type { AdminStaticProxyAreaNode } from '@/api/types'
+import {
+  CONNECTION_PROTOCOLS,
+  STATIC_IP_CAPABILITY_ITEMS,
+  STATIC_IP_STATUSES,
+  STATIC_IP_STATUS_META,
+  buildBindSKUPayload,
+  buildSaveRenewPlansPayload,
+  calculateLocalPricePreview,
+  flattenStaticProxyAreas,
+  formatExpiryRemaining,
+  formatStaticIPConnectionString,
+  formatStaticIPEndpoint,
+  formatStaticIPRegion,
+  getStaticIPStatusMeta,
+  isStaticProxyProtocol,
+  supportsCategoryMarkups,
+} from './staticIp'
+
+const collectLeafKeys = (node: Record<string, unknown>, prefix = ''): string[] => {
+  const keys: string[] = []
+  for (const [k, v] of Object.entries(node)) {
+    const next = prefix ? `${prefix}.${k}` : k
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      keys.push(...collectLeafKeys(v as Record<string, unknown>, next))
+    } else {
+      keys.push(next)
+    }
+  }
+  return keys.sort()
+}
+
+const getNestedValue = (obj: Record<string, unknown>, path: string): unknown => {
+  return path.split('.').reduce<unknown>((acc, key) => {
+    if (acc && typeof acc === 'object' && key in (acc as Record<string, unknown>)) {
+      return (acc as Record<string, unknown>)[key]
+    }
+    return undefined
+  }, obj)
+}
+
+describe('staticIp domain tables', () => {
+  it('defines metadata for every valid static IP status and falls back for unknown values', () => {
+    for (const status of STATIC_IP_STATUSES) {
+      const meta = STATIC_IP_STATUS_META[status]
+      expect(meta).toBeDefined()
+      expect(meta.value).toBe(status)
+      expect(meta.labelKey).toBe(`staticIps.status.${status}`)
+      expect(meta.badgeClass.length).toBeGreaterThan(0)
+    }
+    expect(getStaticIPStatusMeta('unknown_status').value).toBe('released')
+  })
+
+  it('distinguishes static proxy protocol capabilities cleanly', () => {
+    expect(CONNECTION_PROTOCOLS.map((p) => p.value)).toEqual(['dujiao-next', 'ipdeep'])
+    expect(isStaticProxyProtocol('ipdeep')).toBe(true)
+    expect(isStaticProxyProtocol(' IPDEEP ')).toBe(true)
+    expect(isStaticProxyProtocol('dujiao-next')).toBe(false)
+    expect(isStaticProxyProtocol(undefined)).toBe(false)
+
+    expect(supportsCategoryMarkups('dujiao-next')).toBe(true)
+    expect(supportsCategoryMarkups('ipdeep')).toBe(false)
+  })
+})
+
+describe('calculateLocalPricePreview', () => {
+  it('returns null when upstream price is empty or non-positive', () => {
+    expect(calculateLocalPricePreview('', 7.2, 20, 'none')).toBeNull()
+    expect(calculateLocalPricePreview(0, 7.2, 20, 'none')).toBeNull()
+    expect(calculateLocalPricePreview(-5, 7.2, 20, 'none')).toBeNull()
+  })
+
+  it('matches backend rounding modes including exact integer and tenth boundaries', () => {
+    expect(calculateLocalPricePreview('10.126', 1, 0, 'ceil_int')).toBe(10.13)
+    expect(calculateLocalPricePreview('10', 0, 20, 'none')).toBe(12)
+    expect(calculateLocalPricePreview(10, 1, 10, 'ceil_int')).toBe(11)
+    expect(calculateLocalPricePreview(10, 1, 12, 'ceil_int')).toBe(12)
+    expect(calculateLocalPricePreview(3, 1, 10, 'ceil_tenth')).toBe(3.3)
+    expect(calculateLocalPricePreview('3.01', 1, 10, 'ceil_tenth')).toBe(3.4)
+    expect(calculateLocalPricePreview('4.5', 7.2, 25, 'none')).toBe(40.5)
+  })
+})
+
+describe('flattenStaticProxyAreas', () => {
+  it('flattens nested area/country/city trees sorted by sort_code', () => {
+    const tree: AdminStaticProxyAreaNode[] = [
+      {
+        code: 'NA',
+        name: 'North America',
+        level: 1,
+        sort_code: 2,
+        children: [
+          {
+            code: 'US',
+            name: 'United States',
+            level: 2,
+            sort_code: 1,
+            children: [
+              { code: 'NYC', name: 'New York', level: 3, sort_code: 2 },
+              { code: 'LAX', name: 'Los Angeles', level: 3, sort_code: 1 },
+            ],
+          },
+        ],
+      },
+      {
+        code: 'AP',
+        name: 'Asia Pacific',
+        level: 1,
+        sort_code: 1,
+        children: [
+          { code: 'SG', name: 'Singapore', level: 2, sort_code: 1 },
+        ],
+      },
+    ]
+
+    const flat = flattenStaticProxyAreas(tree)
+    expect(flat).toHaveLength(3)
+    expect(flat[0]).toMatchObject({
+      key: 'AP:SG:',
+      label: 'Asia Pacific / Singapore',
+      area_code: 'AP',
+      country_code: 'SG',
+      city_code: '',
+    })
+    expect(flat[1]).toMatchObject({
+      key: 'NA:US:LAX',
+      label: 'North America / United States / Los Angeles',
+      area_code: 'NA',
+      country_code: 'US',
+      city_code: 'LAX',
+    })
+    expect(flat[2]).toMatchObject({
+      key: 'NA:US:NYC',
+      city_code: 'NYC',
+    })
+    expect(flattenStaticProxyAreas([])).toEqual([])
+  })
+})
+
+describe('payload builders', () => {
+  it('buildBindSKUPayload normalizes spec, omits empty optional prices, and builds renew plans', () => {
+    const payload = buildBindSKUPayload({
+      connection_id: '7',
+      local_product_id: '12',
+      local_sku_id: '34',
+      spec: {
+        proxy_type: ' isp ',
+        area_code: ' NA ',
+        area_name: ' North America ',
+        country_code: ' US ',
+        country_name: ' United States ',
+        city_code: ' LAX ',
+        city_name: ' Los Angeles ',
+        setmeal_id: ' m30 ',
+        duration_days: 30,
+        native_type: 1,
+        mbps: 100,
+        is_special_offer: true,
+        protocol: ' socks5 ',
+        upstream_product_id: ' p-1 ',
+      },
+      upstream_price: ' 4.50 ',
+      local_price_amount: '   ',
+      local_cost_price_amount: '',
+      auto_pricing: true,
+      replace_renew_plans: true,
+      renew_plans: [
+        {
+          provider_plan_id: ' m30 ',
+          name: ' Monthly ',
+          duration_days: 30,
+          upstream_price: '4.50',
+          upstream_currency: ' usd ',
+          price_amount: '',
+          currency: ' cny ',
+          auto_pricing: true,
+          is_active: true,
+          sort_order: 1,
+        },
+      ],
+    })
+
+    expect(payload.connection_id).toBe(7)
+    expect(payload.local_product_id).toBe(12)
+    expect(payload.local_sku_id).toBe(34)
+    expect(payload.spec.area_code).toBe('NA')
+    expect(payload.spec.setmeal_id).toBe('m30')
+    expect(payload.upstream_price).toBe('4.50')
+    expect(payload.local_price_amount).toBeUndefined()
+    expect(payload.local_cost_price_amount).toBeUndefined()
+    expect(payload.renew_plans).toEqual([
+      {
+        provider_plan_id: 'm30',
+        name: 'Monthly',
+        duration_days: 30,
+        upstream_price: '4.50',
+        upstream_currency: 'USD',
+        currency: 'CNY',
+        auto_pricing: true,
+        is_active: true,
+        sort_order: 1,
+      },
+    ])
+  })
+
+  it('buildSaveRenewPlansPayload omits empty optional fields and preserves explicit false flags', () => {
+    const payload = buildSaveRenewPlansPayload({
+      connection_id: 9,
+      local_sku_id: 55,
+      spec_key: '  ',
+      renew_plans: [
+        {
+          provider_plan_id: 'q90',
+          name: 'Quarterly',
+          duration_days: 90,
+          upstream_price: '',
+          upstream_currency: '',
+          price_amount: '99.90',
+          currency: 'CNY',
+          auto_pricing: false,
+          is_active: false,
+          sort_order: 2,
+        },
+      ],
+    })
+
+    expect(payload.local_product_id).toBeUndefined()
+    expect(payload.spec_key).toBeUndefined()
+    expect(payload.renew_plans).toEqual([
+      {
+        provider_plan_id: 'q90',
+        name: 'Quarterly',
+        duration_days: 90,
+        price_amount: '99.90',
+        currency: 'CNY',
+        auto_pricing: false,
+        is_active: false,
+        sort_order: 2,
+      },
+    ])
+  })
+})
+
+describe('expiry and display formatters', () => {
+  it('computes structured expiry state accurately', () => {
+    const now = Date.parse('2026-05-01T00:00:00Z')
+    expect(formatExpiryRemaining(undefined, now)).toEqual({ state: 'none', days: 0, hours: 0 })
+    expect(formatExpiryRemaining('2026-04-30T23:59:59Z', now)).toEqual({ state: 'expired', days: 0, hours: 0 })
+    expect(formatExpiryRemaining('2026-05-03T05:30:00Z', now)).toEqual({ state: 'expiring_soon', days: 2, hours: 5 })
+    expect(formatExpiryRemaining('2026-05-20T12:00:00Z', now)).toEqual({ state: 'active', days: 19, hours: 12 })
+  })
+
+  it('formats region, endpoint, and connection string', () => {
+    expect(
+      formatStaticIPRegion({
+        area_name: 'NA',
+        area_code: 'NA',
+        country_name: 'USA',
+        country_code: 'US',
+        city_name: 'Los Angeles',
+        city_code: 'LAX',
+      }),
+    ).toBe('USA / Los Angeles')
+    expect(formatStaticIPEndpoint({ host: '1.2.3.4', port: '1080', exit_ip: '5.6.7.8' })).toBe('1.2.3.4:1080')
+    expect(
+      formatStaticIPConnectionString({
+        protocol: 'SOCKS5',
+        username: 'alice',
+        password: 'secret',
+        host: '1.2.3.4',
+        exit_ip: '',
+        port: '1080',
+      }),
+    ).toBe('socks5://alice:secret@1.2.3.4:1080')
+  })
+})
+
+describe('admin i18n 3-locale parity for siteConnections and staticIps', () => {
+  const locales = ['zh-CN', 'zh-TW', 'en-US'] as const
+
+  it('has identical leaf keys across zh-CN, zh-TW, and en-US for siteConnections and staticIps', () => {
+    const rawMessages = i18n.global.messages.value as Record<string, Record<string, unknown>>
+    const zhCN = rawMessages['zh-CN']!
+
+    for (const section of ['siteConnections', 'staticIps'] as const) {
+      const baseKeys = collectLeafKeys(zhCN[section] as Record<string, unknown>)
+      expect(baseKeys.length).toBeGreaterThan(0)
+
+      for (const locale of locales) {
+        const localeSection = rawMessages[locale]?.[section] as Record<string, unknown> | undefined
+        expect(localeSection, `missing ${section} in ${locale}`).toBeDefined()
+        expect(collectLeafKeys(localeSection!)).toEqual(baseKeys)
+      }
+    }
+
+    for (const locale of locales) {
+      const navLabel = getNestedValue(rawMessages[locale]!, 'admin.navItems.staticIPs')
+      expect(typeof navLabel === 'string' && navLabel.trim().length > 0).toBe(true)
+
+      for (const status of STATIC_IP_STATUSES) {
+        const label = getNestedValue(rawMessages[locale]!, STATIC_IP_STATUS_META[status].labelKey)
+        expect(typeof label === 'string' && label.trim().length > 0).toBe(true)
+      }
+
+      for (const protocol of CONNECTION_PROTOCOLS) {
+        const label = getNestedValue(rawMessages[locale]!, protocol.labelKey)
+        expect(typeof label === 'string' && label.trim().length > 0).toBe(true)
+      }
+
+      for (const cap of STATIC_IP_CAPABILITY_ITEMS) {
+        const label = getNestedValue(rawMessages[locale]!, cap.labelKey)
+        expect(typeof label === 'string' && label.trim().length > 0).toBe(true)
+      }
+    }
+  })
+})

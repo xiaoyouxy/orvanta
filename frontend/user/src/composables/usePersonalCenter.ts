@@ -1,7 +1,7 @@
 import { computed, onMounted, ref, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Banknote, Home, ShoppingBag, Wallet, Gift, ShieldCheck, UserCircle, Megaphone, Key } from 'lucide-vue-next'
+import { Banknote, Globe, Home, ShoppingBag, Wallet, Gift, ShieldCheck, UserCircle, Megaphone, Key } from 'lucide-vue-next'
 import { orderStatusLabel, orderStatusVariant } from '../utils/status'
 import type { PageAlert } from '../utils/alerts'
 import { useAppStore } from '../stores/app'
@@ -10,7 +10,7 @@ import type { PublicMemberLevel } from '../api'
 import { useLocalized } from './useProduct'
 import { formatSkuSpecValues } from '../utils/sku'
 
-export type PersonalSection = 'overview' | 'profile' | 'security' | 'orders' | 'wallet' | 'giftCard' | 'affiliate' | 'reseller' | 'api'
+export type PersonalSection = 'overview' | 'profile' | 'security' | 'orders' | 'wallet' | 'giftCard' | 'affiliate' | 'reseller' | 'staticIps' | 'api'
 
 export interface PersonalSectionItem {
   key: PersonalSection
@@ -30,6 +30,7 @@ export function usePersonalCenter(sectionGetter: () => PersonalSection) {
   const sectionItems: PersonalSectionItem[] = [
     { key: 'overview', label: 'personalCenter.tabs.overview', icon: Home },
     { key: 'orders', label: 'personalCenter.tabs.orders', icon: ShoppingBag },
+    { key: 'staticIps', label: 'personalCenter.tabs.staticIps', icon: Globe },
     { key: 'wallet', label: 'personalCenter.tabs.wallet', icon: Wallet },
     { key: 'affiliate', label: 'personalCenter.tabs.affiliate', icon: Megaphone },
     { key: 'reseller', label: 'personalCenter.tabs.reseller', icon: Banknote },
@@ -44,6 +45,7 @@ export function usePersonalCenter(sectionGetter: () => PersonalSection) {
     profile: '/me/profile',
     security: '/me/security',
     orders: '/me/orders',
+    staticIps: '/me/static-ips',
     wallet: '/me/wallet',
     affiliate: '/me/affiliate',
     reseller: '/me/reseller',
