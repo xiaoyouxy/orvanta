@@ -2,6 +2,7 @@ package orderadapter
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -49,14 +50,33 @@ var _ staticipcontract.RenewOrderCreator = (*Adapter)(nil)
 
 // New 创建静态 IP 续费订单创建适配器。
 func New(store RenewOrderStore, expireReader ExpireMinutesReader, defaultMinutes int, timeoutQueue TimeoutCancelEnqueuer) *Adapter {
-	if store == nil {
+	if isNilInterface(store) {
 		panic("staticip orderadapter: store is nil")
+	}
+	if isNilInterface(expireReader) {
+		expireReader = nil
+	}
+	if isNilInterface(timeoutQueue) {
+		timeoutQueue = nil
 	}
 	return &Adapter{
 		store:          store,
 		expireReader:   expireReader,
 		defaultMinutes: defaultMinutes,
 		timeoutQueue:   timeoutQueue,
+	}
+}
+
+func isNilInterface(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return rv.IsNil()
+	default:
+		return false
 	}
 }
 

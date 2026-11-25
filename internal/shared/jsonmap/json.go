@@ -5,8 +5,10 @@
 package jsonmap
 
 import (
+	"bytes"
 	"database/sql/driver"
 	"encoding/json"
+	"fmt"
 )
 
 // JSON is a JSON object with database/sql serialization support.
@@ -26,9 +28,18 @@ func (value *JSON) Scan(source interface{}) error {
 		*value = make(JSON)
 		return nil
 	}
-	bytes, ok := source.([]byte)
-	if !ok {
+	var raw []byte
+	switch typed := source.(type) {
+	case []byte:
+		raw = typed
+	case string:
+		raw = []byte(typed)
+	default:
+		return fmt.Errorf("jsonmap: unsupported scan type %T", source)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		*value = make(JSON)
 		return nil
 	}
-	return json.Unmarshal(bytes, value)
+	return json.Unmarshal(raw, value)
 }

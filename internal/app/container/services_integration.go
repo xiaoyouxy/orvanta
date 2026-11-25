@@ -120,10 +120,6 @@ func (c *Container) initIntegrationServices() {
 		PaymentProviderRegistry: c.PaymentProviderRegistry,
 		ResellerAccounting:      c.ResellerAccountingLedger,
 	})
-	var staticIPTimeoutQueue staticiporderadapter.TimeoutCancelEnqueuer
-	if c.QueueClient != nil {
-		staticIPTimeoutQueue = c.QueueClient
-	}
 	c.StaticIPService = staticipapp.NewService(staticipapp.Options{
 		Instances:        c.StaticIPRepo,
 		RenewPlans:       c.StaticIPRepo.RenewPlans(),
@@ -136,7 +132,7 @@ func (c *Container) initIntegrationServices() {
 			c.StaticIPRepo,
 			c.SettingService,
 			c.Config.Order.PaymentExpireMinutes,
-			staticIPTimeoutQueue,
+			c.QueueClient,
 		),
 		ExpiryNotifier: staticipnotifier.New(staticipnotifier.Options{
 			Users:              c.UserStore,

@@ -46,3 +46,29 @@ func TestJSONNilDatabaseValueStaysNull(t *testing.T) {
 		t.Fatalf("nil JSON should produce a NULL driver value, got %#v", encoded)
 	}
 }
+
+func TestJSONScanSQLiteTextString(t *testing.T) {
+	rawText := `{"schema":"static_ip_v1","action":"purchase","items":[{"ip":"198.51.100.10"}]}`
+	var decoded JSON
+	if err := decoded.Scan(rawText); err != nil {
+		t.Fatalf("scan SQLite TEXT string: %v", err)
+	}
+	if decoded["schema"] != "static_ip_v1" || decoded["action"] != "purchase" {
+		t.Fatalf("expected SQLite TEXT JSON to decode cleanly, got %#v", decoded)
+	}
+
+	var empty JSON
+	if err := empty.Scan("   "); err != nil {
+		t.Fatalf("scan whitespace string: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("expected whitespace string to produce empty JSON object, got %#v", empty)
+	}
+}
+
+func TestJSONScanUnsupportedTypeReturnsError(t *testing.T) {
+	var decoded JSON
+	if err := decoded.Scan(12345); err == nil {
+		t.Fatal("expected unsupported scan type to return an error instead of silently succeeding")
+	}
+}
