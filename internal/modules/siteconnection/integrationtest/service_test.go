@@ -1,6 +1,15 @@
 package siteconnection_test
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -158,6 +167,109 @@ func TestSiteConnectionServiceUpdateTriggersReapplyWhenCategoryMarkupsChange(t *
 	if len(reapplier.localCalls) != 2 || len(conn.CategoryMarkups) != 0 {
 		t.Fatalf("clearing markups should reapply once more, calls=%#v markups=%#v", reapplier.localCalls, conn.CategoryMarkups)
 	}
+}
+
+func TestSiteConnectionServiceSupportsIPDeepLifecycleSwitchesAndPing(t *testing.T) {
+	apiKey := "ipdeep-live-key"
+	apiSecret := "ipdeep-live-secret"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/openApi/V2/Account/balance" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		var env struct {
+			Key       string  `json:"key"`
+			Timestamp int64   `json:"timestamp"`
+			Nonce     string  `json:"nonce"`
+			Data      *string `json:"data"`
+			Language  string  `json:"language"`
+			Sign      string  `json:"sign"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			t.Fatalf("decode envelope: %v", err)
+		}
+		canonical := "key=" + env.Key + "&language=" + env.Language + "&nonce=" + env.Nonce + "&timestamp=" + json.Number(strings.TrimSpace(string(mustMarshalTestJSON(env.Timestamp)))).String()
+		mac := hmac.New(sha256.New, []byte(apiKey))
+		_, _ = mac.Write([]byte(canonical))
+		if env.Sign != hex.EncodeToString(mac.Sum(nil)) {
+			t.Fatalf("signature mismatch")
+		}
+		// 加密 {"USD": 66.88}
+		sum := sha256.Sum256([]byte(apiKey + apiSecret))
+		hexHash := hex.EncodeToString(sum[:])
+		aesKey := []byte(hexHash[:32])
+		iv := []byte(hexHash[:16])
+		plain := []byte(`{"USD":66.88}`)
+		pad := aes.BlockSize - len(plain)%aes.BlockSize
+		padded := append(append([]byte(nil), plain...), make([]byte, pad)...)
+		for i := len(plain); i < len(padded); i++ {
+			padded[i] = byte(pad)
+		}
+		block, _ := aes.NewCipher(aesKey)
+		ct := make([]byte, len(padded))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, padded)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Success": true,
+			"ErrCode": "0",
+			"ErrMsg":  "Success",
+			"ResData": base64.StdEncoding.EncodeToString(ct),
+		})
+	}))
+	defer server.Close()
+
+	repo := &siteConnectionRepoStub{}
+	svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+
+	created, err := svc.Create(siteconnectionapp.CreateInput{
+		Name:      "IPDeep Main",
+		BaseURL:   server.URL,
+		ApiKey:    apiKey,
+		ApiSecret: apiSecret,
+		Protocol:  constants.ConnectionProtocolIPDeep,
+	})
+	if err != nil {
+		t.Fatalf("create ipdeep connection failed: %v", err)
+	}
+	created.ID = 11
+	repo.conn.ID = 11
+	if !created.AllowNewPurchase || !created.AllowRenew {
+		t.Fatalf("expected allow_new_purchase and allow_renew default true, got %+v", created)
+	}
+
+	pingRes, err := svc.Ping(11)
+	if err != nil {
+		t.Fatalf("ipdeep ping failed: %v", err)
+	}
+	if pingRes.Balance != "66.88" || pingRes.Currency != "USD" {
+		t.Fatalf("unexpected ipdeep ping result: %+v", pingRes)
+	}
+	if repo.conn.Status != constants.ConnectionStatusActive || !repo.conn.LastPingOK {
+		t.Fatalf("expected connection active after successful ping, got %+v", repo.conn)
+	}
+
+	falseVal := false
+	updated, err := svc.Update(11, siteconnectionapp.UpdateInput{
+		AllowNewPurchase: &falseVal,
+	})
+	if err != nil {
+		t.Fatalf("update allow_new_purchase failed: %v", err)
+	}
+	if updated.AllowNewPurchase || !updated.AllowRenew {
+		t.Fatalf("expected allow_new_purchase=false allow_renew=true, got %+v", updated)
+	}
+
+	// 不支持的协议必须被 Create/Update 拦截
+	if _, err := svc.Create(siteconnectionapp.CreateInput{
+		Name: "bad", BaseURL: server.URL, ApiKey: "k", ApiSecret: "s", Protocol: "unknown-proto",
+	}); err != siteconnectioncontract.ErrInvalid {
+		t.Fatalf("expected ErrInvalid for unknown protocol, got %v", err)
+	}
+}
+
+func mustMarshalTestJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }
 
 type siteConnectionRepoStub struct {

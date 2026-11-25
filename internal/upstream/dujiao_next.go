@@ -19,6 +19,7 @@ import (
 
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 
+	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/logger"
 
 	"github.com/google/uuid"
@@ -157,6 +158,11 @@ func NewDujiaoNextAdapter(conn *siteconnectiondomain.Connection, uploadsDir stri
 	}
 }
 
+// Capabilities 返回 Dujiao-Next 协议能力矩阵。
+func (a *DujiaoNextAdapter) Capabilities() ProviderCapabilities {
+	return ProtocolCapabilities(constants.ConnectionProtocolDujiaoNext)
+}
+
 // Ping 连接测试
 func (a *DujiaoNextAdapter) Ping(ctx context.Context) (*PingResult, error) {
 	var result struct {
@@ -244,8 +250,8 @@ func (a *DujiaoNextAdapter) CreateOrder(ctx context.Context, req CreateUpstreamO
 }
 
 // GetOrder 查询上游订单状态
-func (a *DujiaoNextAdapter) GetOrder(ctx context.Context, orderID uint) (*UpstreamOrderDetail, error) {
-	path := fmt.Sprintf("/api/v1/upstream/orders/%d", orderID)
+func (a *DujiaoNextAdapter) GetOrder(ctx context.Context, ref UpstreamOrderRef) (*UpstreamOrderDetail, error) {
+	path := fmt.Sprintf("/api/v1/upstream/orders/%d", ref.OrderID)
 	var result UpstreamOrderDetail
 	if err := a.doRequest(ctx, http.MethodGet, path, nil, &result); err != nil {
 		return nil, err
@@ -254,8 +260,8 @@ func (a *DujiaoNextAdapter) GetOrder(ctx context.Context, orderID uint) (*Upstre
 }
 
 // CancelOrder 取消采购单
-func (a *DujiaoNextAdapter) CancelOrder(ctx context.Context, orderID uint) error {
-	path := fmt.Sprintf("/api/v1/upstream/orders/%d/cancel", orderID)
+func (a *DujiaoNextAdapter) CancelOrder(ctx context.Context, ref UpstreamOrderRef) error {
+	path := fmt.Sprintf("/api/v1/upstream/orders/%d/cancel", ref.OrderID)
 	var result struct {
 		OK bool `json:"ok"`
 	}

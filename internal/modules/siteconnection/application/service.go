@@ -89,6 +89,9 @@ func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, e
 	if protocol == "" {
 		protocol = constants.ConnectionProtocolDujiaoNext
 	}
+	if !isSupportedProtocol(protocol) {
+		return nil, siteconnectioncontract.ErrInvalid
+	}
 
 	encryptedSecret, err := crypto.Encrypt(s.encryptKey, input.ApiSecret)
 	if err != nil {
@@ -109,6 +112,15 @@ func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, e
 		roundingMode = "none"
 	}
 
+	allowNewPurchase := true
+	if input.AllowNewPurchase != nil {
+		allowNewPurchase = *input.AllowNewPurchase
+	}
+	allowRenew := true
+	if input.AllowRenew != nil {
+		allowRenew = *input.AllowRenew
+	}
+
 	conn := &siteconnectiondomain.Connection{
 		Name:               strings.TrimSpace(input.Name),
 		BaseURL:            strings.TrimRight(strings.TrimSpace(input.BaseURL), "/"),
@@ -124,6 +136,9 @@ func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, e
 		PriceRoundingMode:  roundingMode,
 		CategoryMarkups:    normalizeCategoryMarkups(input.CategoryMarkups),
 		AutoSyncPrice:      input.AutoSyncPrice,
+		AllowNewPurchase:   allowNewPurchase,
+		AllowRenew:         allowRenew,
+		ExtraConfig:        input.ExtraConfig,
 	}
 
 	if err := s.connRepo.Create(conn); err != nil {
@@ -165,7 +180,11 @@ func (s *Service) Update(id uint, input UpdateInput) (*siteconnectiondomain.Conn
 		conn.ApiSecret = encrypted
 	}
 	if strings.TrimSpace(input.Protocol) != "" {
-		conn.Protocol = strings.TrimSpace(input.Protocol)
+		protocol := strings.TrimSpace(input.Protocol)
+		if !isSupportedProtocol(protocol) {
+			return nil, siteconnectioncontract.ErrInvalid
+		}
+		conn.Protocol = protocol
 	}
 	if input.CallbackURL != "" {
 		conn.CallbackURL = strings.TrimSpace(input.CallbackURL)
@@ -194,6 +213,15 @@ func (s *Service) Update(id uint, input UpdateInput) (*siteconnectiondomain.Conn
 	}
 	if input.AutoSyncPrice != nil {
 		conn.AutoSyncPrice = *input.AutoSyncPrice
+	}
+	if input.AllowNewPurchase != nil {
+		conn.AllowNewPurchase = *input.AllowNewPurchase
+	}
+	if input.AllowRenew != nil {
+		conn.AllowRenew = *input.AllowRenew
+	}
+	if input.ExtraConfig != nil {
+		conn.ExtraConfig = input.ExtraConfig
 	}
 
 	if err := s.connRepo.Update(conn); err != nil {
@@ -272,10 +300,11 @@ func (s *Service) Ping(id uint) (*PingResult, error) {
 	}
 
 	adapter, err := upstream.NewAdapter(&siteconnectiondomain.Connection{
-		BaseURL:   conn.BaseURL,
-		ApiKey:    conn.ApiKey,
-		ApiSecret: decrypted,
-		Protocol:  conn.Protocol,
+		BaseURL:     conn.BaseURL,
+		ApiKey:      conn.ApiKey,
+		ApiSecret:   decrypted,
+		Protocol:    conn.Protocol,
+		ExtraConfig: conn.ExtraConfig,
 	}, s.uploadsDir)
 	if err != nil {
 		return nil, err
@@ -320,10 +349,11 @@ func (s *Service) GetAdapter(conn *siteconnectiondomain.Connection) (upstream.Ad
 	}
 
 	return upstream.NewAdapter(&siteconnectiondomain.Connection{
-		BaseURL:   conn.BaseURL,
-		ApiKey:    conn.ApiKey,
-		ApiSecret: decrypted,
-		Protocol:  conn.Protocol,
+		BaseURL:     conn.BaseURL,
+		ApiKey:      conn.ApiKey,
+		ApiSecret:   decrypted,
+		Protocol:    conn.Protocol,
+		ExtraConfig: conn.ExtraConfig,
 	}, s.uploadsDir)
 }
 
@@ -342,4 +372,13 @@ func (s *Service) normalizeExchangeRate(rate float64) decimal.Decimal {
 		return decimal.NewFromInt(1)
 	}
 	return decimal.NewFromFloat(rate)
+}
+
+func isSupportedProtocol(protocol string) bool {
+	switch protocol {
+	case constants.ConnectionProtocolDujiaoNext, constants.ConnectionProtocolIPDeep:
+		return true
+	default:
+		return false
+	}
 }

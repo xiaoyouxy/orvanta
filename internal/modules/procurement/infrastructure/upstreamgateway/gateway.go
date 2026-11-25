@@ -67,7 +67,7 @@ func (s *session) CreateOrder(ctx context.Context, request procurementcontract.C
 }
 
 func (s *session) GetOrder(ctx context.Context, orderID uint) (*procurementcontract.UpstreamOrder, error) {
-	detail, err := s.adapter.GetOrder(ctx, orderID)
+	detail, err := s.adapter.GetOrder(ctx, upstream.UpstreamOrderRef{OrderID: orderID})
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func (s *session) GetOrder(ctx context.Context, orderID uint) (*procurementcontr
 }
 
 func (s *session) CancelOrder(ctx context.Context, orderID uint) error {
-	err := s.adapter.CancelOrder(ctx, orderID)
+	err := s.adapter.CancelOrder(ctx, upstream.UpstreamOrderRef{OrderID: orderID})
 	if errors.Is(err, upstream.ErrUpstreamCancelNotAllowed) {
 		return fmt.Errorf("%w: %v", procurementcontract.ErrUpstreamCancelRefused, err)
 	}

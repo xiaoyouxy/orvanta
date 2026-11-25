@@ -24,7 +24,61 @@ var (
 	ErrUpstreamProductUnavailable = errors.New("upstream product unavailable")
 	// ErrUpstreamCancelNotAllowed 上游拒绝取消订单（如订单已付款），重试也不会成功
 	ErrUpstreamCancelNotAllowed = errors.New("upstream order cannot be canceled")
+	// ErrUpstreamCatalogSyncUnsupported 该上游协议不支持通用商品目录自动同步（如代理厂商按规格向导建品）
+	ErrUpstreamCatalogSyncUnsupported = errors.New("upstream protocol does not support catalog sync")
 )
+
+// ProviderCapabilities 描述上游协议支持的能力矩阵，供采购、资产与前端动态决策。
+type ProviderCapabilities struct {
+	SupportsCatalogSync     bool `json:"supports_catalog_sync"`
+	SupportsRenew           bool `json:"supports_renew"`
+	SupportsChangePassword  bool `json:"supports_change_password"`
+	SupportsChangeBandwidth bool `json:"supports_change_bandwidth"`
+	SupportsReplaceIP       bool `json:"supports_replace_ip"`
+	SupportsPerIPWhitelist  bool `json:"supports_per_ip_whitelist"`
+	SupportsCancelOrder     bool `json:"supports_cancel_order"`
+	SupportsWebhook         bool `json:"supports_webhook"`
+	IdempotentOnReqOrderNo  bool `json:"idempotent_on_req_order_no"`
+}
+
+// ProtocolCapabilities 返回指定协议的能力矩阵，未注册协议返回全 false 零值。
+func ProtocolCapabilities(protocol string) ProviderCapabilities {
+	switch protocol {
+	case constants.ConnectionProtocolDujiaoNext:
+		return ProviderCapabilities{
+			SupportsCatalogSync:    true,
+			SupportsCancelOrder:    true,
+			SupportsWebhook:        true,
+			IdempotentOnReqOrderNo: true,
+		}
+	case constants.ConnectionProtocolIPDeep:
+		return ProviderCapabilities{
+			SupportsCatalogSync:     false,
+			SupportsRenew:           true,
+			SupportsChangePassword:  true,
+			SupportsChangeBandwidth: true,
+			SupportsReplaceIP:       false,
+			SupportsPerIPWhitelist:  false,
+			SupportsCancelOrder:     false,
+			SupportsWebhook:         false,
+			IdempotentOnReqOrderNo:  false,
+		}
+	default:
+		return ProviderCapabilities{}
+	}
+}
+
+// UpstreamOrderRef 统一表示上游订单查询/取消引用，兼容整数主键与字符串订单号。
+type UpstreamOrderRef struct {
+	OrderID           uint   `json:"order_id,omitempty"`
+	OrderNo           string `json:"order_no,omitempty"`
+	DownstreamOrderNo string `json:"downstream_order_no,omitempty"`
+}
+
+// IsEmpty 判断上游订单引用是否不含任何有效标识。
+func (r UpstreamOrderRef) IsEmpty() bool {
+	return r.OrderID == 0 && r.OrderNo == ""
+}
 
 // PingResult 连接测试结果
 type PingResult struct {
@@ -113,6 +167,7 @@ type UpstreamSKU struct {
 // CreateUpstreamOrderReq 创建上游采购单请求
 type CreateUpstreamOrderReq struct {
 	SKUID             uint         `json:"sku_id"`
+	UpstreamSpec      jsonmap.JSON `json:"upstream_spec,omitempty"`
 	Quantity          int          `json:"quantity"`
 	ManualFormData    jsonmap.JSON `json:"manual_form_data,omitempty"`
 	DownstreamOrderNo string       `json:"downstream_order_no"`
@@ -149,13 +204,20 @@ type UpstreamOrderDetail struct {
 	Amount         string               `json:"amount"`
 	RefundedAmount string               `json:"refunded_amount,omitempty"`
 	Currency       string               `json:"currency"`
+	ExpectedCount  int                  `json:"expected_count,omitempty"`
+	SuccessCount   int                  `json:"success_count,omitempty"`
+	FailedCount    int                  `json:"failed_count,omitempty"`
 	Fulfillment    *UpstreamFulfillment `json:"fulfillment,omitempty"`
+	StaticIPs      []StaticIPItem       `json:"static_ips,omitempty"`
 	// RefundRecords 上游退款记录（协议兼容字段）
 	RefundRecords []jsonmap.JSON `json:"refund_records,omitempty"`
 }
 
 // Adapter 上游站点适配器接口
 type Adapter interface {
+	// Capabilities 返回该适配器的协议能力矩阵
+	Capabilities() ProviderCapabilities
+
 	// Ping 连接测试
 	Ping(ctx context.Context) (*PingResult, error)
 
@@ -172,10 +234,10 @@ type Adapter interface {
 	CreateOrder(ctx context.Context, req CreateUpstreamOrderReq) (*CreateUpstreamOrderResp, error)
 
 	// GetOrder 查询上游订单状态
-	GetOrder(ctx context.Context, orderID uint) (*UpstreamOrderDetail, error)
+	GetOrder(ctx context.Context, ref UpstreamOrderRef) (*UpstreamOrderDetail, error)
 
 	// CancelOrder 取消采购单
-	CancelOrder(ctx context.Context, orderID uint) error
+	CancelOrder(ctx context.Context, ref UpstreamOrderRef) error
 
 	// DownloadImage 下载图片到本地
 	DownloadImage(ctx context.Context, imageURL string) (localPath string, err error)
@@ -183,9 +245,14 @@ type Adapter interface {
 
 // NewAdapter 根据协议类型创建适配器
 func NewAdapter(conn *siteconnectiondomain.Connection, uploadsDir string) (Adapter, error) {
+	if conn == nil {
+		return nil, fmt.Errorf("connection is nil")
+	}
 	switch conn.Protocol {
 	case constants.ConnectionProtocolDujiaoNext:
 		return NewDujiaoNextAdapter(conn, uploadsDir), nil
+	case constants.ConnectionProtocolIPDeep:
+		return NewIPDeepAdapter(conn), nil
 	default:
 		return nil, fmt.Errorf("unsupported protocol: %s", conn.Protocol)
 	}

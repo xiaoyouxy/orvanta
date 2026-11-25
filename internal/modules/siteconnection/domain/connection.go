@@ -27,6 +27,9 @@ type Connection struct {
 	PriceRoundingMode  string          `gorm:"type:varchar(20);not null;default:'none'" json:"price_rounding_mode"` // none / ceil_int / ceil_tenth
 	CategoryMarkups    jsonmap.JSON    `gorm:"type:json" json:"category_markups"`                                   // 按上游分类设置的加价百分比 {上游分类ID: 百分比}，未配置的分类回落到 PriceMarkupPercent；子分类继承父分类
 	AutoSyncPrice      bool            `gorm:"not null;default:false" json:"auto_sync_price"`                       // 同步时自动更新本地价格
+	AllowNewPurchase   bool            `gorm:"not null;default:true" json:"allow_new_purchase"`                     // 允许通过该连接发起新购（停用后仍可保留老实例续费）
+	AllowRenew         bool            `gorm:"not null;default:true" json:"allow_renew"`                            // 允许通过该连接为存量资产发起续费
+	ExtraConfig        jsonmap.JSON    `gorm:"type:json" json:"extra_config,omitempty"`                             // 协议专属扩展配置（如语言）
 	CreatedAt          time.Time       `gorm:"index" json:"created_at"`
 	UpdatedAt          time.Time       `gorm:"index" json:"updated_at"`
 	DeletedAt          *time.Time      `gorm:"index" json:"-"`

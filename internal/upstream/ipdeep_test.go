@@ -1,0 +1,495 @@
+package upstream
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dujiao-next/internal/constants"
+	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
+)
+
+func TestIPDeepCryptoAndSignMatchReference(t *testing.T) {
+	apiKey := "demo_key_123"
+	apiSecret := "demo_secret_456"
+	plain := `{"page":1,"pageSize":10}`
+
+	cipherText, err := ipdeepEncryptJSON(plain, apiKey, apiSecret)
+	if err != nil {
+		t.Fatalf("ipdeepEncryptJSON failed: %v", err)
+	}
+	decrypted, err := ipdeepDecryptJSON(cipherText, apiKey, apiSecret)
+	if err != nil {
+		t.Fatalf("ipdeepDecryptJSON failed: %v", err)
+	}
+	if decrypted != plain {
+		t.Fatalf("decrypted mismatch: got %q, want %q", decrypted, plain)
+	}
+
+	// 验证 AES 密钥是 SHA256(key+secret) 的前 32 个 ASCII 十六进制字符，IV 为前 16 字节。
+	aesKey, iv := ipdeepAESKeyAndIV(apiKey, apiSecret)
+	if len(aesKey) != 32 || len(iv) != 16 {
+		t.Fatalf("unexpected aes key/iv len: key=%d iv=%d", len(aesKey), len(iv))
+	}
+	if string(iv) != string(aesKey[:16]) {
+		t.Fatalf("iv must equal first 16 bytes of aes key")
+	}
+
+	// 验证签名忽略空值、使用 apiKey 作为 HMAC-SHA256 密钥并输出 64 位小写 hex。
+	sigWithEmpty := ipdeepSign(map[string]string{
+		"key":       apiKey,
+		"timestamp": "1710000000000",
+		"nonce":     "abc123",
+		"data":      "",
+		"language":  "zh",
+	}, apiKey)
+	sigWithoutData := ipdeepSign(map[string]string{
+		"key":       apiKey,
+		"timestamp": "1710000000000",
+		"nonce":     "abc123",
+		"language":  "zh",
+	}, apiKey)
+	if sigWithEmpty != sigWithoutData {
+		t.Fatalf("empty data must be omitted from signature: %q != %q", sigWithEmpty, sigWithoutData)
+	}
+	if len(sigWithEmpty) != 64 || sigWithEmpty != strings.ToLower(sigWithEmpty) {
+		t.Fatalf("expected 64-char lowercase hex HMAC-SHA256 signature, got %q", sigWithEmpty)
+	}
+	sigWrongKey := ipdeepSign(map[string]string{
+		"key":       apiKey,
+		"timestamp": "1710000000000",
+		"nonce":     "abc123",
+		"language":  "zh",
+	}, apiSecret)
+	if sigWithEmpty == sigWrongKey {
+		t.Fatalf("signature must depend on apiKey, not apiSecret")
+	}
+}
+
+func newMockIPDeepServer(t *testing.T, apiKey, apiSecret string, handler func(path string, reqEnv ipdeepRequestEnvelope, bizPlain string) (bool, string, string, any)) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("expected POST, got %s", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var env ipdeepRequestEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			t.Errorf("decode envelope: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		dataForSign := ""
+		if env.Data != nil {
+			dataForSign = *env.Data
+		}
+		wantSign := ipdeepSign(map[string]string{
+			"key":       env.Key,
+			"timestamp": strings.TrimSpace(json.Number(int64ToString(env.Timestamp)).String()),
+			"nonce":     env.Nonce,
+			"data":      dataForSign,
+			"language":  env.Language,
+		}, apiKey)
+		if env.Sign != wantSign {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Success": false,
+				"ErrCode": "10006",
+				"ErrMsg":  "Invalid signature",
+				"ResData": nil,
+			})
+			return
+		}
+		var bizPlain string
+		if env.Data != nil && *env.Data != "" {
+			var err error
+			bizPlain, err = ipdeepDecryptJSON(*env.Data, apiKey, apiSecret)
+			if err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Success": false,
+					"ErrCode": "10008",
+					"ErrMsg":  "Decryption failed",
+					"ResData": nil,
+				})
+				return
+			}
+		}
+
+		ok, errCode, errMsg, resObj := handler(r.URL.Path, env, bizPlain)
+		var resData any
+		if ok && resObj != nil {
+			rawJSON, err := json.Marshal(resObj)
+			if err != nil {
+				t.Fatalf("marshal mock resObj: %v", err)
+			}
+			enc, err := ipdeepEncryptJSON(string(rawJSON), apiKey, apiSecret)
+			if err != nil {
+				t.Fatalf("encrypt mock resObj: %v", err)
+			}
+			resData = enc
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Success": ok,
+			"ErrCode": errCode,
+			"ErrMsg":  errMsg,
+			"ResData": resData,
+		})
+	}))
+}
+
+func int64ToString(v int64) string {
+	return json.Number(strings.TrimSpace(string(mustJSON(v)))).String()
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func TestIPDeepAdapterPingAndCapabilities(t *testing.T) {
+	disableRequestPacing(t)
+	apiKey, apiSecret := "ipdeep_key", "ipdeep_secret"
+
+	server := newMockIPDeepServer(t, apiKey, apiSecret, func(path string, env ipdeepRequestEnvelope, bizPlain string) (bool, string, string, any) {
+		if path != "/openApi/V2/Account/balance" {
+			t.Fatalf("unexpected path: %s", path)
+		}
+		if env.Data != nil {
+			t.Fatalf("expected nil data for Account/balance, got %q", *env.Data)
+		}
+		return true, "0", "Success", map[string]any{"USD": 123.45}
+	})
+	defer server.Close()
+
+	adapter, err := NewAdapter(&siteconnectiondomain.Connection{
+		BaseURL:   server.URL,
+		ApiKey:    apiKey,
+		ApiSecret: apiSecret,
+		Protocol:  constants.ConnectionProtocolIPDeep,
+	}, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAdapter failed: %v", err)
+	}
+
+	caps := adapter.Capabilities()
+	if caps.SupportsCatalogSync || caps.SupportsWebhook || caps.SupportsCancelOrder || caps.IdempotentOnReqOrderNo {
+		t.Fatalf("unexpected ipdeep capabilities: %+v", caps)
+	}
+	if !caps.SupportsRenew || !caps.SupportsChangePassword || !caps.SupportsChangeBandwidth {
+		t.Fatalf("expected renew/password/bandwidth supported, got %+v", caps)
+	}
+
+	pingRes, err := adapter.Ping(context.Background())
+	if err != nil {
+		t.Fatalf("Ping failed: %v", err)
+	}
+	if pingRes.Balance != "123.45" || pingRes.Currency != "USD" || pingRes.SiteName != "IPDeep" {
+		t.Fatalf("unexpected ping result: %+v", pingRes)
+	}
+
+	if _, err := adapter.ListProducts(context.Background(), ListProductsOpts{}); !errors.Is(err, ErrUpstreamCatalogSyncUnsupported) {
+		t.Fatalf("expected ErrUpstreamCatalogSyncUnsupported, got %v", err)
+	}
+	if err := adapter.CancelOrder(context.Background(), UpstreamOrderRef{OrderNo: "ORD-1"}); !errors.Is(err, ErrUpstreamCancelNotAllowed) {
+		t.Fatalf("expected ErrUpstreamCancelNotAllowed, got %v", err)
+	}
+}
+
+func TestIPDeepAdapterCreateOrderForcesAutoRenewOffAndMapsErrors(t *testing.T) {
+	disableRequestPacing(t)
+	apiKey, apiSecret := "ipdeep_key", "ipdeep_secret"
+
+	var captured ipdeepBuyStaticIPReq
+	failBalance := false
+	server := newMockIPDeepServer(t, apiKey, apiSecret, func(path string, _ ipdeepRequestEnvelope, bizPlain string) (bool, string, string, any) {
+		if path != "/openApi/V2/PayOrder/MoneyBuyStaticIp" {
+			t.Fatalf("unexpected path: %s", path)
+		}
+		if err := json.Unmarshal([]byte(bizPlain), &captured); err != nil {
+			t.Fatalf("unmarshal buy req: %v", err)
+		}
+		if failBalance {
+			return false, "20001", "Insufficient balance", nil
+		}
+		return true, "0", "Success", map[string]any{
+			"OrderNo":     "IPD-20261125-001",
+			"ReqOrderNo":  captured.ReqOrderNo,
+			"OrderStatus": 0,
+		}
+	})
+	defer server.Close()
+
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{
+		BaseURL:   server.URL,
+		ApiKey:    apiKey,
+		ApiSecret: apiSecret,
+		Protocol:  constants.ConnectionProtocolIPDeep,
+	})
+
+	resp, err := adapter.CreateOrder(context.Background(), CreateUpstreamOrderReq{
+		Quantity:          2,
+		DownstreamOrderNo: "DJ-ORDER-001",
+		UpstreamSpec: jsonmap.JSON{
+			"area_code":     "NA",
+			"country_code":  "US",
+			"city_code":     "LAX",
+			"setmeal_id":    "101",
+			"native_type":   1,
+			"mbps":          10,
+			"is_auto_renew": 1, // 即使规格误传 1，适配器也必须强制写死为 0
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateOrder failed: %v", err)
+	}
+	if !resp.OK || resp.OrderNo != "IPD-20261125-001" || resp.Currency != "USD" {
+		t.Fatalf("unexpected CreateOrder resp: %+v", resp)
+	}
+	if captured.IsAutoRenew != 0 {
+		t.Fatalf("expected IsAutoRenew forced to 0, got %d", captured.IsAutoRenew)
+	}
+	if captured.Num != 2 || captured.SetmealId != "101" || captured.CountryCode != "US" {
+		t.Fatalf("unexpected buy payload: %+v", captured)
+	}
+
+	failBalance = true
+	resp, err = adapter.CreateOrder(context.Background(), CreateUpstreamOrderReq{
+		Quantity:          1,
+		DownstreamOrderNo: "DJ-ORDER-002",
+		UpstreamSpec: jsonmap.JSON{
+			"area_code":    "NA",
+			"country_code": "US",
+			"city_code":    "LAX",
+			"setmeal_id":   "101",
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected business rejection without transport err, got %v", err)
+	}
+	if resp.OK || resp.ErrorCode != "insufficient_balance" {
+		t.Fatalf("expected insufficient_balance rejection, got %+v", resp)
+	}
+}
+
+func TestIPDeepAdapterGetOrderNormalizesStatusesAndFulfillment(t *testing.T) {
+	disableRequestPacing(t)
+	apiKey, apiSecret := "ipdeep_key", "ipdeep_secret"
+
+	var currentResp map[string]any
+	server := newMockIPDeepServer(t, apiKey, apiSecret, func(path string, _ ipdeepRequestEnvelope, bizPlain string) (bool, string, string, any) {
+		if path != "/openApi/V2/PayOrder/info" {
+			t.Fatalf("unexpected path: %s", path)
+		}
+		return true, "0", "Success", currentResp
+	})
+	defer server.Close()
+
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{
+		BaseURL:   server.URL,
+		ApiKey:    apiKey,
+		ApiSecret: apiSecret,
+		Protocol:  constants.ConnectionProtocolIPDeep,
+	})
+
+	// 1. 执行中
+	currentResp = map[string]any{
+		"OrderNo":      "IPD-1",
+		"OrderStatus":  0,
+		"SuccessCount": 0,
+		"OrderPrice":   "12.50",
+		"IpInfos":      []any{},
+	}
+	detail, err := adapter.GetOrder(context.Background(), UpstreamOrderRef{OrderNo: "IPD-1", DownstreamOrderNo: "DJ-1"})
+	if err != nil || detail.Status != "processing" {
+		t.Fatalf("expected processing, got detail=%+v err=%v", detail, err)
+	}
+
+	// 2. 全部开通成功
+	expireMillis := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC).UnixMilli()
+	currentResp = map[string]any{
+		"OrderNo":      "IPD-1",
+		"OrderStatus":  1,
+		"SuccessCount": 2,
+		"OrderPrice":   12.5,
+		"IpInfos": []map[string]any{
+			{
+				"InstanceId":  10001,
+				"AreaCode":    "NA",
+				"CountryCode": "US",
+				"CountryName": "United States",
+				"CityCode":    "LAX",
+				"CityName":    "Los Angeles",
+				"Host":        "proxy1.ipdeep.test",
+				"Ip":          "1.2.3.4",
+				"Port":        "1080",
+				"UserName":    "u1",
+				"Password":    "p1",
+				"Protocol":    "socks5",
+				"Status":      1,
+				"ProxyType":   "staticResidential",
+				"Mbps":        10,
+				"CreateTime":  "2026-11-25 00:00:00",
+				"ExpireTime":  expireMillis,
+			},
+			{
+				"InstanceId":  10002,
+				"AreaCode":    "NA",
+				"CountryCode": "US",
+				"CountryName": "United States",
+				"CityCode":    "LAX",
+				"CityName":    "Los Angeles",
+				"Host":        "proxy2.ipdeep.test",
+				"Ip":          "1.2.3.5",
+				"Port":        1081,
+				"UserName":    "u2",
+				"Password":    "p2",
+				"Protocol":    "socks5",
+				"Status":      1,
+				"ProxyType":   "staticResidential",
+				"Mbps":        10,
+				"ExpireTime":  expireMillis,
+			},
+		},
+	}
+	detail, err = adapter.GetOrder(context.Background(), UpstreamOrderRef{OrderNo: "IPD-1", DownstreamOrderNo: "DJ-1"})
+	if err != nil {
+		t.Fatalf("GetOrder delivered failed: %v", err)
+	}
+	if detail.Status != "delivered" || detail.Amount != "12.5" || detail.SuccessCount != 2 || len(detail.StaticIPs) != 2 {
+		t.Fatalf("unexpected delivered detail: %+v", detail)
+	}
+	if detail.Fulfillment == nil || !strings.Contains(detail.Fulfillment.Payload, "proxy1.ipdeep.test:1080:u1:p1") {
+		t.Fatalf("unexpected fulfillment payload: %+v", detail.Fulfillment)
+	}
+	if detail.Fulfillment.DeliveryData["schema"] != "static_ip_v1" {
+		t.Fatalf("expected static_ip_v1 delivery schema, got %+v", detail.Fulfillment.DeliveryData)
+	}
+
+	// 3. 部分开通成功（1 成功 + 1 失败）必须标记 partial_failed 且不得生成交付载荷
+	currentResp["SuccessCount"] = 1
+	currentResp["IpInfos"].([]map[string]any)[1]["Status"] = 3
+	detail, err = adapter.GetOrder(context.Background(), UpstreamOrderRef{OrderNo: "IPD-1", DownstreamOrderNo: "DJ-1"})
+	if err != nil {
+		t.Fatalf("GetOrder partial_failed failed: %v", err)
+	}
+	if detail.Status != "partial_failed" || detail.FailedCount != 1 || detail.Fulfillment != nil {
+		t.Fatalf("expected partial_failed without fulfillment, got %+v", detail)
+	}
+
+	// 4. 全部开通失败
+	currentResp["SuccessCount"] = 0
+	currentResp["IpInfos"].([]map[string]any)[0]["Status"] = 3
+	detail, err = adapter.GetOrder(context.Background(), UpstreamOrderRef{OrderNo: "IPD-1", DownstreamOrderNo: "DJ-1"})
+	if err != nil {
+		t.Fatalf("GetOrder provision_failed failed: %v", err)
+	}
+	if detail.Status != "provision_failed" || detail.Fulfillment != nil {
+		t.Fatalf("expected provision_failed without fulfillment, got %+v", detail)
+	}
+}
+
+func TestIPDeepAdapterCatalogRenewAndRateLimitRetry(t *testing.T) {
+	disableRequestPacing(t)
+	apiKey, apiSecret := "ipdeep_key", "ipdeep_secret"
+
+	var mu sync.Mutex
+	seenNonces := make(map[string]bool)
+	rateLimitOnce := true
+
+	server := newMockIPDeepServer(t, apiKey, apiSecret, func(path string, env ipdeepRequestEnvelope, bizPlain string) (bool, string, string, any) {
+		mu.Lock()
+		if seenNonces[env.Nonce] {
+			mu.Unlock()
+			return false, "10005", "Duplicate request", nil
+		}
+		seenNonces[env.Nonce] = true
+		shouldLimit := path == "/openApi/V2/StaticProxy/package" && rateLimitOnce
+		if shouldLimit {
+			rateLimitOnce = false
+		}
+		mu.Unlock()
+
+		if shouldLimit {
+			return false, "10007", "Request rate limit exceeded", nil
+		}
+		switch path {
+		case "/openApi/V2/StaticProxy/package":
+			return true, "0", "Success", []map[string]any{
+				{"Id": 101, "Name": "30天套餐", "Type": "staticResidential", "Day": 30},
+			}
+		case "/openApi/V2/StaticProxy/products":
+			return true, "0", "Success", []map[string]any{
+				{"Id": "prod-us-lax", "AreaCode": "NA", "CountryCode": "US", "CountryName": "US", "CityCode": "LAX", "CityName": "LA", "Price": 3.5, "Name": "US LA", "ProxyType": "staticResidential", "Protocol": "socks5"},
+			}
+		case "/openApi/V2/StaticProxy/area":
+			return true, "0", "Success", []map[string]any{
+				{"Code": "NA", "Name": "North America", "Level": 1, "Children": []map[string]any{{"Code": "US", "Name": "United States", "Level": 2}}},
+			}
+		case "/openApi/V2/PayOrder/MoneyRenewStaticIp":
+			return true, "0", "Success", map[string]any{"OrderNo": "RENEW-001", "ReqOrderNo": "DJ-RENEW-1", "Status": 0}
+		case "/openApi/V2/PayOrder/GetStaticIpInfo":
+			return true, "0", "Success", map[string]any{"InstanceId": 10001, "Host": "h1", "Ip": "1.1.1.1", "Port": "1080", "Status": 1}
+		case "/openApi/V2/StaticProxy/updateStaticPassword":
+			return true, "0", "Success", map[string]any{"InstanceId": 10001, "Password": "new-password"}
+		case "/openApi/V2/PayOrder/MoneyChangeBandWidth":
+			return true, "0", "Success", map[string]any{"OrderNo": "BW-001", "ReqOrderNo": "DJ-BW-1", "Status": 0}
+		default:
+			return false, "60001", "Not found", nil
+		}
+	})
+	defer server.Close()
+
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{
+		BaseURL:   server.URL,
+		ApiKey:    apiKey,
+		ApiSecret: apiSecret,
+		Protocol:  constants.ConnectionProtocolIPDeep,
+	})
+
+	// 10007 限流重试应换用全新 nonce 并成功
+	pkgs, err := adapter.ListStaticPackages(context.Background(), "staticResidential")
+	if err != nil || len(pkgs) != 1 || pkgs[0].ID != "101" || pkgs[0].DurationDays != 30 {
+		t.Fatalf("ListStaticPackages failed: pkgs=%+v err=%v", pkgs, err)
+	}
+	products, err := adapter.ListStaticProducts(context.Background(), "staticResidential")
+	if err != nil || len(products) != 1 || products[0].ID != "prod-us-lax" || products[0].Price != "3.5" {
+		t.Fatalf("ListStaticProducts failed: products=%+v err=%v", products, err)
+	}
+	areas, err := adapter.ListStaticAreas(context.Background(), "staticResidential")
+	if err != nil || len(areas) != 1 || len(areas[0].Children) != 1 {
+		t.Fatalf("ListStaticAreas failed: areas=%+v err=%v", areas, err)
+	}
+	renewResp, err := adapter.RenewStaticIPs(context.Background(), RenewStaticIPReq{
+		DownstreamOrderNo:   "DJ-RENEW-1",
+		ExternalInstanceIDs: []string{"10001"},
+		ProviderPlanID:      "101",
+	})
+	if err != nil || !renewResp.OK || renewResp.OrderNo != "RENEW-001" {
+		t.Fatalf("RenewStaticIPs failed: resp=%+v err=%v", renewResp, err)
+	}
+	ipInfo, err := adapter.GetStaticIP(context.Background(), "10001")
+	if err != nil || ipInfo.ExternalInstanceID != "10001" || ipInfo.Status != "active" {
+		t.Fatalf("GetStaticIP failed: info=%+v err=%v", ipInfo, err)
+	}
+	newPass, err := adapter.UpdateStaticPassword(context.Background(), "10001")
+	if err != nil || newPass != "new-password" {
+		t.Fatalf("UpdateStaticPassword failed: pass=%q err=%v", newPass, err)
+	}
+	bwResp, err := adapter.ChangeBandwidth(context.Background(), ChangeBandwidthReq{
+		DownstreamOrderNo: "DJ-BW-1",
+		Items:             []ChangeBandwidthItem{{ExternalInstanceID: "10001", Mbps: 20}},
+	})
+	if err != nil || !bwResp.OK || bwResp.OrderNo != "BW-001" {
+		t.Fatalf("ChangeBandwidth failed: resp=%+v err=%v", bwResp, err)
+	}
+}

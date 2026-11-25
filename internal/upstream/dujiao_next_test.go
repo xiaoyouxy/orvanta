@@ -55,7 +55,7 @@ func TestRequestStopsAfterMaxAttempts(t *testing.T) {
 	defer server.Close()
 
 	adapter := NewDujiaoNextAdapter(&siteconnectiondomain.Connection{BaseURL: server.URL}, t.TempDir())
-	err := adapter.CancelOrder(context.Background(), 1)
+	err := adapter.CancelOrder(context.Background(), UpstreamOrderRef{OrderID: 1})
 	if err == nil {
 		t.Fatal("expected error after exhausting retries")
 	}
