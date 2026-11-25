@@ -84,3 +84,20 @@
 - commit message 只写一行 subject，祈使语气，带前缀：`feat:` / `fix:` / `refactor:` / `chore:` / `docs:` / `test:`，中英文均可。例：`fix: 修复商品无法关闭 SKU 规格配置`。
 - **不要**在 commit message 中添加 `Co-Authored-By: <AI>`、`Generated with ...` 等任何 AI 署名行。
 - 一个 commit / PR 只做一件事；PR 描述写清改动范围、验证结果和已知风险，涉及界面改动附截图。
+
+## 规则与自动化守卫对照表
+
+凡已落入自动化守卫的规则，修改代码后均由 `go test ./...` / `pnpm run test` / CI 自动强制，不得通过削弱守卫放行；仅无法机械判定的判断类约束保留在人工/代码审查层。
+
+| 规则 | 自动化守卫 / 唯一入口 |
+| --- | --- |
+| 模块分层、禁止跨层/遗留包导入、单包文件预算 | `internal/architecture/dependencies_test.go`、`internal/architecture/*_structure_test.go`、`internal/architecture/complete_migration_guard_test.go` |
+| SQLite 事务闭包禁触 `gormdb.DB` / 外层 `.db`、应用层禁调 GORM | `internal/architecture/service_transaction_boundary_test.go` |
+| 领域层 `*SKUID` 显式 `column:...sku_id`、禁增 `bool` + `default:true` | `internal/persistence/gormutil/query_test.go`（存量 `default:true` 统一走 `gormutil.CreatePreservingFalseBools`） |
+| 后台 RBAC 预置角色路由全覆盖 | `internal/app/httpserver/rbac_coverage_test.go` |
+| 后端默认 CORS 允许 `X-Lang` | `internal/app/httpserver/middleware/middleware_test.go`（`defaultCORSAllowedHeaders`） |
+| `jsonmap` / `jsonslice` 兼容 SQLite `TEXT` 且非法类型显式报错 | `internal/shared/jsonmap/json_test.go`、`internal/shared/jsonslice/jsonslice_test.go` |
+| 后端 / 后台 / 前台三语 i18n key、非空与占位符一致 | `internal/i18n/messages_test.go`、`frontend/admin/src/i18n/i18n.test.ts`、`frontend/user/tests/i18nParity.test.ts` |
+| Admin 运行时路径（禁拼 `/admin/` 前缀、原生跳转走 `adminUrl()`） | `frontend/admin/src/utils/adminBase.test.ts` |
+| 前端禁止新增空 `catch` 吞错（预期 404 走 `silentStatuses` + `err.statusCode`） | `frontend/admin/src/api/emptyCatchGuard.test.ts`、`frontend/user/tests/emptyCatchGuard.test.ts` |
+| 注释与代码自解释（判断类：不写复述步骤的旁白注释、Vue 模板分区横幅或为未收口接口辩护的规避注释） | 仅保留导出契约 GoDoc 与非显而易见的协议/安全不变量说明，其余经 `/no-comments` 审查清除 |
