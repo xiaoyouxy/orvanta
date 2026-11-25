@@ -29,6 +29,7 @@ type AdminService interface {
 	ListAdminInstances(filter staticipcontract.InstanceListFilter) ([]domain.AdminInstanceView, int64, error)
 	GetAdminInstance(instanceID uint) (*domain.AdminInstanceView, error)
 	SyncAdminInstance(ctx context.Context, instanceID uint) (*domain.AdminInstanceView, error)
+	ScanExpiringInstances(ctx context.Context, now time.Time) (*domain.ExpiryScanResult, error)
 }
 
 // AdminHandler 处理后台静态 IP 选品、SKU 绑定、续费方案配置及实例管理请求。
@@ -284,6 +285,19 @@ func (h *AdminHandler) SyncInstance(c *gin.Context) {
 	response.Success(c, view)
 }
 
+// TriggerExpiryScan 管理员手动触发静态 IP 到期状态流转与 7d/3d/1d 到期提醒扫描。
+func (h *AdminHandler) TriggerExpiryScan(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	defer cancel()
+
+	result, err := h.service.ScanExpiringInstances(ctx, time.Now().UTC())
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_expiry_scan_failed")
+		return
+	}
+	response.Success(c, result)
+}
+
 func parseRequiredQueryUint(c *gin.Context, key string) (uint, bool) {
 	raw := strings.TrimSpace(c.Query(key))
 	if raw == "" {
@@ -318,6 +332,16 @@ func respondStaticIPError(c *gin.Context, err error, fallbackKey string) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_sku_mismatch", nil)
 	case errors.Is(err, staticipcontract.ErrInvalidRenewPlan):
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_renew_plan_invalid", err)
+	case errors.Is(err, staticipcontract.ErrRenewNotAllowed):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_renew_not_allowed", nil)
+	case errors.Is(err, staticipcontract.ErrRenewCrossConnection):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_renew_cross_connection", nil)
+	case errors.Is(err, staticipcontract.ErrInstanceNotRenewable):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_not_renewable", nil)
+	case errors.Is(err, staticipcontract.ErrRenewPlanMismatch):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_renew_plan_mismatch", nil)
+	case errors.Is(err, staticipcontract.ErrRenewOrderCreateFailed):
+		ginutil.RespondError(c, response.CodeInternal, "error.static_ip_renew_order_create_failed", err)
 	default:
 		ginutil.RespondError(c, response.CodeInternal, fallbackKey, err)
 	}

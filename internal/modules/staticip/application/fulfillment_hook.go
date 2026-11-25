@@ -17,17 +17,24 @@ import (
 
 const staticIPFulfillmentSchema = "static_ip_v1"
 
-// OnProcurementFulfilled 在采购单首购交付完成后幂等落库静态 IP 资产实例。
+// OnProcurementFulfilled 在采购单首购或续费交付完成后幂等更新静态 IP 资产实例与交付回执。
 func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, fulfillment *procurementcontract.Fulfillment) error {
-	if procOrder == nil || fulfillment == nil || len(fulfillment.DeliveryData) == 0 {
+	if procOrder == nil {
+		return nil
+	}
+
+	actionType := strings.TrimSpace(procOrder.ActionType)
+	if actionType == constants.ProcurementActionRenew {
+		return s.onRenewProcurementFulfilled(procOrder, fulfillment)
+	}
+
+	if fulfillment == nil || len(fulfillment.DeliveryData) == 0 {
 		return nil
 	}
 	schema, _ := fulfillment.DeliveryData["schema"].(string)
 	if strings.TrimSpace(schema) != staticIPFulfillmentSchema {
 		return nil
 	}
-
-	actionType := strings.TrimSpace(procOrder.ActionType)
 	if actionType != "" && actionType != constants.ProcurementActionPurchase {
 		return nil
 	}
@@ -149,6 +156,210 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 	}
 
 	return s.instances.UpsertBatch(instances)
+}
+
+func (s *Service) onRenewProcurementFulfilled(procOrder *procurementdomain.Order, fulfillment *procurementcontract.Fulfillment) error {
+	if s.operations == nil {
+		return nil
+	}
+	op, err := s.operations.GetByOrderID(procOrder.LocalOrderID)
+	if err != nil {
+		return fmt.Errorf("load static ip renew operation for order %d: %w", procOrder.LocalOrderID, err)
+	}
+	if op == nil {
+		return nil
+	}
+
+	upstreamItemsByExt := make(map[string]deliveryStaticIPItem)
+	if fulfillment != nil && len(fulfillment.DeliveryData) > 0 {
+		parsedItems, parseErr := parseDeliveryStaticIPItems(fulfillment.DeliveryData["items"])
+		if parseErr != nil {
+			return fmt.Errorf("parse static ip renew fulfillment items: %w", parseErr)
+		}
+		for _, item := range parsedItems {
+			if extID := strings.TrimSpace(item.ExternalInstanceID); extID != "" {
+				upstreamItemsByExt[extID] = item
+			}
+		}
+	}
+
+	instances, err := s.instances.ListByIDs([]uint(op.TargetInstanceIDs))
+	if err != nil {
+		return fmt.Errorf("load target instances for renew operation %d: %w", op.ID, err)
+	}
+	instByID := make(map[uint]domain.Instance, len(instances))
+	for _, inst := range instances {
+		instByID[inst.ID] = inst
+	}
+
+	completedAt := time.Now().UTC()
+	if fulfillment != nil && fulfillment.DeliveredAt != nil && !fulfillment.DeliveredAt.IsZero() {
+		completedAt = fulfillment.DeliveredAt.UTC()
+	}
+
+	updates := make([]staticipcontract.RenewInstanceUpdate, 0, len(op.TargetInstanceIDs))
+	receiptItems := make([]jsonmap.JSON, 0, len(op.TargetInstanceIDs))
+	structuredItems := make([]jsonmap.JSON, 0, len(op.TargetInstanceIDs))
+	entries := make([]jsonmap.JSON, 0, len(op.TargetInstanceIDs))
+	payloadLines := make([]string, 0, len(op.TargetInstanceIDs))
+
+	for idx, instID := range op.TargetInstanceIDs {
+		inst, ok := instByID[instID]
+		if !ok {
+			continue
+		}
+		remote, hasRemote := upstreamItemsByExt[strings.TrimSpace(inst.ExternalInstanceID)]
+		newExpireAt := computeRenewedExpireAt(inst.ExpireAt, remote.ExpireAt.Time, op.DurationDays, completedAt)
+
+		update := staticipcontract.RenewInstanceUpdate{
+			InstanceID: inst.ID,
+			ExpireAt:   newExpireAt,
+		}
+		host := inst.Host
+		exitIP := inst.ExitIP
+		port := inst.Port
+		username := inst.Username
+		password := inst.Password
+		protocol := inst.Protocol
+		mbps := inst.Mbps
+		if hasRemote {
+			if v := strings.TrimSpace(remote.Host); v != "" {
+				update.Host = v
+				host = v
+			}
+			if v := strings.TrimSpace(remote.ExitIP); v != "" {
+				update.ExitIP = v
+				exitIP = v
+			}
+			if v := strings.TrimSpace(remote.Port); v != "" {
+				update.Port = v
+				port = v
+			}
+			if v := strings.TrimSpace(remote.Username); v != "" {
+				update.Username = v
+				username = v
+			}
+			if v := strings.TrimSpace(remote.Password); v != "" {
+				update.Password = v
+				password = v
+			}
+			if v := strings.TrimSpace(remote.Protocol); v != "" {
+				update.Protocol = v
+				protocol = v
+			}
+			if remote.Mbps > 0 {
+				update.Mbps = remote.Mbps
+				mbps = remote.Mbps
+			}
+			if len(remote.ProviderMeta) > 0 {
+				update.ProviderMeta = remote.ProviderMeta
+			}
+		}
+		updates = append(updates, update)
+
+		prevExpireStr := ""
+		if inst.ExpireAt != nil {
+			prevExpireStr = inst.ExpireAt.UTC().Format(time.RFC3339)
+		}
+		newExpireStr := newExpireAt.UTC().Format(time.RFC3339)
+
+		receiptItems = append(receiptItems, jsonmap.JSON{
+			"instance_id":          inst.ID,
+			"external_instance_id": inst.ExternalInstanceID,
+			"host":                 host,
+			"exit_ip":              exitIP,
+			"port":                 port,
+			"previous_expire_at":   prevExpireStr,
+			"new_expire_at":        newExpireStr,
+			"status":               constants.StaticIPStatusActive,
+		})
+
+		structuredItems = append(structuredItems, jsonmap.JSON{
+			"instance_id":          inst.ID,
+			"external_instance_id": inst.ExternalInstanceID,
+			"proxy_type":           inst.ProxyType,
+			"area_code":            inst.AreaCode,
+			"country_code":         inst.CountryCode,
+			"country_name":         inst.CountryName,
+			"city_code":            inst.CityCode,
+			"city_name":            inst.CityName,
+			"host":                 host,
+			"exit_ip":              exitIP,
+			"port":                 port,
+			"username":             username,
+			"password":             password,
+			"protocol":             protocol,
+			"status":               constants.StaticIPStatusActive,
+			"mbps":                 mbps,
+			"previous_expire_at":   prevExpireStr,
+			"expire_at":            newExpireStr,
+		})
+
+		endpoint := firstNonEmpty(exitIP, host, inst.ExternalInstanceID)
+		line := fmt.Sprintf("Renewed %s (+%dd) -> Exp: %s", endpoint, op.DurationDays, newExpireAt.UTC().Format("2006-01-02 15:04:05 UTC"))
+		payloadLines = append(payloadLines, line)
+		entries = append(entries, jsonmap.JSON{
+			"key":   fmt.Sprintf("Renew #%d", idx+1),
+			"value": line,
+		})
+	}
+
+	receipt := jsonmap.JSON{
+		"operation_id":         op.ID,
+		"local_order_id":       op.LocalOrderID,
+		"local_order_no":       op.LocalOrderNo,
+		"procurement_order_id": procOrder.ID,
+		"upstream_order_no":    strings.TrimSpace(procOrder.UpstreamOrderNo),
+		"connection_id":        op.ConnectionID,
+		"renew_plan_id":        op.RenewPlanID,
+		"provider_plan_id":     op.ProviderPlanID,
+		"duration_days":        op.DurationDays,
+		"quantity":             op.Quantity,
+		"completed_at":         completedAt.Format(time.RFC3339),
+		"instances":            receiptItems,
+	}
+
+	deliveryData := jsonmap.JSON{
+		"schema":        staticIPFulfillmentSchema,
+		"action":        constants.ProcurementActionRenew,
+		"renew_receipt": receipt,
+		"items":         structuredItems,
+		"entries":       entries,
+	}
+
+	payload := strings.Join(payloadLines, "\n")
+	if payload == "" && fulfillment != nil {
+		payload = strings.TrimSpace(fulfillment.Payload)
+	}
+
+	_, err = s.operations.ApplyRenewFulfillment(staticipcontract.ApplyRenewFulfillmentCommand{
+		OperationID:             op.ID,
+		LocalOrderID:            procOrder.LocalOrderID,
+		ProcurementOrderID:      procOrder.ID,
+		CompletedAt:             completedAt,
+		Updates:                 updates,
+		Receipt:                 receipt,
+		FulfillmentPayload:      payload,
+		FulfillmentDeliveryData: deliveryData,
+	})
+	return err
+}
+
+func computeRenewedExpireAt(currentExpireAt, upstreamExpireAt *time.Time, durationDays int, now time.Time) time.Time {
+	if upstreamExpireAt != nil && !upstreamExpireAt.IsZero() {
+		upUTC := upstreamExpireAt.UTC()
+		if currentExpireAt == nil || upUTC.After(currentExpireAt.UTC()) {
+			return upUTC
+		}
+	}
+	base := now.UTC()
+	if currentExpireAt != nil && currentExpireAt.UTC().After(base) {
+		base = currentExpireAt.UTC()
+	}
+	if durationDays <= 0 {
+		return base
+	}
+	return base.Add(time.Duration(durationDays) * 24 * time.Hour)
 }
 
 type deliveryStaticIPItem struct {

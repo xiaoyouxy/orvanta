@@ -2,6 +2,7 @@ package contract
 
 import (
 	"context"
+	"time"
 
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/upstream"
@@ -10,17 +11,43 @@ import (
 // InstanceRepository 负责静态 IP 实例表的持久化。
 type InstanceRepository interface {
 	GetByID(id uint) (*domain.Instance, error)
+	ListByIDs(ids []uint) ([]domain.Instance, error)
 	GetByConnectionAndExternalID(connectionID uint, externalInstanceID string) (*domain.Instance, error)
 	List(filter InstanceListFilter) ([]domain.Instance, int64, error)
+	ListForExpiryScan(afterID uint, expiringBefore time.Time, limit int) ([]domain.Instance, error)
 	UpsertBatch(instances []*domain.Instance) error
 	Update(instance *domain.Instance) error
+	UpdateStatusIfCurrent(id uint, fromStatus, toStatus string, now time.Time) (bool, error)
+	ClaimExpiryReminder(id uint, expireAt time.Time, tierDays int, now time.Time) (bool, error)
 }
 
 // RenewPlanRepository 负责方案 2A 续费周期定价表的持久化。
 type RenewPlanRepository interface {
+	GetByID(id uint) (*domain.RenewPlan, error)
 	ListByConnectionAndSKU(connectionID, localSKUID uint, activeOnly bool) ([]domain.RenewPlan, error)
 	ListActiveByConnectionIDs(connectionIDs []uint) ([]domain.RenewPlan, error)
 	ReplaceForConnectionSKU(connectionID, localSKUID uint, plans []domain.RenewPlan) error
+}
+
+// OperationRepository 负责静态 IP 续费等操作单与原子履约落库。
+type OperationRepository interface {
+	GetByOrderID(orderID uint) (*domain.Operation, error)
+	ApplyRenewFulfillment(cmd ApplyRenewFulfillmentCommand) (*domain.Operation, error)
+}
+
+// RenewOrderCreator 负责创建复用于标准支付链路的续费本地订单及操作单。
+type RenewOrderCreator interface {
+	CreateRenewOrder(cmd CreateRenewOrderCommand) (*CreatedRenewOrder, error)
+}
+
+// ExpiryNotifier 负责按批次发送静态 IP 到期提醒（Email + Telegram）。
+type ExpiryNotifier interface {
+	NotifyExpiringBatch(ctx context.Context, messages []ExpiryReminderMessage) (int, error)
+}
+
+// PeriodicLock 负责多实例周期任务与短期去重抢锁。
+type PeriodicLock interface {
+	Claim(ctx context.Context, key string, ttl time.Duration) (bool, error)
 }
 
 // BindingStore 负责 SKU 绑定事务、映射读取以及站点连接摘要批查。

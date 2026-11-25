@@ -17,6 +17,7 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.GET("/static-ips", handler.ListInstances)
 	authorized.GET("/static-ips/:id", handler.GetInstance)
 	authorized.POST("/static-ips/:id/sync", handler.SyncInstance)
+	authorized.POST("/static-ips/expiry-scan", handler.TriggerExpiryScan)
 }
 
 // RegisterUserRoutes 挂载前台会员“我的静态 IP”路由。
@@ -27,4 +28,5 @@ func RegisterUserRoutes(user gin.IRoutes, handler *UserHandler) {
 	user.GET("/static-ips", handler.ListMyInstances)
 	user.GET("/static-ips/:id", handler.GetMyInstance)
 	user.POST("/static-ips/:id/sync", handler.SyncMyInstance)
+	user.POST("/static-ips/renew-orders", handler.CreateRenewOrder)
 }

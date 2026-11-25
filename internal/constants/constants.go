@@ -400,6 +400,7 @@ const (
 	TaskDownstreamCallback          = "downstream:callback"
 	TaskBotNotify                   = "bot:notify"
 	TaskTelegramBroadcast           = "telegram:broadcast"
+	TaskStaticIPExpiryScan          = "static_ip:expiry_scan"
 )
 
 // Telegram Bot 群发常量
@@ -454,6 +455,14 @@ const (
 	StaticIPStatusExpired      = "expired"
 	StaticIPStatusFailed       = "failed"
 	StaticIPStatusReleased     = "released"
+)
+
+// 静态 IP 操作单状态常量
+const (
+	StaticIPOperationStatusPending   = "pending"
+	StaticIPOperationStatusCompleted = "completed"
+	StaticIPOperationStatusFailed    = "failed"
+	StaticIPOperationStatusCanceled  = "canceled"
 )
 
 // API 凭证状态常量

@@ -93,6 +93,7 @@ func AutoMigrate() error {
 		&procurementdomain.Order{},
 		&staticipdomain.Instance{},
 		&staticipdomain.RenewPlan{},
+		&staticipdomain.Operation{},
 		&downstreamcallbackdomain.OrderRef{},
 		&reconciliationdomain.Job{},
 		&reconciliationdomain.Item{},

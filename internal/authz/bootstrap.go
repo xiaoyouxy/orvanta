@@ -170,6 +170,7 @@ func BuiltinRoleSeeds() []RoleSeed {
 				{Object: "/admin/static-ips", Action: "GET"},
 				{Object: "/admin/static-ips/:id", Action: "GET"},
 				{Object: "/admin/static-ips/:id/sync", Action: "POST"},
+				{Object: "/admin/static-ips/expiry-scan", Action: "POST"},
 				{Object: "/admin/reconciliation/run", Action: "POST"},
 				{Object: "/admin/reconciliation/jobs", Action: "GET"},
 				{Object: "/admin/reconciliation/jobs/:id", Action: "GET"},

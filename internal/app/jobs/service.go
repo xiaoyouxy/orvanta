@@ -115,6 +115,15 @@ func registerPeriodicTasks(scheduler *asynq.Scheduler, consumer *jobconsumer.Con
 			logger.Infow("scheduler_register_procurement_sync_accepted_ok", "entry_id", entryID)
 		}
 	}
+	if consumer.StaticIPService != nil {
+		task := queue.NewStaticIPExpiryScanTask()
+		entryID, err := scheduler.Register("@every 15m", task, asynq.Queue(queue.DefaultQueue))
+		if err != nil {
+			logger.Warnw("scheduler_register_static_ip_expiry_scan_failed", "error", err)
+		} else {
+			logger.Infow("scheduler_register_static_ip_expiry_scan_ok", "entry_id", entryID)
+		}
+	}
 }
 
 // Name 服务名称

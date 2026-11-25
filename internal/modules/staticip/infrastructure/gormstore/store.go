@@ -8,12 +8,16 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
+	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Store 实现 staticip 模块的全部 GORM 持久化端口。
@@ -21,10 +25,16 @@ type Store struct {
 	db *gorm.DB
 }
 
+// RenewPlanStore 实现 RenewPlanRepository，避免 GetByID 与 InstanceRepository 签名冲突。
+type RenewPlanStore struct {
+	db *gorm.DB
+}
+
 var (
 	_ staticipcontract.InstanceRepository  = (*Store)(nil)
-	_ staticipcontract.RenewPlanRepository = (*Store)(nil)
 	_ staticipcontract.BindingStore        = (*Store)(nil)
+	_ staticipcontract.OperationRepository = (*Store)(nil)
+	_ staticipcontract.RenewPlanRepository = (*RenewPlanStore)(nil)
 )
 
 // New 创建 staticip GORM 仓库。
@@ -33,6 +43,11 @@ func New(db *gorm.DB) *Store {
 		panic("staticip gormstore: db is nil")
 	}
 	return &Store{db: db}
+}
+
+// RenewPlans 返回续费方案专用 GORM 仓储视图。
+func (s *Store) RenewPlans() *RenewPlanStore {
+	return &RenewPlanStore{db: s.db}
 }
 
 func (s *Store) GetByID(id uint) (*domain.Instance, error) {
@@ -44,6 +59,67 @@ func (s *Store) GetByID(id uint) (*domain.Instance, error) {
 		return nil, err
 	}
 	return &inst, nil
+}
+
+func (s *Store) ListByIDs(ids []uint) ([]domain.Instance, error) {
+	if len(ids) == 0 {
+		return []domain.Instance{}, nil
+	}
+	var items []domain.Instance
+	if err := s.db.Where("deleted_at IS NULL AND id IN ?", ids).Order("id ASC").Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (s *Store) ListForExpiryScan(afterID uint, expiringBefore time.Time, limit int) ([]domain.Instance, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	var items []domain.Instance
+	err := s.db.Where(
+		"deleted_at IS NULL AND id > ? AND expire_at IS NOT NULL AND expire_at <= ? AND status IN ?",
+		afterID,
+		expiringBefore.UTC(),
+		[]string{constants.StaticIPStatusActive, constants.StaticIPStatusExpiringSoon},
+	).Order("id ASC").Limit(limit).Find(&items).Error
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (s *Store) UpdateStatusIfCurrent(id uint, fromStatus, toStatus string, now time.Time) (bool, error) {
+	if id == 0 || strings.TrimSpace(fromStatus) == "" || strings.TrimSpace(toStatus) == "" {
+		return false, staticipcontract.ErrInvalidInput
+	}
+	res := s.db.Model(&domain.Instance{}).
+		Where("id = ? AND deleted_at IS NULL AND status = ?", id, fromStatus).
+		Updates(map[string]any{
+			"status":     toStatus,
+			"updated_at": now.UTC(),
+		})
+	return res.RowsAffected > 0, res.Error
+}
+
+func (s *Store) ClaimExpiryReminder(id uint, expireAt time.Time, tierDays int, now time.Time) (bool, error) {
+	if id == 0 || expireAt.IsZero() || tierDays <= 0 {
+		return false, staticipcontract.ErrInvalidInput
+	}
+	normExpire := expireAt.UTC().Truncate(time.Second)
+	res := s.db.Model(&domain.Instance{}).
+		Where(
+			"id = ? AND deleted_at IS NULL AND (reminded_expire_at IS NULL OR reminded_expire_at <> ? OR reminded_tier_days = 0 OR reminded_tier_days > ?)",
+			id,
+			normExpire,
+			tierDays,
+		).
+		Updates(map[string]any{
+			"reminded_tier_days": tierDays,
+			"reminded_expire_at": normExpire,
+			"updated_at":         now.UTC(),
+		})
+	return res.RowsAffected > 0, res.Error
 }
 
 func (s *Store) GetByConnectionAndExternalID(connectionID uint, externalInstanceID string) (*domain.Instance, error) {
@@ -114,12 +190,16 @@ func (s *Store) UpsertBatch(instances []*domain.Instance) error {
 	if len(instances) == 0 {
 		return nil
 	}
-	now := time.Now()
+	now := time.Now().UTC()
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		for _, inst := range instances {
 			if inst == nil {
 				continue
 			}
+			inst.ActivatedAt = normalizeTimePtrUTC(inst.ActivatedAt)
+			inst.ExpireAt = normalizeTimePtrUTC(inst.ExpireAt)
+			inst.LastSyncedAt = normalizeTimePtrUTC(inst.LastSyncedAt)
+			inst.RemindedExpireAt = normalizeTimePtrUTC(inst.RemindedExpireAt)
 			var existing domain.Instance
 			err := tx.Unscoped().
 				Where("connection_id = ? AND external_instance_id = ?", inst.ConnectionID, inst.ExternalInstanceID).
@@ -184,10 +264,13 @@ func (s *Store) Update(instance *domain.Instance) error {
 	if instance == nil || instance.ID == 0 {
 		return staticipcontract.ErrInvalidInput
 	}
-	now := time.Now()
+	now := time.Now().UTC()
 	if instance.UpdatedAt.IsZero() {
 		instance.UpdatedAt = now
 	}
+	instance.ActivatedAt = normalizeTimePtrUTC(instance.ActivatedAt)
+	instance.ExpireAt = normalizeTimePtrUTC(instance.ExpireAt)
+	instance.LastSyncedAt = normalizeTimePtrUTC(instance.LastSyncedAt)
 	return s.db.Model(&domain.Instance{}).
 		Where("id = ? AND deleted_at IS NULL", instance.ID).
 		Updates(map[string]any{
@@ -216,7 +299,21 @@ func (s *Store) Update(instance *domain.Instance) error {
 		}).Error
 }
 
-func (s *Store) ListByConnectionAndSKU(connectionID, localSKUID uint, activeOnly bool) ([]domain.RenewPlan, error) {
+func (s *RenewPlanStore) GetByID(id uint) (*domain.RenewPlan, error) {
+	if id == 0 {
+		return nil, nil
+	}
+	var plan domain.RenewPlan
+	if err := s.db.Where("deleted_at IS NULL").First(&plan, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &plan, nil
+}
+
+func (s *RenewPlanStore) ListByConnectionAndSKU(connectionID, localSKUID uint, activeOnly bool) ([]domain.RenewPlan, error) {
 	query := s.db.Model(&domain.RenewPlan{}).
 		Where("deleted_at IS NULL AND connection_id = ? AND local_sku_id = ?", connectionID, localSKUID)
 	if activeOnly {
@@ -229,7 +326,7 @@ func (s *Store) ListByConnectionAndSKU(connectionID, localSKUID uint, activeOnly
 	return plans, nil
 }
 
-func (s *Store) ListActiveByConnectionIDs(connectionIDs []uint) ([]domain.RenewPlan, error) {
+func (s *RenewPlanStore) ListActiveByConnectionIDs(connectionIDs []uint) ([]domain.RenewPlan, error) {
 	if len(connectionIDs) == 0 {
 		return []domain.RenewPlan{}, nil
 	}
@@ -243,11 +340,200 @@ func (s *Store) ListActiveByConnectionIDs(connectionIDs []uint) ([]domain.RenewP
 	return plans, nil
 }
 
-func (s *Store) ReplaceForConnectionSKU(connectionID, localSKUID uint, plans []domain.RenewPlan) error {
-	now := time.Now()
+func (s *RenewPlanStore) ReplaceForConnectionSKU(connectionID, localSKUID uint, plans []domain.RenewPlan) error {
+	now := time.Now().UTC()
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		return replaceRenewPlansTx(tx, connectionID, localSKUID, plans, now)
 	})
+}
+
+func (s *Store) GetByOrderID(orderID uint) (*domain.Operation, error) {
+	if orderID == 0 {
+		return nil, nil
+	}
+	var op domain.Operation
+	if err := s.db.Where("deleted_at IS NULL AND local_order_id = ?", orderID).First(&op).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &op, nil
+}
+
+// CreateRenewOrderRecord 在单事务内原子写入 orders、order_items 与 static_ip_operations。
+func (s *Store) CreateRenewOrderRecord(order *orderdomain.Order, item *orderdomain.OrderItem, op *domain.Operation) error {
+	if order == nil || item == nil || op == nil {
+		return staticipcontract.ErrInvalidInput
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(order).Error; err != nil {
+			return err
+		}
+		item.OrderID = order.ID
+		if err := tx.Create(item).Error; err != nil {
+			return err
+		}
+		op.LocalOrderID = order.ID
+		op.LocalOrderNo = order.OrderNo
+		if err := tx.Create(op).Error; err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+func (s *Store) ApplyRenewFulfillment(cmd staticipcontract.ApplyRenewFulfillmentCommand) (*domain.Operation, error) {
+	if cmd.OperationID == 0 || cmd.LocalOrderID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	completedAt := cmd.CompletedAt.UTC()
+	if completedAt.IsZero() {
+		completedAt = time.Now().UTC()
+	}
+
+	var result domain.Operation
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var op domain.Operation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND id = ?", cmd.OperationID).
+			First(&op).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staticipcontract.ErrNotFound
+			}
+			return err
+		}
+
+		if op.Status == constants.StaticIPOperationStatusCompleted {
+			if err := ensureRenewFulfillmentRecordTx(tx, cmd.LocalOrderID, cmd.FulfillmentPayload, cmd.FulfillmentDeliveryData, completedAt, false); err != nil {
+				return err
+			}
+			result = op
+			return nil
+		}
+
+		for _, u := range cmd.Updates {
+			if u.InstanceID == 0 || u.ExpireAt.IsZero() {
+				continue
+			}
+			expireUTC := u.ExpireAt.UTC()
+			updates := map[string]any{
+				"expire_at":          expireUTC,
+				"status":             constants.StaticIPStatusActive,
+				"last_synced_at":     completedAt,
+				"reminded_tier_days": 0,
+				"reminded_expire_at": nil,
+				"updated_at":         completedAt,
+			}
+			if v := strings.TrimSpace(u.Host); v != "" {
+				updates["host"] = v
+			}
+			if v := strings.TrimSpace(u.ExitIP); v != "" {
+				updates["exit_ip"] = v
+			}
+			if v := strings.TrimSpace(u.Port); v != "" {
+				updates["port"] = v
+			}
+			if v := strings.TrimSpace(u.Username); v != "" {
+				updates["username"] = v
+			}
+			if v := strings.TrimSpace(u.Password); v != "" {
+				updates["password"] = v
+			}
+			if v := strings.TrimSpace(u.Protocol); v != "" {
+				updates["protocol"] = v
+			}
+			if u.Mbps > 0 {
+				updates["mbps"] = u.Mbps
+			}
+			if len(u.ProviderMeta) > 0 {
+				updates["provider_meta"] = u.ProviderMeta
+			}
+			if err := tx.Model(&domain.Instance{}).
+				Where("id = ? AND deleted_at IS NULL", u.InstanceID).
+				Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+
+		opUpdates := map[string]any{
+			"status":               constants.StaticIPOperationStatusCompleted,
+			"procurement_order_id": cmd.ProcurementOrderID,
+			"result_meta":          cmd.Receipt,
+			"completed_at":         completedAt,
+			"updated_at":           completedAt,
+		}
+		if err := tx.Model(&domain.Operation{}).
+			Where("id = ? AND deleted_at IS NULL", op.ID).
+			Updates(opUpdates).Error; err != nil {
+			return err
+		}
+
+		if err := ensureRenewFulfillmentRecordTx(tx, cmd.LocalOrderID, cmd.FulfillmentPayload, cmd.FulfillmentDeliveryData, completedAt, true); err != nil {
+			return err
+		}
+
+		op.Status = constants.StaticIPOperationStatusCompleted
+		op.ProcurementOrderID = cmd.ProcurementOrderID
+		op.ResultMeta = cmd.Receipt
+		op.CompletedAt = &completedAt
+		op.UpdatedAt = completedAt
+		result = op
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func ensureRenewFulfillmentRecordTx(tx *gorm.DB, localOrderID uint, payload string, deliveryData jsonmap.JSON, completedAt time.Time, forceEnrich bool) error {
+	if localOrderID == 0 {
+		return nil
+	}
+	var existing fulfillmentdomain.Fulfillment
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("deleted_at IS NULL AND order_id = ?", localOrderID).
+		First(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		record := &fulfillmentdomain.Fulfillment{
+			OrderID:       localOrderID,
+			Type:          constants.FulfillmentTypeUpstream,
+			Status:        constants.FulfillmentStatusDelivered,
+			Payload:       payload,
+			LogisticsJSON: deliveryData,
+			DeliveredAt:   &completedAt,
+			CreatedAt:     completedAt,
+			UpdatedAt:     completedAt,
+		}
+		return tx.Create(record).Error
+	}
+	if err != nil {
+		return err
+	}
+
+	hasRenewReceipt := existing.LogisticsJSON != nil && existing.LogisticsJSON["action"] == constants.ProcurementActionRenew
+	if !forceEnrich && hasRenewReceipt {
+		return nil
+	}
+	updates := map[string]any{
+		"logistics_json": deliveryData,
+		"updated_at":     completedAt,
+	}
+	if strings.TrimSpace(payload) != "" {
+		updates["payload"] = payload
+	}
+	return tx.Model(&fulfillmentdomain.Fulfillment{}).
+		Where("id = ? AND deleted_at IS NULL", existing.ID).
+		Updates(updates).Error
+}
+
+func normalizeTimePtrUTC(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
 }
 
 func (s *Store) GetProductSKUMeta(productID, skuID uint) (*staticipcontract.ProductSKUMeta, error) {

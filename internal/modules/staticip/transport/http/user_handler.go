@@ -16,6 +16,7 @@ type UserService interface {
 	ListUserInstances(userID uint, filter staticipcontract.InstanceListFilter) ([]domain.UserInstanceView, int64, error)
 	GetUserInstance(userID, instanceID uint) (*domain.UserInstanceView, error)
 	SyncUserInstance(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error)
+	CreateRenewOrder(ctx context.Context, input staticipcontract.CreateRenewOrderInput) (*domain.RenewOrderView, error)
 }
 
 // UserHandler 处理注册会员“我的静态 IP”查询与单实例同步请求。
@@ -90,6 +91,36 @@ func (h *UserHandler) SyncMyInstance(c *gin.Context) {
 	view, err := h.service.SyncUserInstance(ctx, userID, id)
 	if err != nil {
 		respondStaticIPError(c, err, "error.static_ip_sync_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+// CreateRenewOrderRequest 会员发起单个或同连接批量静态 IP 续费下单请求体。
+type CreateRenewOrderRequest struct {
+	InstanceIDs []uint `json:"instance_ids" binding:"required,min=1"`
+	RenewPlanID uint   `json:"renew_plan_id" binding:"required"`
+}
+
+// CreateRenewOrder 为当前注册会员创建静态 IP 续费订单。
+func (h *UserHandler) CreateRenewOrder(c *gin.Context) {
+	userID, ok := ginutil.GetUserID(c)
+	if !ok {
+		return
+	}
+	var req CreateRenewOrderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	view, err := h.service.CreateRenewOrder(c.Request.Context(), staticipcontract.CreateRenewOrderInput{
+		UserID:      userID,
+		InstanceIDs: req.InstanceIDs,
+		RenewPlanID: req.RenewPlanID,
+		ClientIP:    c.ClientIP(),
+	})
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_renew_order_create_failed")
 		return
 	}
 	response.Success(c, view)

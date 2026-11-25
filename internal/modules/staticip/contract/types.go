@@ -1,6 +1,8 @@
 package contract
 
 import (
+	"time"
+
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
@@ -102,4 +104,85 @@ type SaveBindingCommand struct {
 	LocalCostAmount   money.Amount
 	ReplaceRenewPlans bool
 	RenewPlans        []domain.RenewPlan
+}
+
+// CreateRenewOrderInput 是会员发起单个或同连接批量续费下单的请求参数。
+type CreateRenewOrderInput struct {
+	UserID      uint
+	InstanceIDs []uint
+	RenewPlanID uint
+	ClientIP    string
+}
+
+// CreateRenewOrderCommand 是经应用层校验与计价后的续费订单落库命令。
+type CreateRenewOrderCommand struct {
+	UserID              uint
+	ConnectionID        uint
+	LocalProductID      uint
+	LocalSKUID          uint
+	RenewPlanID         uint
+	RenewPlanName       string
+	ProviderPlanID      string
+	DurationDays        int
+	InstanceIDs         []uint
+	ExternalInstanceIDs []string
+	Quantity            int
+	UnitPrice           money.Amount
+	UnitCost            money.Amount
+	TotalAmount         money.Amount
+	Currency            string
+	ClientIP            string
+	TitleJSON           jsonmap.JSON
+	SKUSnapshotJSON     jsonmap.JSON
+}
+
+// CreatedRenewOrder 是续费订单落库后的返回结果。
+type CreatedRenewOrder struct {
+	OrderID     uint
+	OrderNo     string
+	OperationID uint
+	Status      string
+	ExpiresAt   *time.Time
+}
+
+// RenewInstanceUpdate 描述续费履约后单条实例需要收敛更新的字段。
+type RenewInstanceUpdate struct {
+	InstanceID   uint
+	ExpireAt     time.Time
+	Host         string
+	ExitIP       string
+	Port         string
+	Username     string
+	Password     string
+	Protocol     string
+	Mbps         int
+	ProviderMeta jsonmap.JSON
+}
+
+// ApplyRenewFulfillmentCommand 是续费履约原子落库命令（更新实例、标记操作单完成、写入交付回执）。
+type ApplyRenewFulfillmentCommand struct {
+	OperationID             uint
+	LocalOrderID            uint
+	ProcurementOrderID      uint
+	CompletedAt             time.Time
+	Updates                 []RenewInstanceUpdate
+	Receipt                 jsonmap.JSON
+	FulfillmentPayload      string
+	FulfillmentDeliveryData jsonmap.JSON
+}
+
+// ExpiryReminderMessage 是到期扫描阶段收集到的单条待发提醒载荷。
+type ExpiryReminderMessage struct {
+	InstanceID         uint
+	UserID             uint
+	ExternalInstanceID string
+	Host               string
+	ExitIP             string
+	Port               string
+	CountryName        string
+	CityName           string
+	CountryCode        string
+	CityCode           string
+	ExpireAt           time.Time
+	TierDays           int
 }

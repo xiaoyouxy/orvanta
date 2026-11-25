@@ -1,0 +1,1243 @@
+package staticip_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dujiao-next/internal/config"
+	"github.com/dujiao-next/internal/constants"
+	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
+	mappinggormstore "github.com/dujiao-next/internal/modules/catalog/mapping/infrastructure/gormstore"
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
+	externalidentitydomain "github.com/dujiao-next/internal/modules/identity/externalidentity/domain"
+	externalidentitystore "github.com/dujiao-next/internal/modules/identity/externalidentity/infrastructure/gormstore"
+	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
+	userstore "github.com/dujiao-next/internal/modules/identity/user/infrastructure/gormstore"
+	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
+	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
+	procurementapp "github.com/dujiao-next/internal/modules/procurement/application"
+	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
+	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
+	procurementgormstore "github.com/dujiao-next/internal/modules/procurement/infrastructure/gormstore"
+	procurementmapping "github.com/dujiao-next/internal/modules/procurement/infrastructure/mappingreader"
+	procurementorder "github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
+	procurementupstream "github.com/dujiao-next/internal/modules/procurement/infrastructure/upstreamgateway"
+	settingsmessaging "github.com/dujiao-next/internal/modules/settings/schema/messaging"
+	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
+	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
+	siteconnectiongormstore "github.com/dujiao-next/internal/modules/siteconnection/infrastructure/gormstore"
+	staticipapp "github.com/dujiao-next/internal/modules/staticip/application"
+	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
+	staticipdomain "github.com/dujiao-next/internal/modules/staticip/domain"
+	staticipgormstore "github.com/dujiao-next/internal/modules/staticip/infrastructure/gormstore"
+	staticipnotifier "github.com/dujiao-next/internal/modules/staticip/infrastructure/notifier"
+	staticiporderadapter "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderadapter"
+	staticiporderreader "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderreader"
+	staticipprovider "github.com/dujiao-next/internal/modules/staticip/infrastructure/providergateway"
+	staticiphttp "github.com/dujiao-next/internal/modules/staticip/transport/http"
+	"github.com/dujiao-next/internal/queue"
+	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/telegramidentity"
+	"github.com/dujiao-next/internal/upstream"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+)
+
+func TestMain(m *testing.M) {
+	restore := upstream.SetRequestPacing(0, 0)
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
+
+type mockIPDeepReqEnvelope struct {
+	Key       string  `json:"key"`
+	Timestamp int64   `json:"timestamp"`
+	Nonce     string  `json:"nonce"`
+	Data      *string `json:"data"`
+	Language  string  `json:"language"`
+	Sign      string  `json:"sign"`
+}
+
+func newMockIPDeepServer(t *testing.T, apiKey, apiSecret string, handler func(path string, bizPlain string) (bool, string, string, any)) *httptest.Server {
+	t.Helper()
+	aesKeyAndIV := func() ([]byte, []byte) {
+		sum := sha256.Sum256([]byte(apiKey + apiSecret))
+		hexHash := hex.EncodeToString(sum[:])
+		return []byte(hexHash[:32]), []byte(hexHash[:16])
+	}
+	encrypt := func(plain string) string {
+		key, iv := aesKeyAndIV()
+		block, _ := aes.NewCipher(key)
+		pad := block.BlockSize() - len(plain)%block.BlockSize()
+		padded := append([]byte(plain), bytes.Repeat([]byte{byte(pad)}, pad)...)
+		out := make([]byte, len(padded))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(out, padded)
+		return base64.StdEncoding.EncodeToString(out)
+	}
+	decrypt := func(b64 string) string {
+		key, iv := aesKeyAndIV()
+		raw, _ := base64.StdEncoding.DecodeString(b64)
+		block, _ := aes.NewCipher(key)
+		out := make([]byte, len(raw))
+		cipher.NewCBCDecrypter(block, iv).CryptBlocks(out, raw)
+		pad := int(out[len(out)-1])
+		return string(out[:len(out)-pad])
+	}
+	signParams := func(params map[string]string) string {
+		keys := make([]string, 0, len(params))
+		for k, v := range params {
+			if v != "" {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, k+"="+params[k])
+		}
+		mac := hmac.New(sha256.New, []byte(apiKey))
+		_, _ = mac.Write([]byte(strings.Join(parts, "&")))
+		return hex.EncodeToString(mac.Sum(nil))
+	}
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var env mockIPDeepReqEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		dataForSign := ""
+		if env.Data != nil {
+			dataForSign = *env.Data
+		}
+		if env.Sign != signParams(map[string]string{
+			"key":       env.Key,
+			"timestamp": strconv.FormatInt(env.Timestamp, 10),
+			"nonce":     env.Nonce,
+			"data":      dataForSign,
+			"language":  env.Language,
+		}) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"Success": false, "ErrCode": "10006", "ErrMsg": "Invalid signature"})
+			return
+		}
+		bizPlain := ""
+		if env.Data != nil && *env.Data != "" {
+			bizPlain = decrypt(*env.Data)
+		}
+		ok, errCode, errMsg, resObj := handler(r.URL.Path, bizPlain)
+		var resData any
+		if ok && resObj != nil {
+			raw, _ := json.Marshal(resObj)
+			resData = encrypt(string(raw))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Success": ok,
+			"ErrCode": errCode,
+			"ErrMsg":  errMsg,
+			"ResData": resData,
+		})
+	}))
+}
+
+func setupP4TestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	dsn := fmt.Sprintf("file:%s_%d?mode=memory&cache=shared", t.Name(), time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite db: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql db: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&externalidentitydomain.Identity{},
+		&siteconnectiondomain.Connection{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&mappingdomain.Mapping{},
+		&mappingdomain.SKUMapping{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&fulfillmentdomain.Fulfillment{},
+		&procurementdomain.Order{},
+		&staticipdomain.Instance{},
+		&staticipdomain.RenewPlan{},
+		&staticipdomain.Operation{},
+	); err != nil {
+		t.Fatalf("automigrate p4 tables: %v", err)
+	}
+	return db
+}
+
+type stubExpireMinutesReader struct {
+	minutes int
+}
+
+func (s stubExpireMinutesReader) GetOrderPaymentExpireMinutes(defaultValue int) (int, error) {
+	if s.minutes > 0 {
+		return s.minutes, nil
+	}
+	return defaultValue, nil
+}
+
+type recordingTimeoutQueue struct {
+	mu       sync.Mutex
+	payloads []queue.OrderTimeoutCancelPayload
+	delays   []time.Duration
+}
+
+func (q *recordingTimeoutQueue) EnqueueOrderTimeoutCancel(payload queue.OrderTimeoutCancelPayload, delay time.Duration) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.payloads = append(q.payloads, payload)
+	q.delays = append(q.delays, delay)
+	return nil
+}
+
+type recordedEmail struct {
+	To      string
+	Subject string
+	Body    string
+}
+
+type recordingEmailSender struct {
+	mu     sync.Mutex
+	emails []recordedEmail
+}
+
+func (r *recordingEmailSender) SendCustomEmail(toEmail, subject, body string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.emails = append(r.emails, recordedEmail{To: toEmail, Subject: subject, Body: body})
+	return nil
+}
+
+func (r *recordingEmailSender) snapshot() []recordedEmail {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := make([]recordedEmail, len(r.emails))
+	copy(cp, r.emails)
+	return cp
+}
+
+type recordedTelegram struct {
+	ChatID  string
+	Message string
+}
+
+type recordingTelegramSender struct {
+	mu   sync.Mutex
+	msgs []recordedTelegram
+}
+
+func (r *recordingTelegramSender) SendMessage(_ context.Context, chatID, message string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.msgs = append(r.msgs, recordedTelegram{ChatID: chatID, Message: message})
+	return nil
+}
+
+func (r *recordingTelegramSender) snapshot() []recordedTelegram {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := make([]recordedTelegram, len(r.msgs))
+	copy(cp, r.msgs)
+	return cp
+}
+
+type stubSMTPSettingReader struct {
+	enabled bool
+}
+
+func (s stubSMTPSettingReader) GetSMTPSetting(_ config.EmailConfig) (settingsmessaging.SMTPSetting, error) {
+	return settingsmessaging.SMTPSetting{Enabled: s.enabled}, nil
+}
+
+type stubPeriodicLock struct {
+	allow bool
+	calls atomic.Int32
+}
+
+func (l *stubPeriodicLock) Claim(_ context.Context, _ string, _ time.Duration) (bool, error) {
+	l.calls.Add(1)
+	return l.allow, nil
+}
+
+func buildFullP4Services(
+	t *testing.T,
+	db *gorm.DB,
+	connSvc *siteconnectionapp.Service,
+	timeoutQueue *recordingTimeoutQueue,
+	expiryNotifier staticipcontract.ExpiryNotifier,
+	periodicLock staticipcontract.PeriodicLock,
+	scanPageSize int,
+) (*staticipapp.Service, *procurementapp.Service, *staticipgormstore.Store) {
+	t.Helper()
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key-32-bytes-minimum!!")
+	var tq staticiporderadapter.TimeoutCancelEnqueuer
+	if timeoutQueue != nil {
+		tq = timeoutQueue
+	}
+	staticIPSvc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  staticipprovider.New(connSvc),
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+		Operations:       store,
+		OrderCreator: staticiporderadapter.New(
+			store,
+			stubExpireMinutesReader{minutes: 20},
+			15,
+			tq,
+		),
+		ExpiryNotifier:     expiryNotifier,
+		PeriodicLock:       periodicLock,
+		ExpiryScanPageSize: scanPageSize,
+	})
+	procSvc := procurementapp.NewService(procurementapp.Options{
+		Repository:        procurementgormstore.New(db),
+		Orders:            procurementorder.New(orderStore),
+		ProductMappings:   procurementmapping.NewProducts(mappinggormstore.NewMappingStore(db)),
+		SKUMappings:       procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
+		Connections:       procurementupstream.New(connSvc),
+		OrderLifecycle:    procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		OperationResolver: staticIPSvc,
+		FulfillmentHook:   staticIPSvc,
+	})
+	return staticIPSvc, procSvc, store
+}
+
+func TestRenewFullFlowSingleAndBatchAndReplayIdempotency(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+	timeoutQueue := &recordingTimeoutQueue{}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	expiredAt := now.Add(-48 * time.Hour)
+	expiringSoonAt := now.Add(36 * time.Hour)
+	extendedExpire1 := now.Add(30 * 24 * time.Hour)
+	extendedExpire2 := expiringSoonAt.Add(30 * 24 * time.Hour)
+
+	var (
+		mu             sync.Mutex
+		renewRequests  []map[string]any
+		orderSeq       int
+		orderPayloads  = map[string]map[string]any{}
+		returnEmptyIPs bool
+	)
+
+	mockIPDeep := newMockIPDeepServer(t, "k-renew", "s-renew", func(path string, bizPlain string) (bool, string, string, any) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch path {
+		case "/openApi/V2/PayOrder/MoneyRenewStaticIp":
+			var req map[string]any
+			_ = json.Unmarshal([]byte(bizPlain), &req)
+			renewRequests = append(renewRequests, req)
+			orderSeq++
+			upOrderNo := fmt.Sprintf("IPD-RENEW-%d", orderSeq)
+			orderPayloads[upOrderNo] = req
+			return true, "0", "Success", map[string]any{
+				"OrderNo":    upOrderNo,
+				"ReqOrderNo": req["ReqOrderNo"],
+				"Status":     0,
+			}
+		case "/openApi/V2/PayOrder/info":
+			var req map[string]string
+			_ = json.Unmarshal([]byte(bizPlain), &req)
+			upNo := req["OrderNo"]
+			orig := orderPayloads[upNo]
+			if returnEmptyIPs {
+				return true, "0", "Success", map[string]any{
+					"OrderNo":      upNo,
+					"OrderPrice":   "5.00",
+					"SuccessCount": 1,
+					"OrderStatus":  1,
+					"IpInfos":      []any{},
+				}
+			}
+			rawIDs, _ := orig["InstanceIdList"].([]any)
+			ipInfos := make([]map[string]any, 0, len(rawIDs))
+			for _, idVal := range rawIDs {
+				idNum := int64(idVal.(float64))
+				exp := extendedExpire1
+				ipAddr := "198.51.100.10"
+				if idNum == 20002 {
+					exp = extendedExpire2
+					ipAddr = "198.51.100.11"
+				}
+				ipInfos = append(ipInfos, map[string]any{
+					"InstanceId":  idNum,
+					"Host":        fmt.Sprintf("node-%d.proxy.example", idNum),
+					"Ip":          ipAddr,
+					"Port":        1080,
+					"UserName":    "u-renew",
+					"Password":    "p-renew",
+					"Protocol":    "socks5",
+					"Status":      1,
+					"Mbps":        50,
+					"ExpireTime":  exp.Format("2006-01-02 15:04:05"),
+					"CountryCode": "US",
+					"CountryName": "United States",
+					"CityCode":    "LA",
+					"CityName":    "Los Angeles",
+				})
+			}
+			return true, "0", "Success", map[string]any{
+				"OrderNo":      upNo,
+				"OrderPrice":   fmt.Sprintf("%.2f", float64(len(rawIDs))*5.0),
+				"SuccessCount": len(rawIDs),
+				"OrderStatus":  1,
+				"IpInfos":      ipInfos,
+			}
+		default:
+			return false, "60001", "not found", nil
+		}
+	})
+	defer mockIPDeep.Close()
+
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:               "ipdeep-main",
+		BaseURL:            mockIPDeep.URL,
+		ApiKey:             "k-renew",
+		ApiSecret:          "s-renew",
+		Protocol:           constants.ConnectionProtocolIPDeep,
+		ExchangeRate:       7.0,
+		PriceMarkupPercent: 20,
+		AllowNewPurchase:   &trueVal,
+		AllowRenew:         &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create site connection: %v", err)
+	}
+
+	staticIPSvc, procSvc, store := buildFullP4Services(t, db, connSvc, timeoutQueue, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "us-la-p4", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	planPrice := decimal.RequireFromString("42.00")
+	planUp := decimal.RequireFromString("5.00")
+	bindView, err := staticIPSvc.BindSKU(context.Background(), staticipcontract.BindSKUInput{
+		ConnectionID:   conn.ID,
+		LocalProductID: prod.ID,
+		LocalSKUID:     sku.ID,
+		Spec: staticipdomain.Spec{
+			ProxyType:   "static_residential",
+			AreaCode:    "NA",
+			CountryCode: "US",
+			CityCode:    "LA",
+			SetmealID:   "30",
+			NativeType:  1,
+			Mbps:        50,
+			Protocol:    "socks5",
+		},
+		RenewPlans: []staticipdomain.RenewPlanInput{
+			{
+				ProviderPlanID: "101",
+				Name:           "30天续费",
+				DurationDays:   30,
+				UpstreamPrice:  &planUp,
+				PriceAmount:    &planPrice,
+				Currency:       "CNY",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BindSKU: %v", err)
+	}
+	planID := bindView.RenewPlans[0].ID
+
+	remExp := expiringSoonAt.Truncate(time.Second)
+	inst1 := &staticipdomain.Instance{
+		UserID:             501,
+		OrderID:            1,
+		OrderNo:            "DJ-INIT-1",
+		ProcurementOrderID: 1,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		SpecKey:            bindView.SpecKey,
+		ExternalInstanceID: "20001",
+		Host:               "node-20001.proxy.example",
+		ExitIP:             "198.51.100.10",
+		Port:               "1080",
+		Status:             constants.StaticIPStatusExpired,
+		ExpireAt:           &expiredAt,
+		RemindedTierDays:   1,
+		RemindedExpireAt:   &remExp,
+	}
+	inst2 := &staticipdomain.Instance{
+		UserID:             501,
+		OrderID:            2,
+		OrderNo:            "DJ-INIT-2",
+		ProcurementOrderID: 2,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		SpecKey:            bindView.SpecKey,
+		ExternalInstanceID: "20002",
+		Host:               "node-20002.proxy.example",
+		ExitIP:             "198.51.100.11",
+		Port:               "1080",
+		Status:             constants.StaticIPStatusExpiringSoon,
+		ExpireAt:           &expiringSoonAt,
+		RemindedTierDays:   3,
+		RemindedExpireAt:   &remExp,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst1, inst2}); err != nil {
+		t.Fatalf("seed instances: %v", err)
+	}
+
+	renewView, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      501,
+		InstanceIDs: []uint{inst1.ID, inst2.ID, inst1.ID},
+		RenewPlanID: planID,
+		ClientIP:    "203.0.113.9",
+	})
+	if err != nil {
+		t.Fatalf("CreateRenewOrder batch: %v", err)
+	}
+	if renewView.Quantity != 2 || renewView.TotalAmount.String() != "84.00" || renewView.UnitPrice.String() != "42.00" || renewView.Currency != "CNY" {
+		t.Fatalf("unexpected batch renew view: %+v", renewView)
+	}
+	if renewView.Status != constants.OrderStatusPendingPayment || renewView.ExpiresAt == nil {
+		t.Fatalf("expected pending_payment with expires_at, got %+v", renewView)
+	}
+	if len(timeoutQueue.payloads) != 1 || timeoutQueue.payloads[0].OrderID != renewView.OrderID || timeoutQueue.delays[0] != 20*time.Minute {
+		t.Fatalf("timeout cancel not enqueued cleanly: payloads=%+v delays=%+v", timeoutQueue.payloads, timeoutQueue.delays)
+	}
+
+	spec, resolved, err := staticIPSvc.ResolveForOrder(renewView.OrderID)
+	if err != nil || !resolved || spec == nil {
+		t.Fatalf("ResolveForOrder failed: resolved=%v err=%v", resolved, err)
+	}
+	if spec.ConnectionID != conn.ID || spec.ActionType != constants.ProcurementActionRenew || spec.ExpectedQuantity != 2 {
+		t.Fatalf("unexpected operation spec: %+v", spec)
+	}
+
+	if err := db.Model(&orderdomain.Order{}).Where("id = ?", renewView.OrderID).Update("status", constants.OrderStatusPaid).Error; err != nil {
+		t.Fatalf("mark renew order paid: %v", err)
+	}
+	if err := procSvc.CreateForOrder(renewView.OrderID); err != nil {
+		t.Fatalf("CreateForOrder: %v", err)
+	}
+	var procOrder procurementdomain.Order
+	if err := db.Where("local_order_id = ?", renewView.OrderID).First(&procOrder).Error; err != nil {
+		t.Fatalf("load procurement order: %v", err)
+	}
+	if procOrder.ActionType != constants.ProcurementActionRenew || procOrder.ConnectionID != conn.ID || procOrder.ExpectedQuantity != 2 {
+		t.Fatalf("unexpected procurement order: %+v", procOrder)
+	}
+	if err := procSvc.SubmitToUpstream(procOrder.ID); err != nil {
+		t.Fatalf("SubmitToUpstream: %v", err)
+	}
+	if err := procSvc.PollUpstreamStatus(procOrder.ID); err != nil {
+		t.Fatalf("PollUpstreamStatus: %v", err)
+	}
+
+	mu.Lock()
+	if len(renewRequests) != 1 || renewRequests[0]["StaticSetmealId"].(float64) != 101 {
+		t.Fatalf("unexpected MoneyRenewStaticIp request: %+v", renewRequests)
+	}
+	idList := renewRequests[0]["InstanceIdList"].([]any)
+	if len(idList) != 2 || int64(idList[0].(float64)) != 20001 || int64(idList[1].(float64)) != 20002 {
+		t.Fatalf("unexpected InstanceIdList: %+v", idList)
+	}
+	mu.Unlock()
+
+	reloaded1, _ := store.GetByID(inst1.ID)
+	reloaded2, _ := store.GetByID(inst2.ID)
+	if reloaded1.Status != constants.StaticIPStatusActive || reloaded1.ExpireAt == nil || !reloaded1.ExpireAt.Equal(extendedExpire1) {
+		t.Fatalf("inst1 not properly renewed: %+v", reloaded1)
+	}
+	if reloaded1.RemindedTierDays != 0 || reloaded1.RemindedExpireAt != nil {
+		t.Fatalf("inst1 reminder tracking not reset: tier=%d exp=%v", reloaded1.RemindedTierDays, reloaded1.RemindedExpireAt)
+	}
+	if reloaded2.Status != constants.StaticIPStatusActive || reloaded2.ExpireAt == nil || !reloaded2.ExpireAt.Equal(extendedExpire2) {
+		t.Fatalf("inst2 not properly renewed: %+v", reloaded2)
+	}
+	if reloaded2.RemindedTierDays != 0 || reloaded2.RemindedExpireAt != nil {
+		t.Fatalf("inst2 reminder tracking not reset: tier=%d exp=%v", reloaded2.RemindedTierDays, reloaded2.RemindedExpireAt)
+	}
+
+	op, err := store.GetByOrderID(renewView.OrderID)
+	if err != nil || op == nil {
+		t.Fatalf("reload operation: %v", err)
+	}
+	if op.Status != constants.StaticIPOperationStatusCompleted || op.CompletedAt == nil || op.ProcurementOrderID != procOrder.ID {
+		t.Fatalf("unexpected completed operation: %+v", op)
+	}
+	if op.ResultMeta["upstream_order_no"] != "IPD-RENEW-1" {
+		t.Fatalf("missing upstream_order_no in operation result_meta: %+v", op.ResultMeta)
+	}
+
+	var fulfillment fulfillmentdomain.Fulfillment
+	if err := db.Where("order_id = ?", renewView.OrderID).First(&fulfillment).Error; err != nil {
+		t.Fatalf("load renew order fulfillment: %v", err)
+	}
+	if fulfillment.LogisticsJSON["schema"] != "static_ip_v1" || fulfillment.LogisticsJSON["action"] != constants.ProcurementActionRenew {
+		t.Fatalf("unexpected fulfillment logistics_json: %+v", fulfillment.LogisticsJSON)
+	}
+	if _, hasReceipt := fulfillment.LogisticsJSON["renew_receipt"]; !hasReceipt {
+		t.Fatalf("missing renew_receipt in fulfillment logistics_json: %+v", fulfillment.LogisticsJSON)
+	}
+	if strings.TrimSpace(fulfillment.Payload) == "" {
+		t.Fatalf("expected non-empty renew fulfillment payload")
+	}
+
+	db.First(&procOrder, procOrder.ID)
+	if err := staticIPSvc.OnProcurementFulfilled(&procOrder, &procurementcontract.Fulfillment{}); err != nil {
+		t.Fatalf("replay OnProcurementFulfilled failed: %v", err)
+	}
+	afterReplay1, _ := store.GetByID(inst1.ID)
+	if !afterReplay1.ExpireAt.Equal(extendedExpire1) {
+		t.Fatalf("replay modified inst1 expire_at: got %v, want %v", afterReplay1.ExpireAt, extendedExpire1)
+	}
+
+	mu.Lock()
+	returnEmptyIPs = true
+	mu.Unlock()
+
+	singleView, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      501,
+		InstanceIDs: []uint{inst1.ID},
+		RenewPlanID: planID,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenewOrder single: %v", err)
+	}
+	if err := db.Model(&orderdomain.Order{}).Where("id = ?", singleView.OrderID).Update("status", constants.OrderStatusPaid).Error; err != nil {
+		t.Fatalf("mark single renew order paid: %v", err)
+	}
+	if err := procSvc.CreateForOrder(singleView.OrderID); err != nil {
+		t.Fatalf("CreateForOrder single: %v", err)
+	}
+	var procSingle procurementdomain.Order
+	db.Where("local_order_id = ?", singleView.OrderID).First(&procSingle)
+	if err := procSvc.SubmitToUpstream(procSingle.ID); err != nil {
+		t.Fatalf("SubmitToUpstream single: %v", err)
+	}
+	if err := procSvc.PollUpstreamStatus(procSingle.ID); err != nil {
+		t.Fatalf("PollUpstreamStatus single: %v", err)
+	}
+
+	afterSingle1, _ := store.GetByID(inst1.ID)
+	wantFallbackExpire := extendedExpire1.Add(30 * 24 * time.Hour)
+	if afterSingle1.ExpireAt == nil || !afterSingle1.ExpireAt.Equal(wantFallbackExpire) {
+		t.Fatalf("fallback expire_at mismatch: got %v, want %v", afterSingle1.ExpireAt, wantFallbackExpire)
+	}
+	var singleFulfillment fulfillmentdomain.Fulfillment
+	if err := db.Where("order_id = ?", singleView.OrderID).First(&singleFulfillment).Error; err != nil {
+		t.Fatalf("expected fulfillment inserted even when upstream IpInfos empty: %v", err)
+	}
+	if singleFulfillment.LogisticsJSON["action"] != constants.ProcurementActionRenew {
+		t.Fatalf("unexpected fallback fulfillment logistics_json: %+v", singleFulfillment.LogisticsJSON)
+	}
+}
+
+func TestRenewStrongRoutingSurvivesCrossVendorSKURebind(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	var callsA, callsB atomic.Int32
+	serverA := newMockIPDeepServer(t, "k-a", "s-a", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyRenewStaticIp" {
+			callsA.Add(1)
+			return true, "0", "Success", map[string]any{"OrderNo": "A-REN-1", "Status": 0}
+		}
+		return false, "60001", "not found", nil
+	})
+	defer serverA.Close()
+
+	serverB := newMockIPDeepServer(t, "k-b", "s-b", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyRenewStaticIp" {
+			callsB.Add(1)
+			return true, "0", "Success", map[string]any{"OrderNo": "B-REN-1", "Status": 0}
+		}
+		return false, "60001", "not found", nil
+	})
+	defer serverB.Close()
+
+	trueVal := true
+	connA, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "provider-A", BaseURL: serverA.URL, ApiKey: "k-a", ApiSecret: "s-a",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	connB, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "provider-B", BaseURL: serverB.URL, ApiKey: "k-b", ApiSecret: "s-b",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+
+	staticIPSvc, procSvc, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "rebind-sku-p4", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	priceA := decimal.RequireFromString("38.00")
+	bindA, err := staticIPSvc.BindSKU(context.Background(), staticipcontract.BindSKUInput{
+		ConnectionID: connA.ID, LocalProductID: prod.ID, LocalSKUID: sku.ID,
+		Spec:       staticipdomain.Spec{ProxyType: "static_residential", AreaCode: "NA", CountryCode: "US", CityCode: "LA", SetmealID: "30"},
+		RenewPlans: []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "A-30d", DurationDays: 30, PriceAmount: &priceA}},
+	})
+	if err != nil {
+		t.Fatalf("bind connA: %v", err)
+	}
+	planAID := bindA.RenewPlans[0].ID
+
+	expire := time.Now().UTC().Add(5 * 24 * time.Hour)
+	instOnA := &staticipdomain.Instance{
+		UserID: 601, OrderID: 10, OrderNo: "DJ-OLD-A", ProcurementOrderID: 10,
+		ConnectionID: connA.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+		LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: bindA.SpecKey,
+		ExternalInstanceID: "30001", Status: constants.StaticIPStatusActive, ExpireAt: &expire,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{instOnA}); err != nil {
+		t.Fatalf("seed instOnA: %v", err)
+	}
+
+	priceB := decimal.RequireFromString("52.00")
+	if _, err := staticIPSvc.BindSKU(context.Background(), staticipcontract.BindSKUInput{
+		ConnectionID: connB.ID, LocalProductID: prod.ID, LocalSKUID: sku.ID,
+		Spec:       staticipdomain.Spec{ProxyType: "static_residential", AreaCode: "EU", CountryCode: "DE", CityCode: "FRA", SetmealID: "30"},
+		RenewPlans: []staticipdomain.RenewPlanInput{{ProviderPlanID: "99", Name: "B-30d", DurationDays: 30, PriceAmount: &priceB}},
+	}); err != nil {
+		t.Fatalf("rebind SKU to connB: %v", err)
+	}
+
+	renewView, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      601,
+		InstanceIDs: []uint{instOnA.ID},
+		RenewPlanID: planAID,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenewOrder on birth connA after SKU rebind: %v", err)
+	}
+	if renewView.ConnectionID != connA.ID {
+		t.Fatalf("expected connection_id=%d (connA), got %d", connA.ID, renewView.ConnectionID)
+	}
+
+	db.Model(&orderdomain.Order{}).Where("id = ?", renewView.OrderID).Update("status", constants.OrderStatusPaid)
+	if err := procSvc.CreateForOrder(renewView.OrderID); err != nil {
+		t.Fatalf("CreateForOrder: %v", err)
+	}
+	var procOrder procurementdomain.Order
+	db.Where("local_order_id = ?", renewView.OrderID).First(&procOrder)
+	if procOrder.ConnectionID != connA.ID {
+		t.Fatalf("procurement routed to wrong connection %d, want birth connA %d", procOrder.ConnectionID, connA.ID)
+	}
+	if err := procSvc.SubmitToUpstream(procOrder.ID); err != nil {
+		t.Fatalf("SubmitToUpstream: %v", err)
+	}
+	if callsA.Load() != 1 || callsB.Load() != 0 {
+		t.Fatalf("expected connA calls=1 connB calls=0, got A=%d B=%d", callsA.Load(), callsB.Load())
+	}
+}
+
+func TestRenewConnectionSwitchesAndValidationGuards(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	var sunsetRenewCalls atomic.Int32
+	sunsetServer := newMockIPDeepServer(t, "k-sun", "s-sun", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyRenewStaticIp" {
+			sunsetRenewCalls.Add(1)
+			return true, "0", "Success", map[string]any{"OrderNo": "SUN-1", "Status": 0}
+		}
+		return false, "60001", "not found", nil
+	})
+	defer sunsetServer.Close()
+
+	falseVal := false
+	trueVal := true
+	connSunset, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-sunset", BaseURL: sunsetServer.URL, ApiKey: "k-sun", ApiSecret: "s-sun",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &falseVal, AllowRenew: &trueVal,
+	})
+	connNoRenew, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-no-renew", BaseURL: sunsetServer.URL, ApiKey: "k-nr", ApiSecret: "s-nr",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &falseVal,
+	})
+
+	staticIPSvc, procSvc, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod1, sku1 := seedProductAndSKU(t, db, "guard-sku-1", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+	prod2, sku2 := seedProductAndSKU(t, db, "guard-sku-2", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	price := decimal.RequireFromString("30.00")
+	plansSunset, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID: connSunset.ID, LocalProductID: prod1.ID, LocalSKUID: sku1.ID, SpecKey: "spec-1",
+		RenewPlans: []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "30d", DurationDays: 30, PriceAmount: &price}},
+	})
+	if err != nil {
+		t.Fatalf("save plansSunset: %v", err)
+	}
+	plansOtherSKU, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID: connSunset.ID, LocalProductID: prod2.ID, LocalSKUID: sku2.ID, SpecKey: "spec-2",
+		RenewPlans: []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "30d", DurationDays: 30, PriceAmount: &price}},
+	})
+	if err != nil {
+		t.Fatalf("save plansOtherSKU: %v", err)
+	}
+	plansNoRenew, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID: connNoRenew.ID, LocalProductID: prod1.ID, LocalSKUID: sku1.ID, SpecKey: "spec-1",
+		RenewPlans: []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "30d", DurationDays: 30, PriceAmount: &price}},
+	})
+	if err != nil {
+		t.Fatalf("save plansNoRenew: %v", err)
+	}
+
+	instSunset := &staticipdomain.Instance{
+		UserID: 701, OrderID: 1, OrderNo: "O1", ProcurementOrderID: 1, ConnectionID: connSunset.ID,
+		ProviderProtocol: constants.ConnectionProtocolIPDeep, LocalProductID: prod1.ID, LocalSKUID: sku1.ID,
+		SpecKey: "spec-1", ExternalInstanceID: "40001", Status: constants.StaticIPStatusActive,
+	}
+	instNoRenew := &staticipdomain.Instance{
+		UserID: 701, OrderID: 2, OrderNo: "O2", ProcurementOrderID: 2, ConnectionID: connNoRenew.ID,
+		ProviderProtocol: constants.ConnectionProtocolIPDeep, LocalProductID: prod1.ID, LocalSKUID: sku1.ID,
+		SpecKey: "spec-1", ExternalInstanceID: "40002", Status: constants.StaticIPStatusActive,
+	}
+	instFailed := &staticipdomain.Instance{
+		UserID: 701, OrderID: 3, OrderNo: "O3", ProcurementOrderID: 3, ConnectionID: connSunset.ID,
+		ProviderProtocol: constants.ConnectionProtocolIPDeep, LocalProductID: prod1.ID, LocalSKUID: sku1.ID,
+		SpecKey: "spec-1", ExternalInstanceID: "40003", Status: constants.StaticIPStatusFailed,
+	}
+	instReleased := &staticipdomain.Instance{
+		UserID: 701, OrderID: 4, OrderNo: "O4", ProcurementOrderID: 4, ConnectionID: connSunset.ID,
+		ProviderProtocol: constants.ConnectionProtocolIPDeep, LocalProductID: prod1.ID, LocalSKUID: sku1.ID,
+		SpecKey: "spec-1", ExternalInstanceID: "40004", Status: constants.StaticIPStatusReleased,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{instSunset, instNoRenew, instFailed, instReleased}); err != nil {
+		t.Fatalf("seed guard instances: %v", err)
+	}
+
+	view, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 701, InstanceIDs: []uint{instSunset.ID}, RenewPlanID: plansSunset[0].ID,
+	})
+	if err != nil {
+		t.Fatalf("expected allow_new_purchase=false && allow_renew=true to succeed, got %v", err)
+	}
+	db.Model(&orderdomain.Order{}).Where("id = ?", view.OrderID).Update("status", constants.OrderStatusPaid)
+	if err := procSvc.CreateForOrder(view.OrderID); err != nil {
+		t.Fatalf("CreateForOrder sunset: %v", err)
+	}
+	var sunsetProc procurementdomain.Order
+	db.Where("local_order_id = ?", view.OrderID).First(&sunsetProc)
+	if err := procSvc.SubmitToUpstream(sunsetProc.ID); err != nil {
+		t.Fatalf("SubmitToUpstream sunset: %v", err)
+	}
+	if sunsetRenewCalls.Load() != 1 {
+		t.Fatalf("expected sunset renew upstream call=1, got %d", sunsetRenewCalls.Load())
+	}
+
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 701, InstanceIDs: []uint{instNoRenew.ID}, RenewPlanID: plansNoRenew[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrRenewNotAllowed) {
+		t.Fatalf("expected ErrRenewNotAllowed, got %v", err)
+	}
+
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 701, InstanceIDs: []uint{instSunset.ID, instNoRenew.ID}, RenewPlanID: plansSunset[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrRenewCrossConnection) {
+		t.Fatalf("expected ErrRenewCrossConnection, got %v", err)
+	}
+
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 701, InstanceIDs: []uint{instSunset.ID}, RenewPlanID: plansOtherSKU[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrRenewPlanMismatch) {
+		t.Fatalf("expected ErrRenewPlanMismatch for other SKU plan, got %v", err)
+	}
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 701, InstanceIDs: []uint{instSunset.ID}, RenewPlanID: plansNoRenew[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrRenewPlanMismatch) {
+		t.Fatalf("expected ErrRenewPlanMismatch for other connection plan, got %v", err)
+	}
+
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 701, InstanceIDs: []uint{instFailed.ID}, RenewPlanID: plansSunset[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrInstanceNotRenewable) {
+		t.Fatalf("expected ErrInstanceNotRenewable for failed instance, got %v", err)
+	}
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 701, InstanceIDs: []uint{instReleased.ID}, RenewPlanID: plansSunset[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrInstanceNotRenewable) {
+		t.Fatalf("expected ErrInstanceNotRenewable for released instance, got %v", err)
+	}
+
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 999, InstanceIDs: []uint{instSunset.ID}, RenewPlanID: plansSunset[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for non-owner, got %v", err)
+	}
+}
+
+func TestExpiryScanPaginationDedupeEscalationCycleResetAndLock(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	user1 := &userdomain.User{
+		Email:        "alice@example.com",
+		PasswordHash: "hash",
+		DisplayName:  "Alice",
+		Locale:       constants.LocaleZhCN,
+		Status:       constants.UserStatusActive,
+	}
+	user2 := &userdomain.User{
+		Email:        telegramidentity.BuildPlaceholderEmail("tg-chat-2"),
+		PasswordHash: "hash",
+		DisplayName:  "Bob",
+		Locale:       constants.LocaleEnUS,
+		Status:       constants.UserStatusActive,
+	}
+	if err := db.Create(user1).Error; err != nil {
+		t.Fatalf("create user1: %v", err)
+	}
+	if err := db.Create(user2).Error; err != nil {
+		t.Fatalf("create user2: %v", err)
+	}
+	if err := db.Create(&externalidentitydomain.Identity{
+		UserID:         user1.ID,
+		Provider:       constants.UserOAuthProviderTelegram,
+		ProviderUserID: "tg-chat-1",
+	}).Error; err != nil {
+		t.Fatalf("create tg identity user1: %v", err)
+	}
+	if err := db.Create(&externalidentitydomain.Identity{
+		UserID:         user2.ID,
+		Provider:       constants.UserOAuthProviderTelegram,
+		ProviderUserID: "tg-chat-2",
+	}).Error; err != nil {
+		t.Fatalf("create tg identity user2: %v", err)
+	}
+
+	emailRecorder := &recordingEmailSender{}
+	tgRecorder := &recordingTelegramSender{}
+	expNotifier := staticipnotifier.New(staticipnotifier.Options{
+		Users:              userstore.New(db),
+		TelegramIdentities: externalidentitystore.New(db),
+		EmailSender:        emailRecorder,
+		TelegramSender:     tgRecorder,
+		SMTPSettings:       stubSMTPSettingReader{enabled: true},
+	})
+	lock := &stubPeriodicLock{allow: false}
+
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, expNotifier, lock, 2)
+
+	baseNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	tExpired := baseNow.Add(-2 * time.Hour)
+	t6d := baseNow.Add(6 * 24 * time.Hour)
+	t2d := baseNow.Add(48 * time.Hour)
+	t12h := baseNow.Add(12 * time.Hour)
+	t15d := baseNow.Add(15 * 24 * time.Hour)
+
+	instances := []*staticipdomain.Instance{
+		{
+			UserID: user1.ID, OrderID: 1, OrderNo: "E1", ProcurementOrderID: 1, ConnectionID: 1,
+			ProviderProtocol: constants.ConnectionProtocolIPDeep, ExternalInstanceID: "exp-1",
+			ExitIP: "198.51.100.1", CountryName: "Japan", CityName: "Tokyo",
+			Status: constants.StaticIPStatusActive, ExpireAt: &tExpired,
+		},
+		{
+			UserID: user1.ID, OrderID: 2, OrderNo: "E2", ProcurementOrderID: 2, ConnectionID: 1,
+			ProviderProtocol: constants.ConnectionProtocolIPDeep, ExternalInstanceID: "exp-2",
+			ExitIP: "198.51.100.2", CountryName: "United States", CityName: "Los Angeles",
+			Status: constants.StaticIPStatusActive, ExpireAt: &t6d,
+		},
+		{
+			UserID: user2.ID, OrderID: 3, OrderNo: "E3", ProcurementOrderID: 3, ConnectionID: 1,
+			ProviderProtocol: constants.ConnectionProtocolIPDeep, ExternalInstanceID: "exp-3",
+			ExitIP: "198.51.100.3", CountryCode: "DE", CityCode: "FRA",
+			Status: constants.StaticIPStatusActive, ExpireAt: &t2d,
+		},
+		{
+			UserID: user1.ID, OrderID: 4, OrderNo: "E4", ProcurementOrderID: 4, ConnectionID: 1,
+			ProviderProtocol: constants.ConnectionProtocolIPDeep, ExternalInstanceID: "exp-4",
+			ExitIP: "198.51.100.4", CountryName: "Singapore", CityName: "Singapore",
+			Status: constants.StaticIPStatusActive, ExpireAt: &t12h,
+		},
+		{
+			UserID: user1.ID, OrderID: 5, OrderNo: "E5", ProcurementOrderID: 5, ConnectionID: 1,
+			ProviderProtocol: constants.ConnectionProtocolIPDeep, ExternalInstanceID: "exp-5",
+			ExitIP: "198.51.100.5", Status: constants.StaticIPStatusActive, ExpireAt: &t15d,
+		},
+	}
+	if err := store.UpsertBatch(instances); err != nil {
+		t.Fatalf("seed expiry instances: %v", err)
+	}
+
+	lockedRes, err := staticIPSvc.RunScheduledExpiryScan(context.Background())
+	if err != nil {
+		t.Fatalf("RunScheduledExpiryScan locked: %v", err)
+	}
+	if !lockedRes.SkippedByLock || lockedRes.ScannedCount != 0 {
+		t.Fatalf("expected SkippedByLock=true ScannedCount=0, got %+v", lockedRes)
+	}
+
+	res1, err := staticIPSvc.ScanExpiringInstances(context.Background(), baseNow)
+	if err != nil {
+		t.Fatalf("ScanExpiringInstances #1: %v", err)
+	}
+	if res1.ScannedCount != 4 || res1.MarkedExpiredCount != 1 || res1.MarkedExpiringSoonCount != 3 || res1.RemindersSentCount != 3 {
+		t.Fatalf("unexpected scan #1 result: %+v", res1)
+	}
+
+	emails := emailRecorder.snapshot()
+	tgs := tgRecorder.snapshot()
+	if len(emails) != 2 {
+		t.Fatalf("expected 2 emails (placeholder skipped), got %d: %+v", len(emails), emails)
+	}
+	if len(tgs) != 3 {
+		t.Fatalf("expected 3 telegram messages, got %d: %+v", len(tgs), tgs)
+	}
+	var sawUser2EN bool
+	for _, m := range tgs {
+		if m.ChatID == "tg-chat-2" && strings.Contains(m.Message, "3 Day(s) Left") {
+			sawUser2EN = true
+		}
+	}
+	if !sawUser2EN {
+		t.Fatalf("expected localized en-US 3-day reminder for user2, got %+v", tgs)
+	}
+
+	reExp1, _ := store.GetByID(instances[0].ID)
+	reExp2, _ := store.GetByID(instances[1].ID)
+	if reExp1.Status != constants.StaticIPStatusExpired {
+		t.Fatalf("exp-1 status = %q, want expired", reExp1.Status)
+	}
+	if reExp2.Status != constants.StaticIPStatusExpiringSoon || reExp2.RemindedTierDays != 7 {
+		t.Fatalf("exp-2 state unexpected: status=%q tier=%d", reExp2.Status, reExp2.RemindedTierDays)
+	}
+
+	res2, err := staticIPSvc.ScanExpiringInstances(context.Background(), baseNow.Add(12*time.Hour))
+	if err != nil {
+		t.Fatalf("ScanExpiringInstances #2: %v", err)
+	}
+	if res2.RemindersSentCount != 0 || res2.MarkedExpiredCount != 1 {
+		t.Fatalf("same-tier re-scan should send 0 duplicates and mark exp-4 expired, got %+v", res2)
+	}
+
+	res3, err := staticIPSvc.ScanExpiringInstances(context.Background(), baseNow.Add(84*time.Hour))
+	if err != nil {
+		t.Fatalf("ScanExpiringInstances #3: %v", err)
+	}
+	if res3.RemindersSentCount != 1 || res3.MarkedExpiredCount != 1 {
+		t.Fatalf("expected 1 reminder (exp-2 3d) + 1 expired (exp-3), got %+v", res3)
+	}
+	reExp2, _ = store.GetByID(instances[1].ID)
+	if reExp2.RemindedTierDays != 3 {
+		t.Fatalf("exp-2 reminded_tier_days = %d, want 3", reExp2.RemindedTierDays)
+	}
+
+	res3Dup, err := staticIPSvc.ScanExpiringInstances(context.Background(), baseNow.Add(96*time.Hour))
+	if err != nil {
+		t.Fatalf("ScanExpiringInstances #3 dup: %v", err)
+	}
+	if res3Dup.RemindersSentCount != 0 {
+		t.Fatalf("expected 0 duplicate reminders in 3d tier, got %+v", res3Dup)
+	}
+
+	res4, err := staticIPSvc.ScanExpiringInstances(context.Background(), baseNow.Add(132*time.Hour))
+	if err != nil {
+		t.Fatalf("ScanExpiringInstances #4: %v", err)
+	}
+	if res4.RemindersSentCount != 1 {
+		t.Fatalf("expected 1 reminder (exp-2 1d), got %+v", res4)
+	}
+	reExp2, _ = store.GetByID(instances[1].ID)
+	if reExp2.RemindedTierDays != 1 {
+		t.Fatalf("exp-2 reminded_tier_days = %d, want 1", reExp2.RemindedTierDays)
+	}
+
+	newCycleExpire := t6d.Add(30 * 24 * time.Hour)
+	renewOp := &staticipdomain.Operation{
+		UserID:            user1.ID,
+		LocalOrderID:      9001,
+		LocalOrderNo:      "DJ-CYCLE-9001",
+		ConnectionID:      1,
+		ActionType:        constants.ProcurementActionRenew,
+		DurationDays:      30,
+		TargetInstanceIDs: staticipdomain.UintSlice{instances[1].ID},
+		Quantity:          1,
+		Status:            constants.StaticIPOperationStatusPending,
+	}
+	if err := db.Create(renewOp).Error; err != nil {
+		t.Fatalf("create cycle renew op: %v", err)
+	}
+	if _, err := store.ApplyRenewFulfillment(staticipcontract.ApplyRenewFulfillmentCommand{
+		OperationID:             renewOp.ID,
+		LocalOrderID:            9001,
+		ProcurementOrderID:      9001,
+		CompletedAt:             baseNow.Add(133 * time.Hour),
+		Updates:                 []staticipcontract.RenewInstanceUpdate{{InstanceID: instances[1].ID, ExpireAt: newCycleExpire}},
+		Receipt:                 jsonmap.JSON{"action": "renew"},
+		FulfillmentPayload:      "renewed",
+		FulfillmentDeliveryData: jsonmap.JSON{"schema": "static_ip_v1", "action": "renew"},
+	}); err != nil {
+		t.Fatalf("ApplyRenewFulfillment cycle reset: %v", err)
+	}
+
+	nextCycleScanTime := newCycleExpire.Add(-5 * 24 * time.Hour)
+	resNextCycle, err := staticIPSvc.ScanExpiringInstances(context.Background(), nextCycleScanTime)
+	if err != nil {
+		t.Fatalf("ScanExpiringInstances next cycle: %v", err)
+	}
+	if resNextCycle.RemindersSentCount != 1 || resNextCycle.MarkedExpiringSoonCount != 1 {
+		t.Fatalf("expected next cycle 7d reminder after renew reset, got %+v", resNextCycle)
+	}
+	reExp2, _ = store.GetByID(instances[1].ID)
+	if reExp2.RemindedTierDays != 7 {
+		t.Fatalf("exp-2 next cycle reminded_tier_days = %d, want 7", reExp2.RemindedTierDays)
+	}
+}
+
+func TestHTTPHandlersRenewOrdersAndAdminExpiryScan(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	trueVal := true
+	falseVal := false
+	connOK, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "http-ipdeep-ok", BaseURL: "https://mock.local", ApiKey: "k", ApiSecret: "s",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	connBlocked, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "http-ipdeep-no", BaseURL: "https://mock.local", ApiKey: "k2", ApiSecret: "s2",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &falseVal,
+	})
+
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "http-renew-prod", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+	p30 := decimal.RequireFromString("45.00")
+	plansOK, _ := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID: connOK.ID, LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "http-spec",
+		RenewPlans: []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "30天", DurationDays: 30, PriceAmount: &p30}},
+	})
+	plansBlocked, _ := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID: connBlocked.ID, LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "http-spec",
+		RenewPlans: []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "30天", DurationDays: 30, PriceAmount: &p30}},
+	})
+
+	past := time.Now().UTC().Add(-1 * time.Hour)
+	instOK := &staticipdomain.Instance{
+		UserID: 801, OrderID: 1, OrderNo: "H1", ProcurementOrderID: 1, ConnectionID: connOK.ID,
+		ProviderProtocol: constants.ConnectionProtocolIPDeep, LocalProductID: prod.ID, LocalSKUID: sku.ID,
+		SpecKey: "http-spec", ExternalInstanceID: "50001", Status: constants.StaticIPStatusActive, ExpireAt: &past,
+	}
+	instBlocked := &staticipdomain.Instance{
+		UserID: 801, OrderID: 2, OrderNo: "H2", ProcurementOrderID: 2, ConnectionID: connBlocked.ID,
+		ProviderProtocol: constants.ConnectionProtocolIPDeep, LocalProductID: prod.ID, LocalSKUID: sku.ID,
+		SpecKey: "http-spec", ExternalInstanceID: "50002", Status: constants.StaticIPStatusActive,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{instOK, instBlocked}); err != nil {
+		t.Fatalf("seed http p4 instances: %v", err)
+	}
+
+	router := gin.New()
+	adminGroup := router.Group("/api/v1/admin")
+	staticiphttp.RegisterAdminRoutes(adminGroup, staticiphttp.NewAdminHandler(staticIPSvc))
+
+	userGroup := router.Group("/api/v1")
+	userGroup.Use(func(c *gin.Context) {
+		if c.GetHeader("X-Test-User") == "801" {
+			c.Set("user_id", uint(801))
+		} else {
+			c.Set("user_id", uint(999))
+		}
+		c.Next()
+	})
+	staticiphttp.RegisterUserRoutes(userGroup, staticiphttp.NewUserHandler(staticIPSvc))
+
+	doJSON := func(method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "198.51.100.42:12345"
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	w := doJSON(http.MethodPost, "/api/v1/static-ips/renew-orders", map[string]any{
+		"instance_ids":  []uint{instOK.ID},
+		"renew_plan_id": plansOK[0].ID,
+	}, map[string]string{"X-Test-User": "801"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST renew-orders status=%d body=%s", w.Code, w.Body.String())
+	}
+	var createEnv struct {
+		StatusCode int                           `json:"status_code"`
+		Data       staticipdomain.RenewOrderView `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &createEnv); err != nil || createEnv.StatusCode != 0 || createEnv.Data.OrderID == 0 || createEnv.Data.OperationID == 0 {
+		t.Fatalf("unexpected renew-orders response: %s", w.Body.String())
+	}
+	var createdOrder orderdomain.Order
+	db.First(&createdOrder, createEnv.Data.OrderID)
+	if createdOrder.ClientIP != "198.51.100.42" {
+		t.Fatalf("expected client_ip captured from request, got %q", createdOrder.ClientIP)
+	}
+
+	w = doJSON(http.MethodPost, "/api/v1/static-ips/renew-orders", map[string]any{
+		"instance_ids":  []uint{instBlocked.ID},
+		"renew_plan_id": plansBlocked[0].ID,
+	}, map[string]string{"X-Test-User": "801"})
+	var errEnv struct {
+		StatusCode int `json:"status_code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &errEnv); err != nil || errEnv.StatusCode != 400 {
+		t.Fatalf("expected status_code=400 for allow_renew=false, got %s", w.Body.String())
+	}
+
+	w = doJSON(http.MethodPost, "/api/v1/admin/static-ips/expiry-scan", nil, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST expiry-scan status=%d body=%s", w.Code, w.Body.String())
+	}
+	var scanEnv struct {
+		StatusCode int                             `json:"status_code"`
+		Data       staticipdomain.ExpiryScanResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &scanEnv); err != nil || scanEnv.StatusCode != 0 {
+		t.Fatalf("unexpected expiry-scan response: %s", w.Body.String())
+	}
+	if scanEnv.Data.ScannedCount != 1 || scanEnv.Data.MarkedExpiredCount != 1 {
+		t.Fatalf("expected 1 scanned and 1 marked expired, got %+v", scanEnv.Data)
+	}
+}

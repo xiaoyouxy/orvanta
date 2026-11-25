@@ -1,0 +1,170 @@
+package orderadapter
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
+	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
+	orderriskcontract "github.com/dujiao-next/internal/modules/orderrisk/contract"
+	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
+	"github.com/dujiao-next/internal/modules/staticip/domain"
+	"github.com/dujiao-next/internal/queue"
+	"github.com/dujiao-next/internal/shared/jsonslice"
+	"github.com/dujiao-next/internal/shared/serial"
+)
+
+const (
+	defaultPaymentExpireMinutes = 15
+	minPaymentExpireMinutes     = 1
+	maxPaymentExpireMinutes     = 10080
+)
+
+// RenewOrderStore 负责在单事务内原子落库订单、订单项与静态 IP 操作单。
+type RenewOrderStore interface {
+	CreateRenewOrderRecord(order *orderdomain.Order, item *orderdomain.OrderItem, op *domain.Operation) error
+}
+
+// ExpireMinutesReader 读取订单付款超时分钟数（事务外调用）。
+type ExpireMinutesReader interface {
+	GetOrderPaymentExpireMinutes(defaultValue int) (int, error)
+}
+
+// TimeoutCancelEnqueuer 负责事务提交后投递订单超时取消任务。
+type TimeoutCancelEnqueuer interface {
+	EnqueueOrderTimeoutCancel(payload queue.OrderTimeoutCancelPayload, delay time.Duration) error
+}
+
+// Adapter 将续费下单命令适配为标准本地订单 + 操作单写入与超时取消入队。
+type Adapter struct {
+	store          RenewOrderStore
+	expireReader   ExpireMinutesReader
+	defaultMinutes int
+	timeoutQueue   TimeoutCancelEnqueuer
+}
+
+var _ staticipcontract.RenewOrderCreator = (*Adapter)(nil)
+
+// New 创建静态 IP 续费订单创建适配器。
+func New(store RenewOrderStore, expireReader ExpireMinutesReader, defaultMinutes int, timeoutQueue TimeoutCancelEnqueuer) *Adapter {
+	if store == nil {
+		panic("staticip orderadapter: store is nil")
+	}
+	return &Adapter{
+		store:          store,
+		expireReader:   expireReader,
+		defaultMinutes: defaultMinutes,
+		timeoutQueue:   timeoutQueue,
+	}
+}
+
+func (a *Adapter) resolvePaymentExpireMinutes() int {
+	fallback := a.defaultMinutes
+	if fallback < minPaymentExpireMinutes {
+		fallback = defaultPaymentExpireMinutes
+	}
+	if fallback > maxPaymentExpireMinutes {
+		fallback = maxPaymentExpireMinutes
+	}
+	if a.expireReader == nil {
+		return fallback
+	}
+	minutes, err := a.expireReader.GetOrderPaymentExpireMinutes(fallback)
+	if err != nil || minutes < minPaymentExpireMinutes {
+		return fallback
+	}
+	if minutes > maxPaymentExpireMinutes {
+		return maxPaymentExpireMinutes
+	}
+	return minutes
+}
+
+// CreateRenewOrder 在单事务内写入 orders、order_items、static_ip_operations，并在提交后入队超时取消任务。
+func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand) (*staticipcontract.CreatedRenewOrder, error) {
+	if cmd.UserID == 0 || cmd.ConnectionID == 0 || cmd.Quantity <= 0 || len(cmd.InstanceIDs) == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+
+	expireMinutes := a.resolvePaymentExpireMinutes()
+	now := time.Now().UTC()
+	expiresAt := now.Add(time.Duration(expireMinutes) * time.Minute)
+	orderNo := serial.Generate("DJ")
+	clientIP := strings.TrimSpace(cmd.ClientIP)
+	riskIP := ""
+	if clientIP != "" {
+		riskIP = orderriskcontract.NormalizeRiskIP(clientIP)
+	}
+
+	order := &orderdomain.Order{
+		OrderNo:        orderNo,
+		UserID:         cmd.UserID,
+		Status:         constants.OrderStatusPendingPayment,
+		Currency:       cmd.Currency,
+		OriginalAmount: cmd.TotalAmount,
+		TotalAmount:    cmd.TotalAmount,
+		ClientIP:       clientIP,
+		RiskIP:         riskIP,
+		ExpiresAt:      &expiresAt,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+
+	item := &orderdomain.OrderItem{
+		ProductID:          cmd.LocalProductID,
+		SKUID:              cmd.LocalSKUID,
+		TitleJSON:          cmd.TitleJSON,
+		SKUSnapshotJSON:    cmd.SKUSnapshotJSON,
+		OriginalUnitPrice:  cmd.UnitPrice,
+		UnitPrice:          cmd.UnitPrice,
+		CostPrice:          cmd.UnitCost,
+		Quantity:           cmd.Quantity,
+		OriginalTotalPrice: cmd.TotalAmount,
+		TotalPrice:         cmd.TotalAmount,
+		FulfillmentType:    constants.FulfillmentTypeUpstream,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+
+	op := &domain.Operation{
+		UserID:              cmd.UserID,
+		ConnectionID:        cmd.ConnectionID,
+		ActionType:          constants.ProcurementActionRenew,
+		RenewPlanID:         cmd.RenewPlanID,
+		ProviderPlanID:      cmd.ProviderPlanID,
+		DurationDays:        cmd.DurationDays,
+		TargetInstanceIDs:   domain.UintSlice(cmd.InstanceIDs),
+		ExternalInstanceIDs: jsonslice.Strings(cmd.ExternalInstanceIDs),
+		Quantity:            cmd.Quantity,
+		UnitPrice:           cmd.UnitPrice,
+		TotalAmount:         cmd.TotalAmount,
+		Currency:            cmd.Currency,
+		Status:              constants.StaticIPOperationStatusPending,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+
+	if err := a.store.CreateRenewOrderRecord(order, item, op); err != nil {
+		return nil, fmt.Errorf("%w: %v", staticipcontract.ErrRenewOrderCreateFailed, err)
+	}
+
+	if a.timeoutQueue != nil {
+		delay := time.Duration(expireMinutes) * time.Minute
+		if err := a.timeoutQueue.EnqueueOrderTimeoutCancel(queue.OrderTimeoutCancelPayload{OrderID: order.ID}, delay); err != nil {
+			logger.Warnw("static_ip_renew_enqueue_timeout_cancel_failed",
+				"order_id", order.ID,
+				"order_no", order.OrderNo,
+				"error", err,
+			)
+		}
+	}
+
+	return &staticipcontract.CreatedRenewOrder{
+		OrderID:     order.ID,
+		OrderNo:     order.OrderNo,
+		OperationID: op.ID,
+		Status:      order.Status,
+		ExpiresAt:   order.ExpiresAt,
+	}, nil
+}

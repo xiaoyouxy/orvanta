@@ -145,6 +145,7 @@ func setupStaticIPTestDB(t *testing.T) (*gorm.DB, *sqlCounterLogger) {
 		&fulfillmentdomain.Fulfillment{},
 		&staticipdomain.Instance{},
 		&staticipdomain.RenewPlan{},
+		&staticipdomain.Operation{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
@@ -245,7 +246,7 @@ func TestBindSKUForcesMemberAndUnlimitedStockAndPreservesCrossConnectionRenewPla
 	orderStore := ordergormstore.New(db, "test-secret-key")
 	svc := staticipapp.NewService(staticipapp.Options{
 		Instances:        store,
-		RenewPlans:       store,
+		RenewPlans:       store.RenewPlans(),
 		Bindings:         store,
 		ProviderGateway:  staticipprovider.New(connSvc),
 		OrderReader:      staticiporderreader.New(orderStore),
@@ -470,7 +471,7 @@ func TestOnProcurementFulfilledIdempotentAndMemberGuard(t *testing.T) {
 	}
 	svc := staticipapp.NewService(staticipapp.Options{
 		Instances:        store,
-		RenewPlans:       store,
+		RenewPlans:       store.RenewPlans(),
 		Bindings:         store,
 		ProviderGateway:  gw,
 		OrderReader:      staticiporderreader.New(orderStore),
@@ -604,11 +605,10 @@ func TestOnProcurementFulfilledIdempotentAndMemberGuard(t *testing.T) {
 		t.Fatalf("non-static-ip schema should be ignored, got %v", err)
 	}
 
-	// 非首购动作在 P3 忽略
 	renewProc := *procOrder
 	renewProc.ActionType = constants.ProcurementActionRenew
 	if err := svc.OnProcurementFulfilled(&renewProc, hookFulfillment); err != nil {
-		t.Fatalf("renew action should be ignored in P3, got %v", err)
+		t.Fatalf("renew action without operation should be ignored, got %v", err)
 	}
 
 	// 游客订单必须被拦截
@@ -708,7 +708,7 @@ func TestListInstancesConstantSQLQueryCountAndAllowRenewVisibility(t *testing.T)
 	}
 	svc := staticipapp.NewService(staticipapp.Options{
 		Instances:        store,
-		RenewPlans:       store,
+		RenewPlans:       store.RenewPlans(),
 		Bindings:         store,
 		ProviderGateway:  gw,
 		OrderReader:      staticiporderreader.New(orderStore),
@@ -882,7 +882,7 @@ func TestSyncUserAndAdminInstance(t *testing.T) {
 	}
 	svc := staticipapp.NewService(staticipapp.Options{
 		Instances:       store,
-		RenewPlans:      store,
+		RenewPlans:      store.RenewPlans(),
 		Bindings:        store,
 		ProviderGateway: gw,
 		OrderReader:     staticiporderreader.New(orderStore),
@@ -981,7 +981,7 @@ func TestHTTPHandlersAdminAndUser(t *testing.T) {
 
 	svc := staticipapp.NewService(staticipapp.Options{
 		Instances:        store,
-		RenewPlans:       store,
+		RenewPlans:       store.RenewPlans(),
 		Bindings:         store,
 		ProviderGateway:  gw,
 		OrderReader:      staticiporderreader.New(orderStore),

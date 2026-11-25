@@ -247,6 +247,17 @@ func (c *Client) EnqueueTelegramBroadcast(payload TelegramBroadcastPayload, opts
 	return err
 }
 
+// EnqueueStaticIPExpiryScan 入队静态 IP 到期扫描任务。
+func (c *Client) EnqueueStaticIPExpiryScan(opts ...asynq.Option) error {
+	if !c.Enabled() {
+		return nil
+	}
+	task := NewStaticIPExpiryScanTask()
+	options := append([]asynq.Option{asynq.Queue(c.defaultQueue), asynq.MaxRetry(1)}, opts...)
+	_, err := c.client.Enqueue(task, options...)
+	return err
+}
+
 // BuildServerConfig 生成队列服务配置
 func BuildServerConfig(cfg *config.QueueConfig) (asynq.RedisClientOpt, asynq.Config) {
 	opt := buildRedisOpt(cfg)

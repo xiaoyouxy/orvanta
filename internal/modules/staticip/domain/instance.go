@@ -44,6 +44,8 @@ type Instance struct {
 	ActivatedAt        *time.Time   `json:"activated_at,omitempty"`
 	ExpireAt           *time.Time   `gorm:"index" json:"expire_at,omitempty"`
 	LastSyncedAt       *time.Time   `json:"last_synced_at,omitempty"`
+	RemindedTierDays   int          `gorm:"not null;default:0" json:"reminded_tier_days"`
+	RemindedExpireAt   *time.Time   `json:"reminded_expire_at,omitempty"`
 	ProviderMeta       jsonmap.JSON `gorm:"type:json" json:"provider_meta,omitempty"`
 	CreatedAt          time.Time    `gorm:"index" json:"created_at"`
 	UpdatedAt          time.Time    `gorm:"index" json:"updated_at"`

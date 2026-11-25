@@ -1,0 +1,250 @@
+package application
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/dujiao-next/internal/constants"
+	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
+	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
+	"github.com/dujiao-next/internal/modules/staticip/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/upstream"
+	"github.com/shopspring/decimal"
+)
+
+// CreateRenewOrder 为注册会员创建单个或同连接批量静态 IP 续费订单，复用标准支付与采购链路。
+func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.CreateRenewOrderInput) (*domain.RenewOrderView, error) {
+	if input.UserID == 0 {
+		return nil, staticipcontract.ErrForbidden
+	}
+	if s.orderCreator == nil {
+		return nil, staticipcontract.ErrRenewOrderCreateFailed
+	}
+	if input.RenewPlanID == 0 || len(input.InstanceIDs) == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+
+	uniqueIDs, err := dedupePositiveIDs(input.InstanceIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	loaded, err := s.instances.ListByIDs(uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uint]domain.Instance, len(loaded))
+	for _, inst := range loaded {
+		byID[inst.ID] = inst
+	}
+
+	ordered := make([]domain.Instance, 0, len(uniqueIDs))
+	var connID uint
+	for _, id := range uniqueIDs {
+		inst, exists := byID[id]
+		if !exists || inst.UserID != input.UserID {
+			return nil, staticipcontract.ErrNotFound
+		}
+		if inst.ConnectionID == 0 {
+			return nil, staticipcontract.ErrConnectionNotFound
+		}
+		if connID == 0 {
+			connID = inst.ConnectionID
+		} else if inst.ConnectionID != connID {
+			return nil, staticipcontract.ErrRenewCrossConnection
+		}
+		if inst.Status == constants.StaticIPStatusFailed || inst.Status == constants.StaticIPStatusReleased {
+			return nil, staticipcontract.ErrInstanceNotRenewable
+		}
+		ordered = append(ordered, inst)
+	}
+
+	conn, err := s.bindings.GetConnectionSummary(connID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, staticipcontract.ErrConnectionNotFound
+	}
+	if !upstream.ProtocolCapabilities(conn.Protocol).SupportsRenew {
+		return nil, staticipcontract.ErrConnectionUnsupported
+	}
+	if conn.Status == constants.ConnectionStatusDisabled || !conn.AllowRenew {
+		return nil, staticipcontract.ErrRenewNotAllowed
+	}
+
+	plan, err := s.renewPlans.GetByID(input.RenewPlanID)
+	if err != nil {
+		return nil, err
+	}
+	if plan == nil || !plan.IsActive || plan.DurationDays <= 0 || !plan.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+		return nil, staticipcontract.ErrInvalidRenewPlan
+	}
+	if plan.ConnectionID != connID {
+		return nil, staticipcontract.ErrRenewPlanMismatch
+	}
+
+	externalIDs := make([]string, 0, len(ordered))
+	for _, inst := range ordered {
+		if !instanceMatchesRenewPlan(inst, *plan) {
+			return nil, staticipcontract.ErrRenewPlanMismatch
+		}
+		extID := strings.TrimSpace(inst.ExternalInstanceID)
+		if extID == "" {
+			return nil, staticipcontract.ErrInvalidInput
+		}
+		externalIDs = append(externalIDs, extID)
+	}
+
+	qty := len(ordered)
+	unitPrice := plan.PriceAmount
+	totalAmount := money.FromDecimal(unitPrice.Decimal.Mul(decimal.NewFromInt(int64(qty))).Round(roundScale))
+	unitCost := money.FromDecimal(ConvertCostPrice(plan.UpstreamPrice.Decimal, conn.ExchangeRate))
+
+	currency := strings.ToUpper(strings.TrimSpace(plan.Currency))
+	if currency == "" {
+		currency = s.resolveSiteCurrency()
+	}
+
+	localProductID := plan.LocalProductID
+	if localProductID == 0 {
+		localProductID = ordered[0].LocalProductID
+	}
+	localSKUID := plan.LocalSKUID
+	if localSKUID == 0 {
+		localSKUID = ordered[0].LocalSKUID
+	}
+
+	titleJSON := buildRenewOrderTitleJSON(plan.Name, plan.DurationDays, qty)
+	skuSnapshotJSON := jsonmap.JSON{
+		"action":                constants.ProcurementActionRenew,
+		"connection_id":         connID,
+		"renew_plan_id":         plan.ID,
+		"renew_plan_name":       plan.Name,
+		"provider_plan_id":      plan.ProviderPlanID,
+		"duration_days":         plan.DurationDays,
+		"target_instance_ids":   uniqueIDs,
+		"external_instance_ids": externalIDs,
+	}
+
+	created, err := s.orderCreator.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+		UserID:              input.UserID,
+		ConnectionID:        connID,
+		LocalProductID:      localProductID,
+		LocalSKUID:          localSKUID,
+		RenewPlanID:         plan.ID,
+		RenewPlanName:       plan.Name,
+		ProviderPlanID:      plan.ProviderPlanID,
+		DurationDays:        plan.DurationDays,
+		InstanceIDs:         uniqueIDs,
+		ExternalInstanceIDs: externalIDs,
+		Quantity:            qty,
+		UnitPrice:           unitPrice,
+		UnitCost:            unitCost,
+		TotalAmount:         totalAmount,
+		Currency:            currency,
+		ClientIP:            strings.TrimSpace(input.ClientIP),
+		TitleJSON:           titleJSON,
+		SKUSnapshotJSON:     skuSnapshotJSON,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &domain.RenewOrderView{
+		OrderID:        created.OrderID,
+		OrderNo:        created.OrderNo,
+		OperationID:    created.OperationID,
+		ConnectionID:   connID,
+		RenewPlanID:    plan.ID,
+		ProviderPlanID: plan.ProviderPlanID,
+		DurationDays:   plan.DurationDays,
+		InstanceIDs:    uniqueIDs,
+		Quantity:       qty,
+		UnitPrice:      unitPrice,
+		TotalAmount:    totalAmount,
+		Currency:       currency,
+		Status:         created.Status,
+		ExpiresAt:      created.ExpiresAt,
+	}, nil
+}
+
+// ResolveForOrder 实现 procurementcontract.OperationResolver，将续费订单强路由至实例出生连接。
+func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationSpec, bool, error) {
+	if orderID == 0 || s.operations == nil {
+		return nil, false, nil
+	}
+	op, err := s.operations.GetByOrderID(orderID)
+	if err != nil {
+		return nil, false, err
+	}
+	if op == nil {
+		return nil, false, nil
+	}
+	expectedQty := len(op.ExternalInstanceIDs)
+	if expectedQty <= 0 {
+		expectedQty = op.Quantity
+	}
+	actionType := strings.TrimSpace(op.ActionType)
+	if actionType == "" {
+		actionType = constants.ProcurementActionRenew
+	}
+	extIDs := make([]string, len(op.ExternalInstanceIDs))
+	copy(extIDs, op.ExternalInstanceIDs)
+
+	return &procurementcontract.OperationSpec{
+		ConnectionID:     op.ConnectionID,
+		ActionType:       actionType,
+		ExpectedQuantity: expectedQty,
+		TargetSpec: jsonmap.JSON{
+			"external_instance_ids": extIDs,
+			"provider_plan_id":      op.ProviderPlanID,
+			"duration_days":         op.DurationDays,
+			"operation_id":          op.ID,
+			"renew_plan_id":         op.RenewPlanID,
+		},
+	}, true, nil
+}
+
+func dedupePositiveIDs(ids []uint) ([]uint, error) {
+	seen := make(map[uint]struct{}, len(ids))
+	out := make([]uint, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return nil, staticipcontract.ErrInvalidInput
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	return out, nil
+}
+
+func instanceMatchesRenewPlan(inst domain.Instance, plan domain.RenewPlan) bool {
+	if inst.LocalSKUID > 0 && plan.LocalSKUID > 0 && inst.LocalSKUID == plan.LocalSKUID {
+		return true
+	}
+	planSpec := strings.TrimSpace(plan.SpecKey)
+	instSpec := strings.TrimSpace(inst.SpecKey)
+	return planSpec != "" && instSpec != "" && instSpec == planSpec
+}
+
+func buildRenewOrderTitleJSON(planName string, durationDays, quantity int) jsonmap.JSON {
+	name := strings.TrimSpace(planName)
+	if name == "" {
+		name = fmt.Sprintf("%d Days", durationDays)
+	}
+	return jsonmap.JSON{
+		constants.LocaleZhCN: fmt.Sprintf("静态 IP 续费 - %s × %d", name, quantity),
+		constants.LocaleZhTW: fmt.Sprintf("靜態 IP 續費 - %s × %d", name, quantity),
+		constants.LocaleEnUS: fmt.Sprintf("Static IP Renewal - %s x %d", name, quantity),
+	}
+}

@@ -36,6 +36,8 @@ import (
 	reconciliationupstream "github.com/dujiao-next/internal/modules/reconciliation/infrastructure/upstreamreader"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
 	staticipapp "github.com/dujiao-next/internal/modules/staticip/application"
+	staticipnotifier "github.com/dujiao-next/internal/modules/staticip/infrastructure/notifier"
+	staticiporderadapter "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderadapter"
 	staticiporderreader "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderreader"
 	staticipprovider "github.com/dujiao-next/internal/modules/staticip/infrastructure/providergateway"
 	broadcastapp "github.com/dujiao-next/internal/modules/telegram/broadcast/application"
@@ -118,13 +120,32 @@ func (c *Container) initIntegrationServices() {
 		PaymentProviderRegistry: c.PaymentProviderRegistry,
 		ResellerAccounting:      c.ResellerAccountingLedger,
 	})
+	var staticIPTimeoutQueue staticiporderadapter.TimeoutCancelEnqueuer
+	if c.QueueClient != nil {
+		staticIPTimeoutQueue = c.QueueClient
+	}
 	c.StaticIPService = staticipapp.NewService(staticipapp.Options{
 		Instances:        c.StaticIPRepo,
-		RenewPlans:       c.StaticIPRepo,
+		RenewPlans:       c.StaticIPRepo.RenewPlans(),
 		Bindings:         c.StaticIPRepo,
 		ProviderGateway:  staticipprovider.New(c.SiteConnectionService),
 		OrderReader:      staticiporderreader.New(c.OrderStore),
 		CurrencyProvider: c.SettingService,
+		Operations:       c.StaticIPRepo,
+		OrderCreator: staticiporderadapter.New(
+			c.StaticIPRepo,
+			c.SettingService,
+			c.Config.Order.PaymentExpireMinutes,
+			staticIPTimeoutQueue,
+		),
+		ExpiryNotifier: staticipnotifier.New(staticipnotifier.Options{
+			Users:              c.UserStore,
+			TelegramIdentities: c.ExternalIdentityStore,
+			EmailSender:        c.EmailSender,
+			TelegramSender:     telegramNotifyService,
+			SMTPSettings:       c.SettingService,
+			DefaultEmailConfig: c.Config.Email,
+		}),
 	})
 	c.ProcurementOrderService = procurementapp.NewService(procurementapp.Options{
 		Repository:         c.ProcurementOrderRepo,
@@ -137,6 +158,7 @@ func (c *Container) initIntegrationServices() {
 		DownstreamCallback: c.DownstreamCallbackService,
 		BotNotifier:        c.FulfillmentService,
 		Notifications:      procurementnotification.New(c.NotificationService),
+		OperationResolver:  c.StaticIPService,
 		FulfillmentHook:    c.StaticIPService,
 	})
 	c.ReconciliationService = reconciliationapp.NewService(reconciliationapp.Options{

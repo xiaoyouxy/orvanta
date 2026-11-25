@@ -105,3 +105,24 @@ func (c *Consumer) handleReconciliationRun(ctx context.Context, task *asynq.Task
 	}
 	return nil
 }
+
+func (c *Consumer) handleStaticIPExpiryScan(ctx context.Context, _ *asynq.Task) error {
+	if c == nil || c.StaticIPService == nil {
+		logger.Debugw("worker_static_ip_expiry_scan_skip_nil")
+		return nil
+	}
+	res, err := c.StaticIPService.RunScheduledExpiryScan(ctx)
+	if err != nil {
+		logger.Warnw("worker_static_ip_expiry_scan_failed", "error", err)
+		return err
+	}
+	if res != nil && !res.SkippedByLock && (res.ScannedCount > 0 || res.MarkedExpiredCount > 0 || res.RemindersSentCount > 0) {
+		logger.Infow("worker_static_ip_expiry_scan_done",
+			"scanned", res.ScannedCount,
+			"marked_expired", res.MarkedExpiredCount,
+			"marked_expiring_soon", res.MarkedExpiringSoonCount,
+			"reminders_sent", res.RemindersSentCount,
+		)
+	}
+	return nil
+}
