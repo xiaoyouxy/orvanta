@@ -446,6 +446,16 @@ const (
 	ProcurementActionChangeBandwidth = "change_bandwidth"
 )
 
+// 静态 IP 实例状态常量
+const (
+	StaticIPStatusProvisioning = "provisioning"
+	StaticIPStatusActive       = "active"
+	StaticIPStatusExpiringSoon = "expiring_soon"
+	StaticIPStatusExpired      = "expired"
+	StaticIPStatusFailed       = "failed"
+	StaticIPStatusReleased     = "released"
+)
+
 // API 凭证状态常量
 const (
 	ApiCredentialStatusPendingReview = "pending_review"
@@ -565,6 +575,7 @@ const (
 	NotificationBizTypePaymentCallback = "payment_callback"
 	NotificationBizTypeProcurement     = "procurement"
 	NotificationBizTypeReconciliation  = "reconciliation"
+	NotificationBizTypeStaticIP        = "static_ip"
 )
 
 // 对账差异类型常量

@@ -21,6 +21,7 @@ import (
 	paymentcallbacktransport "github.com/dujiao-next/internal/modules/payment/transport/http/callback"
 	resellertransport "github.com/dujiao-next/internal/modules/reseller/transport/http/user"
 	publicconfigtransport "github.com/dujiao-next/internal/modules/settings/transport/http/public"
+	staticiptransport "github.com/dujiao-next/internal/modules/staticip/transport/http"
 	wallettransport "github.com/dujiao-next/internal/modules/wallet/transport/http"
 
 	"github.com/gin-gonic/gin"
@@ -168,6 +169,9 @@ func registerStorefrontRoutes(
 
 		// API 对接权限（用户中心）
 		apicredentialtransport.RegisterUserRoutes(user, userApiCredentialHandler)
+
+		// 我的静态 IP（用户中心）
+		staticiptransport.RegisterUserRoutes(user, staticiptransport.NewUserHandler(c.StaticIPService))
 	}
 }
 

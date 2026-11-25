@@ -35,6 +35,9 @@ import (
 	reconciliationqueue "github.com/dujiao-next/internal/modules/reconciliation/infrastructure/queueadapter"
 	reconciliationupstream "github.com/dujiao-next/internal/modules/reconciliation/infrastructure/upstreamreader"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
+	staticipapp "github.com/dujiao-next/internal/modules/staticip/application"
+	staticiporderreader "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderreader"
+	staticipprovider "github.com/dujiao-next/internal/modules/staticip/infrastructure/providergateway"
 	broadcastapp "github.com/dujiao-next/internal/modules/telegram/broadcast/application"
 	notifyapp "github.com/dujiao-next/internal/modules/telegram/notify/application"
 	notifybotapi "github.com/dujiao-next/internal/modules/telegram/notify/infrastructure/botapi"
@@ -115,6 +118,14 @@ func (c *Container) initIntegrationServices() {
 		PaymentProviderRegistry: c.PaymentProviderRegistry,
 		ResellerAccounting:      c.ResellerAccountingLedger,
 	})
+	c.StaticIPService = staticipapp.NewService(staticipapp.Options{
+		Instances:        c.StaticIPRepo,
+		RenewPlans:       c.StaticIPRepo,
+		Bindings:         c.StaticIPRepo,
+		ProviderGateway:  staticipprovider.New(c.SiteConnectionService),
+		OrderReader:      staticiporderreader.New(c.OrderStore),
+		CurrencyProvider: c.SettingService,
+	})
 	c.ProcurementOrderService = procurementapp.NewService(procurementapp.Options{
 		Repository:         c.ProcurementOrderRepo,
 		Orders:             procurementorder.New(c.OrderStore),
@@ -126,6 +137,7 @@ func (c *Container) initIntegrationServices() {
 		DownstreamCallback: c.DownstreamCallbackService,
 		BotNotifier:        c.FulfillmentService,
 		Notifications:      procurementnotification.New(c.NotificationService),
+		FulfillmentHook:    c.StaticIPService,
 	})
 	c.ReconciliationService = reconciliationapp.NewService(reconciliationapp.Options{
 		Jobs: c.ReconciliationJobRepo, Items: c.ReconciliationItemRepo,

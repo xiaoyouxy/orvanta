@@ -1,0 +1,409 @@
+package application
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/dujiao-next/internal/constants"
+	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
+	"github.com/dujiao-next/internal/modules/staticip/domain"
+	"github.com/dujiao-next/internal/upstream"
+)
+
+// ListUserInstances 分页查询会员名下的静态 IP 实例，O(1) 批查连接策略与续费方案（零 N+1）。
+func (s *Service) ListUserInstances(userID uint, filter staticipcontract.InstanceListFilter) ([]domain.UserInstanceView, int64, error) {
+	if userID == 0 {
+		return nil, 0, staticipcontract.ErrForbidden
+	}
+	filter.UserID = userID
+	instances, total, err := s.instances.List(filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(instances) == 0 {
+		return []domain.UserInstanceView{}, total, nil
+	}
+	views, err := s.buildUserInstanceViews(instances)
+	if err != nil {
+		return nil, 0, err
+	}
+	return views, total, nil
+}
+
+// GetUserInstance 查询会员单条静态 IP 实例详情。
+func (s *Service) GetUserInstance(userID, instanceID uint) (*domain.UserInstanceView, error) {
+	if userID == 0 {
+		return nil, staticipcontract.ErrForbidden
+	}
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil || inst.UserID != userID {
+		return nil, staticipcontract.ErrNotFound
+	}
+	views, err := s.buildUserInstanceViews([]domain.Instance{*inst})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// SyncUserInstance 主动从上游供应商同步单条会员静态 IP 最新状态与凭据（网络调用在事务外执行）。
+func (s *Service) SyncUserInstance(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error) {
+	if userID == 0 {
+		return nil, staticipcontract.ErrForbidden
+	}
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil || inst.UserID != userID {
+		return nil, staticipcontract.ErrNotFound
+	}
+	updated, err := s.syncInstanceFromProvider(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildUserInstanceViews([]domain.Instance{*updated})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// ListAdminInstances 分页查询后台全部静态 IP 实例，O(1) 批查连接与续费方案（零 N+1）。
+func (s *Service) ListAdminInstances(filter staticipcontract.InstanceListFilter) ([]domain.AdminInstanceView, int64, error) {
+	instances, total, err := s.instances.List(filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(instances) == 0 {
+		return []domain.AdminInstanceView{}, total, nil
+	}
+	views, err := s.buildAdminInstanceViews(instances)
+	if err != nil {
+		return nil, 0, err
+	}
+	return views, total, nil
+}
+
+// GetAdminInstance 查询后台单条静态 IP 实例详情。
+func (s *Service) GetAdminInstance(instanceID uint) (*domain.AdminInstanceView, error) {
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil {
+		return nil, staticipcontract.ErrNotFound
+	}
+	views, err := s.buildAdminInstanceViews([]domain.Instance{*inst})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// SyncAdminInstance 管理员手动同步单条静态 IP 实例最新状态与凭据。
+func (s *Service) SyncAdminInstance(ctx context.Context, instanceID uint) (*domain.AdminInstanceView, error) {
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil {
+		return nil, staticipcontract.ErrNotFound
+	}
+	updated, err := s.syncInstanceFromProvider(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildAdminInstanceViews([]domain.Instance{*updated})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Instance) (*domain.Instance, error) {
+	remote, err := s.providerGateway.GetStaticIP(ctx, inst.ConnectionID, inst.ExternalInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	if remote == nil {
+		return nil, staticipcontract.ErrProviderUnavailable
+	}
+
+	now := time.Now()
+	applyRemoteStaticIP(inst, remote, now)
+	if err := s.instances.Update(inst); err != nil {
+		return nil, err
+	}
+	return inst, nil
+}
+
+func applyRemoteStaticIP(inst *domain.Instance, remote *upstream.StaticIPItem, now time.Time) {
+	if v := strings.TrimSpace(remote.ProxyType); v != "" {
+		inst.ProxyType = v
+	}
+	if v := strings.TrimSpace(remote.AreaCode); v != "" {
+		inst.AreaCode = v
+	}
+	if v := strings.TrimSpace(remote.AreaName); v != "" {
+		inst.AreaName = v
+	}
+	if v := strings.TrimSpace(remote.CountryCode); v != "" {
+		inst.CountryCode = v
+	}
+	if v := strings.TrimSpace(remote.CountryName); v != "" {
+		inst.CountryName = v
+	}
+	if v := strings.TrimSpace(remote.CityCode); v != "" {
+		inst.CityCode = v
+	}
+	if v := strings.TrimSpace(remote.CityName); v != "" {
+		inst.CityName = v
+	}
+	if v := strings.TrimSpace(remote.Host); v != "" {
+		inst.Host = v
+	}
+	if v := strings.TrimSpace(remote.ExitIP); v != "" {
+		inst.ExitIP = v
+	}
+	if v := strings.TrimSpace(remote.Port); v != "" {
+		inst.Port = v
+	}
+	if v := strings.TrimSpace(remote.Username); v != "" {
+		inst.Username = v
+	}
+	if v := strings.TrimSpace(remote.Password); v != "" {
+		inst.Password = v
+	}
+	if v := strings.TrimSpace(remote.Protocol); v != "" {
+		inst.Protocol = v
+	}
+	if v := strings.TrimSpace(remote.Status); v != "" {
+		inst.Status = v
+	}
+	if remote.NativeType > 0 {
+		inst.NativeType = remote.NativeType
+	}
+	if remote.Mbps > 0 {
+		inst.Mbps = remote.Mbps
+	}
+	if remote.IsSpecialOffer {
+		inst.IsSpecialOffer = true
+	}
+	if remote.ActivatedAt != nil {
+		inst.ActivatedAt = remote.ActivatedAt
+	}
+	if remote.ExpireAt != nil {
+		inst.ExpireAt = remote.ExpireAt
+	}
+	if len(remote.ProviderMeta) > 0 {
+		inst.ProviderMeta = remote.ProviderMeta
+	}
+	inst.LastSyncedAt = &now
+	inst.UpdatedAt = now
+}
+
+type enrichmentIndex struct {
+	connections    map[uint]staticipcontract.ConnectionSummary
+	plansByConnSKU map[connSKUKey][]domain.RenewPlan
+	plansByConnKey map[connSpecKey][]domain.RenewPlan
+}
+
+type connSKUKey struct {
+	connectionID uint
+	localSKUID   uint
+}
+
+type connSpecKey struct {
+	connectionID uint
+	specKey      string
+}
+
+func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentIndex, error) {
+	connIDSet := make(map[uint]struct{}, len(instances))
+	connIDs := make([]uint, 0, len(instances))
+	for _, inst := range instances {
+		if inst.ConnectionID == 0 {
+			continue
+		}
+		if _, exists := connIDSet[inst.ConnectionID]; !exists {
+			connIDSet[inst.ConnectionID] = struct{}{}
+			connIDs = append(connIDs, inst.ConnectionID)
+		}
+	}
+
+	connMap, err := s.bindings.ListConnectionSummariesByIDs(connIDs)
+	if err != nil {
+		return nil, err
+	}
+	plans, err := s.renewPlans.ListActiveByConnectionIDs(connIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	bySKU := make(map[connSKUKey][]domain.RenewPlan, len(plans))
+	bySpec := make(map[connSpecKey][]domain.RenewPlan, len(plans))
+	for _, plan := range plans {
+		if plan.LocalSKUID > 0 {
+			k := connSKUKey{connectionID: plan.ConnectionID, localSKUID: plan.LocalSKUID}
+			bySKU[k] = append(bySKU[k], plan)
+		}
+		if key := strings.TrimSpace(plan.SpecKey); key != "" {
+			k := connSpecKey{connectionID: plan.ConnectionID, specKey: key}
+			bySpec[k] = append(bySpec[k], plan)
+		}
+	}
+
+	return &enrichmentIndex{
+		connections:    connMap,
+		plansByConnSKU: bySKU,
+		plansByConnKey: bySpec,
+	}, nil
+}
+
+func (idx *enrichmentIndex) matchRenewPlans(inst domain.Instance) []domain.RenewPlan {
+	if inst.LocalSKUID > 0 {
+		if plans := idx.plansByConnSKU[connSKUKey{connectionID: inst.ConnectionID, localSKUID: inst.LocalSKUID}]; len(plans) > 0 {
+			return plans
+		}
+	}
+	if key := strings.TrimSpace(inst.SpecKey); key != "" {
+		if plans := idx.plansByConnKey[connSpecKey{connectionID: inst.ConnectionID, specKey: key}]; len(plans) > 0 {
+			return plans
+		}
+	}
+	return []domain.RenewPlan{}
+}
+
+func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.UserInstanceView, error) {
+	idx, err := s.loadEnrichmentIndex(instances)
+	if err != nil {
+		return nil, err
+	}
+
+	views := make([]domain.UserInstanceView, 0, len(instances))
+	for _, inst := range instances {
+		conn := idx.connections[inst.ConnectionID]
+		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
+		matched := idx.matchRenewPlans(inst)
+		canRenew := canRenewInstance(caps, conn.AllowRenew, len(matched), inst.Status)
+
+		userPlans := make([]domain.UserRenewPlanView, 0, len(matched))
+		if conn.AllowRenew && caps.SupportsRenew {
+			for _, plan := range matched {
+				userPlans = append(userPlans, domain.UserRenewPlanView{
+					ID:             plan.ID,
+					ProviderPlanID: plan.ProviderPlanID,
+					Name:           plan.Name,
+					DurationDays:   plan.DurationDays,
+					PriceAmount:    plan.PriceAmount,
+					Currency:       plan.Currency,
+					SortOrder:      plan.SortOrder,
+				})
+			}
+		}
+
+		views = append(views, domain.UserInstanceView{
+			ID:                 inst.ID,
+			UserID:             inst.UserID,
+			OrderID:            inst.OrderID,
+			OrderNo:            inst.OrderNo,
+			ConnectionID:       inst.ConnectionID,
+			ProviderProtocol:   inst.ProviderProtocol,
+			LocalProductID:     inst.LocalProductID,
+			LocalSKUID:         inst.LocalSKUID,
+			SpecKey:            inst.SpecKey,
+			ExternalInstanceID: inst.ExternalInstanceID,
+			ProxyType:          inst.ProxyType,
+			AreaCode:           inst.AreaCode,
+			AreaName:           inst.AreaName,
+			CountryCode:        inst.CountryCode,
+			CountryName:        inst.CountryName,
+			CityCode:           inst.CityCode,
+			CityName:           inst.CityName,
+			Host:               inst.Host,
+			ExitIP:             inst.ExitIP,
+			Port:               inst.Port,
+			Username:           inst.Username,
+			Password:           inst.Password,
+			Protocol:           inst.Protocol,
+			Status:             inst.Status,
+			NativeType:         inst.NativeType,
+			Mbps:               inst.Mbps,
+			IsSpecialOffer:     inst.IsSpecialOffer,
+			ActivatedAt:        inst.ActivatedAt,
+			ExpireAt:           inst.ExpireAt,
+			LastSyncedAt:       inst.LastSyncedAt,
+			CreatedAt:          inst.CreatedAt,
+			UpdatedAt:          inst.UpdatedAt,
+			Capabilities:       caps,
+			CanRenew:           canRenew,
+			RenewPlans:         userPlans,
+		})
+	}
+	return views, nil
+}
+
+func (s *Service) buildAdminInstanceViews(instances []domain.Instance) ([]domain.AdminInstanceView, error) {
+	idx, err := s.loadEnrichmentIndex(instances)
+	if err != nil {
+		return nil, err
+	}
+
+	views := make([]domain.AdminInstanceView, 0, len(instances))
+	for _, inst := range instances {
+		conn := idx.connections[inst.ConnectionID]
+		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
+		matched := idx.matchRenewPlans(inst)
+		canRenew := canRenewInstance(caps, conn.AllowRenew, len(matched), inst.Status)
+		plansCopy := make([]domain.RenewPlan, len(matched))
+		copy(plansCopy, matched)
+
+		views = append(views, domain.AdminInstanceView{
+			Instance:       inst,
+			ConnectionName: conn.Name,
+			AllowRenew:     conn.AllowRenew,
+			Capabilities:   caps,
+			CanRenew:       canRenew,
+			RenewPlans:     plansCopy,
+		})
+	}
+	return views, nil
+}
+
+func canRenewInstance(caps domain.Capabilities, allowRenew bool, planCount int, status string) bool {
+	if !caps.SupportsRenew || !allowRenew || planCount == 0 {
+		return false
+	}
+	return status != constants.StaticIPStatusFailed && status != constants.StaticIPStatusReleased
+}
+
+func toDomainCapabilities(caps upstream.ProviderCapabilities) domain.Capabilities {
+	return domain.Capabilities{
+		SupportsCatalogSync:     caps.SupportsCatalogSync,
+		SupportsRenew:           caps.SupportsRenew,
+		SupportsChangePassword:  caps.SupportsChangePassword,
+		SupportsChangeBandwidth: caps.SupportsChangeBandwidth,
+		SupportsReplaceIP:       caps.SupportsReplaceIP,
+		SupportsPerIPWhitelist:  caps.SupportsPerIPWhitelist,
+		SupportsCancelOrder:     caps.SupportsCancelOrder,
+		SupportsWebhook:         caps.SupportsWebhook,
+		IdempotentOnReqOrderNo:  caps.IdempotentOnReqOrderNo,
+	}
+}

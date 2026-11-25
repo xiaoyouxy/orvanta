@@ -1,0 +1,339 @@
+package domain
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/shopspring/decimal"
+)
+
+// Instance 表示一条已开通并归属于注册会员的静态 IP 资产实例（供应商无关）。
+type Instance struct {
+	ID                 uint         `gorm:"primarykey" json:"id"`
+	UserID             uint         `gorm:"index;not null" json:"user_id"`
+	OrderID            uint         `gorm:"index;not null" json:"order_id"`
+	OrderNo            string       `gorm:"type:varchar(64);index;not null" json:"order_no"`
+	ProcurementOrderID uint         `gorm:"index;not null" json:"procurement_order_id"`
+	ConnectionID       uint         `gorm:"uniqueIndex:uniq_static_ip_conn_ext;index;not null" json:"connection_id"`
+	ProviderProtocol   string       `gorm:"type:varchar(32);not null" json:"provider_protocol"`
+	LocalProductID     uint         `gorm:"index;not null" json:"local_product_id"`
+	LocalSKUID         uint         `gorm:"column:local_sku_id;index;not null" json:"local_sku_id"`
+	SpecKey            string       `gorm:"type:varchar(160);index;not null;default:''" json:"spec_key"`
+	ExternalInstanceID string       `gorm:"type:varchar(128);uniqueIndex:uniq_static_ip_conn_ext;not null" json:"external_instance_id"`
+	ProxyType          string       `gorm:"type:varchar(32);not null;default:''" json:"proxy_type"`
+	AreaCode           string       `gorm:"type:varchar(64);not null;default:''" json:"area_code"`
+	AreaName           string       `gorm:"type:varchar(120);not null;default:''" json:"area_name"`
+	CountryCode        string       `gorm:"type:varchar(64);not null;default:''" json:"country_code"`
+	CountryName        string       `gorm:"type:varchar(120);not null;default:''" json:"country_name"`
+	CityCode           string       `gorm:"type:varchar(64);not null;default:''" json:"city_code"`
+	CityName           string       `gorm:"type:varchar(120);not null;default:''" json:"city_name"`
+	Host               string       `gorm:"type:varchar(255);not null;default:''" json:"host"`
+	ExitIP             string       `gorm:"type:varchar(64);index;not null;default:''" json:"exit_ip"`
+	Port               string       `gorm:"type:varchar(16);not null;default:''" json:"port"`
+	Username           string       `gorm:"type:varchar(128);not null;default:''" json:"username"`
+	Password           string       `gorm:"type:varchar(128);not null;default:''" json:"password"`
+	Protocol           string       `gorm:"type:varchar(32);not null;default:''" json:"protocol"`
+	Status             string       `gorm:"type:varchar(32);index;not null;default:'active'" json:"status"`
+	NativeType         int          `gorm:"not null;default:0" json:"native_type"`
+	Mbps               int          `gorm:"not null;default:0" json:"mbps"`
+	IsSpecialOffer     bool         `gorm:"not null;default:false" json:"is_special_offer"`
+	ActivatedAt        *time.Time   `json:"activated_at,omitempty"`
+	ExpireAt           *time.Time   `gorm:"index" json:"expire_at,omitempty"`
+	LastSyncedAt       *time.Time   `json:"last_synced_at,omitempty"`
+	ProviderMeta       jsonmap.JSON `gorm:"type:json" json:"provider_meta,omitempty"`
+	CreatedAt          time.Time    `gorm:"index" json:"created_at"`
+	UpdatedAt          time.Time    `gorm:"index" json:"updated_at"`
+	DeletedAt          *time.Time   `gorm:"index" json:"-"`
+}
+
+func (Instance) TableName() string { return "static_ip_instances" }
+
+// RenewPlan 表示方案 2A 下按连接与 SKU/规格配置的站内多周期续费价。
+type RenewPlan struct {
+	ID               uint         `gorm:"primarykey" json:"id"`
+	ConnectionID     uint         `gorm:"index;not null" json:"connection_id"`
+	LocalProductID   uint         `gorm:"index;not null" json:"local_product_id"`
+	LocalSKUID       uint         `gorm:"column:local_sku_id;index;not null" json:"local_sku_id"`
+	SpecKey          string       `gorm:"type:varchar(160);index;not null;default:''" json:"spec_key"`
+	ProviderPlanID   string       `gorm:"type:varchar(64);not null" json:"provider_plan_id"`
+	Name             string       `gorm:"type:varchar(120);not null" json:"name"`
+	DurationDays     int          `gorm:"not null" json:"duration_days"`
+	UpstreamPrice    money.Amount `gorm:"type:decimal(20,2);not null;default:0" json:"upstream_price"`
+	UpstreamCurrency string       `gorm:"type:varchar(16);not null;default:'USD'" json:"upstream_currency"`
+	PriceAmount      money.Amount `gorm:"type:decimal(20,2);not null;default:0" json:"price_amount"`
+	Currency         string       `gorm:"type:varchar(16);not null;default:''" json:"currency"`
+	AutoPricing      bool         `gorm:"not null;default:false" json:"auto_pricing"`
+	IsActive         bool         `gorm:"not null;default:true" json:"is_active"`
+	SortOrder        int          `gorm:"not null;default:0" json:"sort_order"`
+	CreatedAt        time.Time    `gorm:"index" json:"created_at"`
+	UpdatedAt        time.Time    `gorm:"index" json:"updated_at"`
+	DeletedAt        *time.Time   `gorm:"index" json:"-"`
+}
+
+func (RenewPlan) TableName() string { return "static_ip_renew_plans" }
+
+// Spec 描述绑定在本地 SKU 上的标准化静态代理采购规格。
+type Spec struct {
+	ProxyType         string `json:"proxy_type"`
+	AreaCode          string `json:"area_code"`
+	AreaName          string `json:"area_name"`
+	CountryCode       string `json:"country_code"`
+	CountryName       string `json:"country_name"`
+	CityCode          string `json:"city_code"`
+	CityName          string `json:"city_name"`
+	SetmealID         string `json:"setmeal_id"`
+	DurationDays      int    `json:"duration_days"`
+	NativeType        int    `json:"native_type"`
+	Mbps              int    `json:"mbps"`
+	IsSpecialOffer    bool   `json:"is_special_offer"`
+	Protocol          string `json:"protocol"`
+	UpstreamProductID string `json:"upstream_product_id"`
+}
+
+// Normalize 清洗规格中的前后空白，确保规格键与映射持久化一致。
+func (s Spec) Normalize() Spec {
+	s.ProxyType = strings.TrimSpace(s.ProxyType)
+	s.AreaCode = strings.TrimSpace(s.AreaCode)
+	s.AreaName = strings.TrimSpace(s.AreaName)
+	s.CountryCode = strings.TrimSpace(s.CountryCode)
+	s.CountryName = strings.TrimSpace(s.CountryName)
+	s.CityCode = strings.TrimSpace(s.CityCode)
+	s.CityName = strings.TrimSpace(s.CityName)
+	s.SetmealID = strings.TrimSpace(s.SetmealID)
+	s.Protocol = strings.TrimSpace(s.Protocol)
+	s.UpstreamProductID = strings.TrimSpace(s.UpstreamProductID)
+	return s
+}
+
+// BuildSpecKey 生成用于跨周期/跨连接匹配的标准规格键。
+func BuildSpecKey(spec Spec) string {
+	n := spec.Normalize()
+	return fmt.Sprintf("%s:%s:%s:%s:%d:%d",
+		strings.ToLower(n.ProxyType),
+		n.AreaCode,
+		n.CountryCode,
+		n.CityCode,
+		n.NativeType,
+		n.Mbps,
+	)
+}
+
+// ToJSONMap 转换为可直接写入 sku_mappings.upstream_spec 且被供应商适配器直读的 JSON 映射。
+func (s Spec) ToJSONMap() jsonmap.JSON {
+	n := s.Normalize()
+	return jsonmap.JSON{
+		"area_code":           n.AreaCode,
+		"country_code":        n.CountryCode,
+		"city_code":           n.CityCode,
+		"setmeal_id":          n.SetmealID,
+		"native_type":         n.NativeType,
+		"mbps":                n.Mbps,
+		"is_special_offer":    n.IsSpecialOffer,
+		"proxy_type":          n.ProxyType,
+		"area_name":           n.AreaName,
+		"country_name":        n.CountryName,
+		"city_name":           n.CityName,
+		"protocol":            n.Protocol,
+		"duration_days":       n.DurationDays,
+		"upstream_product_id": n.UpstreamProductID,
+		"spec_key":            BuildSpecKey(n),
+	}
+}
+
+// ParseSpecFromJSONMap 从 sku_mappings.upstream_spec 还原标准规格对象。
+func ParseSpecFromJSONMap(raw jsonmap.JSON) Spec {
+	if len(raw) == 0 {
+		return Spec{}
+	}
+	return Spec{
+		ProxyType:         readMapString(raw, "proxy_type"),
+		AreaCode:          readMapString(raw, "area_code", "AreaCode"),
+		AreaName:          readMapString(raw, "area_name", "AreaName"),
+		CountryCode:       readMapString(raw, "country_code", "CountryCode"),
+		CountryName:       readMapString(raw, "country_name", "CountryName"),
+		CityCode:          readMapString(raw, "city_code", "CityCode"),
+		CityName:          readMapString(raw, "city_name", "CityName"),
+		SetmealID:         readMapString(raw, "setmeal_id", "SetmealId"),
+		DurationDays:      readMapInt(raw, "duration_days"),
+		NativeType:        readMapInt(raw, "native_type", "NativeType"),
+		Mbps:              readMapInt(raw, "mbps", "Mbps"),
+		IsSpecialOffer:    readMapBool(raw, "is_special_offer", "IsSpecialOffer"),
+		Protocol:          readMapString(raw, "protocol"),
+		UpstreamProductID: readMapString(raw, "upstream_product_id"),
+	}.Normalize()
+}
+
+// RenewPlanInput 描述管理员提交的单条续费方案配置。
+type RenewPlanInput struct {
+	ProviderPlanID   string           `json:"provider_plan_id"`
+	Name             string           `json:"name"`
+	DurationDays     int              `json:"duration_days"`
+	UpstreamPrice    *decimal.Decimal `json:"upstream_price,omitempty"`
+	UpstreamCurrency string           `json:"upstream_currency,omitempty"`
+	PriceAmount      *decimal.Decimal `json:"price_amount,omitempty"`
+	Currency         string           `json:"currency,omitempty"`
+	AutoPricing      bool             `json:"auto_pricing"`
+	IsActive         *bool            `json:"is_active,omitempty"`
+	SortOrder        int              `json:"sort_order"`
+}
+
+// Capabilities 描述实例所属供应商协议对外暴露的操作能力矩阵。
+type Capabilities struct {
+	SupportsCatalogSync     bool `json:"supports_catalog_sync"`
+	SupportsRenew           bool `json:"supports_renew"`
+	SupportsChangePassword  bool `json:"supports_change_password"`
+	SupportsChangeBandwidth bool `json:"supports_change_bandwidth"`
+	SupportsReplaceIP       bool `json:"supports_replace_ip"`
+	SupportsPerIPWhitelist  bool `json:"supports_per_ip_whitelist"`
+	SupportsCancelOrder     bool `json:"supports_cancel_order"`
+	SupportsWebhook         bool `json:"supports_webhook"`
+	IdempotentOnReqOrderNo  bool `json:"idempotent_on_req_order_no"`
+}
+
+// UserRenewPlanView 是用户侧可见的续费方案视图（不含上游底价）。
+type UserRenewPlanView struct {
+	ID             uint         `json:"id"`
+	ProviderPlanID string       `json:"provider_plan_id"`
+	Name           string       `json:"name"`
+	DurationDays   int          `json:"duration_days"`
+	PriceAmount    money.Amount `json:"price_amount"`
+	Currency       string       `json:"currency"`
+	SortOrder      int          `json:"sort_order"`
+}
+
+// UserInstanceView 是前台会员“我的静态 IP”返回的实例视图。
+type UserInstanceView struct {
+	ID                 uint                `json:"id"`
+	UserID             uint                `json:"user_id"`
+	OrderID            uint                `json:"order_id"`
+	OrderNo            string              `json:"order_no"`
+	ConnectionID       uint                `json:"connection_id"`
+	ProviderProtocol   string              `json:"provider_protocol"`
+	LocalProductID     uint                `json:"local_product_id"`
+	LocalSKUID         uint                `json:"local_sku_id"`
+	SpecKey            string              `json:"spec_key"`
+	ExternalInstanceID string              `json:"external_instance_id"`
+	ProxyType          string              `json:"proxy_type"`
+	AreaCode           string              `json:"area_code"`
+	AreaName           string              `json:"area_name"`
+	CountryCode        string              `json:"country_code"`
+	CountryName        string              `json:"country_name"`
+	CityCode           string              `json:"city_code"`
+	CityName           string              `json:"city_name"`
+	Host               string              `json:"host"`
+	ExitIP             string              `json:"exit_ip"`
+	Port               string              `json:"port"`
+	Username           string              `json:"username"`
+	Password           string              `json:"password"`
+	Protocol           string              `json:"protocol"`
+	Status             string              `json:"status"`
+	NativeType         int                 `json:"native_type"`
+	Mbps               int                 `json:"mbps"`
+	IsSpecialOffer     bool                `json:"is_special_offer"`
+	ActivatedAt        *time.Time          `json:"activated_at,omitempty"`
+	ExpireAt           *time.Time          `json:"expire_at,omitempty"`
+	LastSyncedAt       *time.Time          `json:"last_synced_at,omitempty"`
+	CreatedAt          time.Time           `json:"created_at"`
+	UpdatedAt          time.Time           `json:"updated_at"`
+	Capabilities       Capabilities        `json:"capabilities"`
+	CanRenew           bool                `json:"can_renew"`
+	RenewPlans         []UserRenewPlanView `json:"renew_plans"`
+}
+
+// AdminInstanceView 是后台管理返回的静态 IP 实例视图。
+type AdminInstanceView struct {
+	Instance
+	ConnectionName string       `json:"connection_name"`
+	AllowRenew     bool         `json:"allow_renew"`
+	Capabilities   Capabilities `json:"capabilities"`
+	CanRenew       bool         `json:"can_renew"`
+	RenewPlans     []RenewPlan  `json:"renew_plans"`
+}
+
+// BindingView 是后台查询/保存 SKU 静态 IP 绑定后返回的完整视图。
+type BindingView struct {
+	ConnectionID         uint         `json:"connection_id"`
+	ConnectionName       string       `json:"connection_name,omitempty"`
+	ProviderProtocol     string       `json:"provider_protocol,omitempty"`
+	LocalProductID       uint         `json:"local_product_id"`
+	LocalSKUID           uint         `json:"local_sku_id"`
+	ProductMappingID     uint         `json:"product_mapping_id"`
+	SKUMappingID         uint         `json:"sku_mapping_id"`
+	SpecKey              string       `json:"spec_key"`
+	Spec                 Spec         `json:"spec"`
+	UpstreamPrice        money.Amount `json:"upstream_price"`
+	LocalPriceAmount     money.Amount `json:"local_price_amount"`
+	LocalCostPriceAmount money.Amount `json:"local_cost_price_amount"`
+	PurchaseType         string       `json:"purchase_type"`
+	FulfillmentType      string       `json:"fulfillment_type"`
+	RenewPlans           []RenewPlan  `json:"renew_plans"`
+}
+
+func readMapString(m jsonmap.JSON, keys ...string) string {
+	for _, key := range keys {
+		raw, ok := m[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case string:
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		case float64:
+			return strconv.FormatInt(int64(v), 10)
+		case int:
+			return strconv.Itoa(v)
+		case int64:
+			return strconv.FormatInt(v, 10)
+		}
+	}
+	return ""
+}
+
+func readMapInt(m jsonmap.JSON, keys ...string) int {
+	for _, key := range keys {
+		raw, ok := m[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case int:
+			return v
+		case int64:
+			return int(v)
+		case float64:
+			return int(v)
+		case string:
+			if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				return parsed
+			}
+		}
+	}
+	return 0
+}
+
+func readMapBool(m jsonmap.JSON, keys ...string) bool {
+	for _, key := range keys {
+		raw, ok := m[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case bool:
+			return v
+		case string:
+			trimmed := strings.TrimSpace(strings.ToLower(v))
+			return trimmed == "1" || trimmed == "true"
+		case float64:
+			return v != 0
+		case int:
+			return v != 0
+		}
+	}
+	return false
+}

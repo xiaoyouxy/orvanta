@@ -1,0 +1,30 @@
+package staticiphttp
+
+import "github.com/gin-gonic/gin"
+
+// RegisterAdminRoutes 挂载后台静态 IP 管理路由（参数名 authorized 供 RBAC 覆盖测试静态扫描）。
+func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
+	if authorized == nil || handler == nil {
+		panic("staticip admin routes: required dependency is nil")
+	}
+	authorized.GET("/static-ips/catalog/packages", handler.ListCatalogPackages)
+	authorized.GET("/static-ips/catalog/products", handler.ListCatalogProducts)
+	authorized.GET("/static-ips/catalog/areas", handler.ListCatalogAreas)
+	authorized.GET("/static-ips/bindings/:sku_id", handler.GetBinding)
+	authorized.POST("/static-ips/bindings", handler.BindSKU)
+	authorized.GET("/static-ips/renew-plans", handler.ListRenewPlans)
+	authorized.PUT("/static-ips/renew-plans", handler.SaveRenewPlans)
+	authorized.GET("/static-ips", handler.ListInstances)
+	authorized.GET("/static-ips/:id", handler.GetInstance)
+	authorized.POST("/static-ips/:id/sync", handler.SyncInstance)
+}
+
+// RegisterUserRoutes 挂载前台会员“我的静态 IP”路由。
+func RegisterUserRoutes(user gin.IRoutes, handler *UserHandler) {
+	if user == nil || handler == nil {
+		panic("staticip user routes: required dependency is nil")
+	}
+	user.GET("/static-ips", handler.ListMyInstances)
+	user.GET("/static-ips/:id", handler.GetMyInstance)
+	user.POST("/static-ips/:id/sync", handler.SyncMyInstance)
+}
