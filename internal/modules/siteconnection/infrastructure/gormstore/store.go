@@ -6,6 +6,7 @@ import (
 
 	siteconnectioncontract "github.com/dujiao-next/internal/modules/siteconnection/contract"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
+	"github.com/dujiao-next/internal/persistence/gormutil"
 
 	"gorm.io/gorm"
 )
@@ -48,25 +49,10 @@ func (r *Store) GetByApiKey(apiKey string) (*siteconnectiondomain.Connection, er
 
 // Create 创建连接
 func (r *Store) Create(conn *siteconnectiondomain.Connection) error {
-	// 先保存入参布尔值：GORM Create 对带 default:true 的 false 字段会回填 true 并覆盖内存字段。
-	allowNewPurchase := conn.AllowNewPurchase
-	allowRenew := conn.AllowRenew
-	if err := r.db.Create(conn).Error; err != nil {
-		return err
-	}
-	if !allowNewPurchase || !allowRenew {
-		if err := r.db.Model(&siteconnectiondomain.Connection{}).
-			Where("id = ?", conn.ID).
-			Updates(map[string]interface{}{
-				"allow_new_purchase": allowNewPurchase,
-				"allow_renew":        allowRenew,
-			}).Error; err != nil {
-			return err
-		}
-		conn.AllowNewPurchase = allowNewPurchase
-		conn.AllowRenew = allowRenew
-	}
-	return nil
+	return gormutil.CreatePreservingFalseBools(r.db, conn, map[string]*bool{
+		"allow_new_purchase": &conn.AllowNewPurchase,
+		"allow_renew":        &conn.AllowRenew,
+	})
 }
 
 // Update 更新连接

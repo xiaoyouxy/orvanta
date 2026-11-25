@@ -13,6 +13,7 @@ import (
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
+	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
@@ -812,15 +813,10 @@ func replaceRenewPlansTx(tx *gorm.DB, connectionID, localSKUID uint, plans []dom
 		plan.CreatedAt = now
 		plan.UpdatedAt = now
 		plan.DeletedAt = nil
-		isActive := plan.IsActive
-		if err := tx.Create(&plan).Error; err != nil {
+		if err := gormutil.CreatePreservingFalseBools(tx, &plan, map[string]*bool{
+			"is_active": &plan.IsActive,
+		}); err != nil {
 			return err
-		}
-		// GORM 对带 default:true 的布尔字段在 Create 时会忽略 false 零值并回写 true，需显式落盘。
-		if !isActive {
-			if err := tx.Model(&domain.RenewPlan{}).Where("id = ?", plan.ID).UpdateColumn("is_active", false).Error; err != nil {
-				return err
-			}
 		}
 	}
 	return nil

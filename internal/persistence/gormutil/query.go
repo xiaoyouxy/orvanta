@@ -105,3 +105,31 @@ func ApplyPagination(query *gorm.DB, page, pageSize int) *gorm.DB {
 	}
 	return query.Limit(pageSize).Offset(offset)
 }
+
+// CreatePreservingFalseBools 创建含 default:true 布尔字段的记录，确保显式传入的 false
+// 不被 GORM 的零值默认回填静默覆盖为 true，并保持调用方内存结构体同步。
+func CreatePreservingFalseBools(db *gorm.DB, record any, boolPtrs map[string]*bool) error {
+	falseCols := make(map[string]any)
+	falsePtrs := make([]*bool, 0, len(boolPtrs))
+	for col, ptr := range boolPtrs {
+		if ptr != nil && !*ptr {
+			falseCols[col] = false
+			falsePtrs = append(falsePtrs, ptr)
+		}
+	}
+
+	if err := db.Create(record).Error; err != nil {
+		return err
+	}
+	if len(falseCols) == 0 {
+		return nil
+	}
+
+	if err := db.Model(record).UpdateColumns(falseCols).Error; err != nil {
+		return err
+	}
+	for _, ptr := range falsePtrs {
+		*ptr = false
+	}
+	return nil
+}
