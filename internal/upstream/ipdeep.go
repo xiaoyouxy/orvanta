@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,8 +20,10 @@ import (
 )
 
 const (
-	ipdeepDefaultBaseURL = "https://openapi.ipdeep.com"
-	ipdeepDefaultLang    = "zh"
+	ipdeepDefaultBaseURL    = "https://openapi.ipdeep.com"
+	ipdeepDefaultLang       = "zh"
+	ipdeepStaticResidential = "staticResidential"
+	ipdeepStaticDataCenter  = "staticDataCenter"
 )
 
 // IPDeepAdapter 实现 IPDeep OpenAPI V2 的通用上游与静态代理能力。
@@ -106,24 +109,20 @@ func (a *IPDeepAdapter) CancelOrder(_ context.Context, _ UpstreamOrderRef) error
 // CreateOrder 调用 PayOrder/MoneyBuyStaticIp 发起静态 IP 采购单。
 // 强制 IsAutoRenew=0，防止未收款时 IPDeep 自动扣减商户余额。
 func (a *IPDeepAdapter) CreateOrder(ctx context.Context, req CreateUpstreamOrderReq) (*CreateUpstreamOrderResp, error) {
+	reqOrderNo := strings.TrimSpace(req.DownstreamOrderNo)
+	if reqOrderNo == "" {
+		return invalidIPDeepOrder("ipdeep purchase requires req_order_no"), nil
+	}
 	spec := req.UpstreamSpec
 	if len(spec) == 0 {
-		return &CreateUpstreamOrderResp{
-			OK:           false,
-			ErrorCode:    "invalid_request",
-			ErrorMessage: "missing ipdeep upstream_spec",
-		}, nil
+		return invalidIPDeepOrder("missing ipdeep upstream_spec"), nil
 	}
 	areaCode := specString(spec, "area_code", "AreaCode")
 	countryCode := specString(spec, "country_code", "CountryCode")
 	cityCode := specString(spec, "city_code", "CityCode")
 	setmealID := specString(spec, "setmeal_id", "SetmealId")
 	if areaCode == "" || countryCode == "" || cityCode == "" || setmealID == "" {
-		return &CreateUpstreamOrderResp{
-			OK:           false,
-			ErrorCode:    "invalid_request",
-			ErrorMessage: "ipdeep spec requires area_code, country_code, city_code, and setmeal_id",
-		}, nil
+		return invalidIPDeepOrder("ipdeep spec requires area_code, country_code, city_code, and setmeal_id"), nil
 	}
 	quantity := req.Quantity
 	if quantity <= 0 {
@@ -135,7 +134,7 @@ func (a *IPDeepAdapter) CreateOrder(ctx context.Context, req CreateUpstreamOrder
 	}
 
 	payload := ipdeepBuyStaticIPReq{
-		ReqOrderNo:     strings.TrimSpace(req.DownstreamOrderNo),
+		ReqOrderNo:     reqOrderNo,
 		IsSpecialOffer: isSpecialOffer,
 		AreaCode:       areaCode,
 		CountryCode:    countryCode,
@@ -216,21 +215,34 @@ func (a *IPDeepAdapter) FindOrderByReqNo(ctx context.Context, reqOrderNo string,
 }
 
 func (a *IPDeepAdapter) ListStaticPackages(ctx context.Context, proxyType string) ([]StaticProxyPackage, error) {
-	var raw []struct {
+	type packageRow struct {
 		ID   flexString `json:"Id"`
 		Name string     `json:"Name"`
 		Type string     `json:"Type"`
 		Day  int        `json:"Day"`
 	}
-	if err := a.call(ctx, "/openApi/V2/StaticProxy/package", map[string]string{"ProxyType": proxyType}, &raw); err != nil {
+	rows, err := listIPDeepCatalog[packageRow](ctx, a, "/openApi/V2/StaticProxy/package", proxyType)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]StaticProxyPackage, 0, len(raw))
-	for _, item := range raw {
+	out := make([]StaticProxyPackage, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		item := row.item
+		id := string(item.ID)
+		key := row.proxyType + ":" + id
+		if id == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		packageType := strings.TrimSpace(item.Type)
+		if packageType == "" {
+			packageType = row.proxyType
+		}
 		out = append(out, StaticProxyPackage{
-			ID:           string(item.ID),
+			ID:           id,
 			Name:         strings.TrimSpace(item.Name),
-			Type:         strings.TrimSpace(item.Type),
+			Type:         packageType,
 			DurationDays: item.Day,
 		})
 	}
@@ -238,7 +250,7 @@ func (a *IPDeepAdapter) ListStaticPackages(ctx context.Context, proxyType string
 }
 
 func (a *IPDeepAdapter) ListStaticProducts(ctx context.Context, proxyType string) ([]StaticProxyProduct, error) {
-	var raw []struct {
+	type productRow struct {
 		ID          flexString        `json:"Id"`
 		AreaCode    string            `json:"AreaCode"`
 		AreaName    string            `json:"AreaName"`
@@ -251,14 +263,16 @@ func (a *IPDeepAdapter) ListStaticProducts(ctx context.Context, proxyType string
 		ProxyType   string            `json:"ProxyType"`
 		Protocol    string            `json:"Protocol"`
 	}
-	if err := a.call(ctx, "/openApi/V2/StaticProxy/products", map[string]string{"ProxyType": proxyType}, &raw); err != nil {
+	rows, err := listIPDeepCatalog[productRow](ctx, a, "/openApi/V2/StaticProxy/products", proxyType)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]StaticProxyProduct, 0, len(raw))
-	for _, item := range raw {
+	out := make([]StaticProxyProduct, 0, len(rows))
+	for _, row := range rows {
+		item := row.item
 		pt := strings.TrimSpace(item.ProxyType)
 		if pt == "" {
-			pt = proxyType
+			pt = row.proxyType
 		}
 		out = append(out, StaticProxyProduct{
 			ID:          string(item.ID),
@@ -279,44 +293,94 @@ func (a *IPDeepAdapter) ListStaticProducts(ctx context.Context, proxyType string
 }
 
 func (a *IPDeepAdapter) ListStaticAreas(ctx context.Context, proxyType string) ([]StaticProxyAreaNode, error) {
-	var raw []ipdeepAreaNode
-	if err := a.call(ctx, "/openApi/V2/StaticProxy/area", map[string]string{"ProxyType": proxyType}, &raw); err != nil {
+	rows, err := listIPDeepCatalog[ipdeepAreaNode](ctx, a, "/openApi/V2/StaticProxy/area", proxyType)
+	if err != nil {
 		return nil, err
 	}
-	return convertIPDeepAreas(raw), nil
+	var roots []ipdeepAreaNode
+	for _, row := range rows {
+		roots = mergeIPDeepAreas(roots, []ipdeepAreaNode{row.item})
+	}
+	return convertIPDeepAreas(roots), nil
+}
+
+func (a *IPDeepAdapter) ListStaticOffers(ctx context.Context) ([]StaticProxyOffer, error) {
+	products, err := a.ListStaticProducts(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	packages, err := a.ListStaticPackages(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	offers := make([]StaticProxyOffer, 0)
+	for _, product := range products {
+		if product.AreaCode == "" || product.CountryCode == "" || product.CityCode == "" {
+			continue
+		}
+		for _, pkg := range packages {
+			if pkg.DurationDays <= 0 || !strings.EqualFold(pkg.Type, product.ProxyType) {
+				continue
+			}
+			offers = append(offers, StaticProxyOffer{Product: product, Package: pkg, Mbps: 10, QuoteBasis: "catalog"})
+		}
+	}
+	return offers, nil
+}
+
+type ipdeepCatalogRow[Item any] struct {
+	item      Item
+	proxyType string
+}
+
+func listIPDeepCatalog[Item any](ctx context.Context, adapter *IPDeepAdapter, path, filter string) ([]ipdeepCatalogRow[Item], error) {
+	var proxyTypes []string
+	switch strings.ToLower(strings.TrimSpace(filter)) {
+	case "":
+		proxyTypes = []string{ipdeepStaticResidential, ipdeepStaticDataCenter}
+	case "isp", strings.ToLower(ipdeepStaticResidential):
+		proxyTypes = []string{ipdeepStaticResidential}
+	case "dc", strings.ToLower(ipdeepStaticDataCenter):
+		proxyTypes = []string{ipdeepStaticDataCenter}
+	default:
+		return nil, fmt.Errorf("unsupported ipdeep catalog proxy type: %q", filter)
+	}
+	var rows []ipdeepCatalogRow[Item]
+	for _, proxyType := range proxyTypes {
+		var items []Item
+		if err := adapter.call(ctx, path, map[string]string{"ProxyType": proxyType}, &items); err != nil {
+			return nil, fmt.Errorf("ipdeep catalog %s (%s): %w", path, proxyType, err)
+		}
+		for _, item := range items {
+			rows = append(rows, ipdeepCatalogRow[Item]{item: item, proxyType: proxyType})
+		}
+	}
+	return rows, nil
 }
 
 func (a *IPDeepAdapter) RenewStaticIPs(ctx context.Context, req RenewStaticIPReq) (*CreateUpstreamOrderResp, error) {
+	reqOrderNo := strings.TrimSpace(req.DownstreamOrderNo)
+	if reqOrderNo == "" {
+		return invalidIPDeepOrder("ipdeep renewal requires req_order_no"), nil
+	}
 	if len(req.ExternalInstanceIDs) == 0 || strings.TrimSpace(req.ProviderPlanID) == "" {
-		return &CreateUpstreamOrderResp{
-			OK:           false,
-			ErrorCode:    "invalid_request",
-			ErrorMessage: "ipdeep renew requires external_instance_ids and provider_plan_id",
-		}, nil
+		return invalidIPDeepOrder("ipdeep renew requires external_instance_ids and provider_plan_id"), nil
 	}
 	instanceIDs := make([]int64, 0, len(req.ExternalInstanceIDs))
 	for _, rawID := range req.ExternalInstanceIDs {
 		parsed, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
 		if err != nil || parsed <= 0 {
-			return &CreateUpstreamOrderResp{
-				OK:           false,
-				ErrorCode:    "invalid_request",
-				ErrorMessage: fmt.Sprintf("invalid ipdeep instance id: %q", rawID),
-			}, nil
+			return invalidIPDeepOrder(fmt.Sprintf("invalid ipdeep instance id: %q", rawID)), nil
 		}
 		instanceIDs = append(instanceIDs, parsed)
 	}
 	planID, err := strconv.ParseInt(strings.TrimSpace(req.ProviderPlanID), 10, 64)
 	if err != nil || planID <= 0 {
-		return &CreateUpstreamOrderResp{
-			OK:           false,
-			ErrorCode:    "invalid_request",
-			ErrorMessage: fmt.Sprintf("invalid ipdeep static setmeal id: %q", req.ProviderPlanID),
-		}, nil
+		return invalidIPDeepOrder(fmt.Sprintf("invalid ipdeep static setmeal id: %q", req.ProviderPlanID)), nil
 	}
 
 	payload := map[string]any{
-		"ReqOrderNo":      strings.TrimSpace(req.DownstreamOrderNo),
+		"ReqOrderNo":      reqOrderNo,
 		"InstanceIdList":  instanceIDs,
 		"StaticSetmealId": planID,
 	}
@@ -361,6 +425,9 @@ func (a *IPDeepAdapter) GetStaticIP(ctx context.Context, externalInstanceID stri
 	if err := a.call(ctx, "/openApi/V2/PayOrder/GetStaticIpInfo", map[string]int64{"InstanceId": parsed}, &raw); err != nil {
 		return nil, err
 	}
+	if string(raw.InstanceID) != strconv.FormatInt(parsed, 10) {
+		return nil, errors.New("ipdeep GetStaticIpInfo returned a missing or mismatched instance id")
+	}
 	item := convertIPDeepIPInfo(raw)
 	return &item, nil
 }
@@ -377,26 +444,35 @@ func (a *IPDeepAdapter) UpdateStaticPassword(ctx context.Context, externalInstan
 	if err := a.call(ctx, "/openApi/V2/StaticProxy/updateStaticPassword", map[string]int64{"InstanceId": parsed}, &data); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(data.Password), nil
+	if instanceID := string(data.InstanceID); instanceID != "" && instanceID != strconv.FormatInt(parsed, 10) {
+		return "", errors.New("ipdeep updateStaticPassword returned a mismatched instance id")
+	}
+	if password := strings.TrimSpace(data.Password); password != "" {
+		return password, nil
+	}
+	item, err := a.GetStaticIP(ctx, externalInstanceID)
+	if err != nil {
+		return "", fmt.Errorf("ipdeep password change accepted but reading the password failed: %w", err)
+	}
+	if item.Password == "" {
+		return "", errors.New("ipdeep password change accepted but no password was returned")
+	}
+	return item.Password, nil
 }
 
 func (a *IPDeepAdapter) ChangeBandwidth(ctx context.Context, req ChangeBandwidthReq) (*CreateUpstreamOrderResp, error) {
+	reqOrderNo := strings.TrimSpace(req.DownstreamOrderNo)
+	if reqOrderNo == "" {
+		return invalidIPDeepOrder("ipdeep bandwidth change requires req_order_no"), nil
+	}
 	if len(req.Items) == 0 {
-		return &CreateUpstreamOrderResp{
-			OK:           false,
-			ErrorCode:    "invalid_request",
-			ErrorMessage: "ipdeep change bandwidth requires items",
-		}, nil
+		return invalidIPDeepOrder("ipdeep change bandwidth requires items"), nil
 	}
 	rows := make([]map[string]any, 0, len(req.Items))
 	for _, item := range req.Items {
 		parsed, err := strconv.ParseInt(strings.TrimSpace(item.ExternalInstanceID), 10, 64)
 		if err != nil || parsed <= 0 || item.Mbps <= 0 {
-			return &CreateUpstreamOrderResp{
-				OK:           false,
-				ErrorCode:    "invalid_request",
-				ErrorMessage: "invalid ipdeep bandwidth change item",
-			}, nil
+			return invalidIPDeepOrder("invalid ipdeep bandwidth change item"), nil
 		}
 		rows = append(rows, map[string]any{
 			"InstanceId": parsed,
@@ -404,7 +480,7 @@ func (a *IPDeepAdapter) ChangeBandwidth(ctx context.Context, req ChangeBandwidth
 		})
 	}
 	payload := map[string]any{
-		"ReqOrderNo":               strings.TrimSpace(req.DownstreamOrderNo),
+		"ReqOrderNo":               reqOrderNo,
 		"ChangeBandWidthPriceList": rows,
 	}
 	var data struct {
@@ -423,11 +499,24 @@ func (a *IPDeepAdapter) ChangeBandwidth(ctx context.Context, req ChangeBandwidth
 		}
 		return nil, err
 	}
+	orderNo := string(data.OrderNo)
+	if orderNo == "" {
+		return nil, errors.New("ipdeep MoneyChangeBandWidth succeeded without OrderNo")
+	}
+	status := "processing"
+	if data.Status == 1 {
+		status = "completed"
+	}
 	return &CreateUpstreamOrderResp{
 		OK:       true,
-		OrderNo:  string(data.OrderNo),
+		OrderNo:  orderNo,
+		Status:   status,
 		Currency: "USD",
 	}, nil
+}
+
+func invalidIPDeepOrder(message string) *CreateUpstreamOrderResp {
+	return &CreateUpstreamOrderResp{OK: false, ErrorCode: "invalid_request", ErrorMessage: message}
 }
 
 type ipdeepRequestEnvelope struct {
@@ -646,6 +735,20 @@ func convertIPDeepAreas(nodes []ipdeepAreaNode) []StaticProxyAreaNode {
 		})
 	}
 	return out
+}
+
+func mergeIPDeepAreas(target, incoming []ipdeepAreaNode) []ipdeepAreaNode {
+	for _, node := range incoming {
+		index := slices.IndexFunc(target, func(existing ipdeepAreaNode) bool {
+			return existing.Level == node.Level && strings.TrimSpace(existing.Code) == strings.TrimSpace(node.Code)
+		})
+		if index < 0 {
+			target = append(target, node)
+			continue
+		}
+		target[index].Children = mergeIPDeepAreas(target[index].Children, node.Children)
+	}
+	return target
 }
 
 type ipdeepIPInfo struct {

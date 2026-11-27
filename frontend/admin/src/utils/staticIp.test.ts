@@ -15,6 +15,7 @@ import {
   formatStaticIPEndpoint,
   formatStaticIPRegion,
   getStaticIPStatusMeta,
+  getStaticIPCountryName,
   isStaticProxyProtocol,
   supportsCategoryMarkups,
 } from './staticIp'
@@ -42,6 +43,13 @@ const getNestedValue = (obj: Record<string, unknown>, path: string): unknown => 
 }
 
 describe('staticIp domain tables', () => {
+  it('localizes country codes and falls back for provider-specific regions', () => {
+    expect(getStaticIPCountryName('us', 'United States', 'zh-CN')).toBe('美国')
+    expect(getStaticIPCountryName('US', 'United States', 'zh-TW')).toBe('美國')
+    expect(getStaticIPCountryName('US', '美国', 'en-US')).toBe('United States')
+    expect(getStaticIPCountryName('CUSTOM', 'Provider region', 'zh-CN')).toBe('Provider region')
+    expect(getStaticIPCountryName('XX', 'Provider region', 'zh-CN')).toBe('Provider region')
+  })
   it('defines metadata for every valid static IP status and falls back for unknown values', () => {
     for (const status of STATIC_IP_STATUSES) {
       const meta = STATIC_IP_STATUS_META[status]

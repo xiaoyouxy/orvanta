@@ -95,6 +95,14 @@ export const isStaticProxyProtocol = (protocol?: string): boolean => {
   return CONNECTION_PROTOCOL_MAP.get(key)?.isStaticProxy ?? false
 }
 
+export const getStaticIPCountryName = (code: string, name: string, locale: string): string => {
+  const region = code.trim().toUpperCase()
+  if (/^[A-Z]{2}$/.test(region) && typeof Intl.DisplayNames === 'function') {
+    return new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' }).of(region) || name || region
+  }
+  return name || region
+}
+
 export const supportsCategoryMarkups = (protocol?: string): boolean => {
   const key = String(protocol || '').trim().toLowerCase()
   return CONNECTION_PROTOCOL_MAP.get(key)?.supportsCategoryMarkups ?? true

@@ -97,6 +97,9 @@ func (s *Service) reapplyMarkupPrices(conn *siteconnectiondomain.Connection, cat
 
 		markupPercent := ResolveCategoryMarkup(conn.PriceMarkupPercent, conn.CategoryMarkups, mapping.UpstreamCategoryID, categoryParents)
 		for _, sm := range skuMappings {
+			if sm.UpstreamSpec["import_price_mode"] == "fixed" {
+				continue
+			}
 			newLocalPrice := CalculateLocalPrice(sm.UpstreamPrice.Decimal, conn.ExchangeRate, markupPercent, conn.PriceRoundingMode)
 			localSKU, err := s.skus.GetByID(sm.LocalSKUID)
 			if err != nil || localSKU == nil {

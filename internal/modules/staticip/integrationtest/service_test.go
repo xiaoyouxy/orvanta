@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/crypto"
+	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
@@ -67,12 +69,20 @@ func (s stubCurrencyProvider) GetSiteCurrency(defaultValue string) (string, erro
 }
 
 type fakeProviderGateway struct {
+	offers      []upstream.StaticProxyOffer
 	connections map[uint]*staticipcontract.ConnectionSummary
 	packages    []upstream.StaticProxyPackage
 	products    []upstream.StaticProxyProduct
 	areas       []upstream.StaticProxyAreaNode
 	ipByExtID   map[string]*upstream.StaticIPItem
 	syncCalls   int
+}
+
+func (f *fakeProviderGateway) ListImportSpecs(_ context.Context, connectionID uint) ([]upstream.StaticProxyOffer, error) {
+	if _, err := f.EnsureStaticProxyConnection(connectionID); err != nil {
+		return nil, err
+	}
+	return f.offers, nil
 }
 
 func (f *fakeProviderGateway) EnsureStaticProxyConnection(connectionID uint) (*staticipcontract.ConnectionSummary, error) {
@@ -135,6 +145,7 @@ func setupStaticIPTestDB(t *testing.T) (*gorm.DB, *sqlCounterLogger) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	if err := db.AutoMigrate(
+		&categorydomain.Category{},
 		&siteconnectiondomain.Connection{},
 		&productdomain.Product{},
 		&productdomain.ProductSKU{},
@@ -204,6 +215,122 @@ func seedProductAndSKU(t *testing.T, db *gorm.DB, slug string, purchaseType, ful
 		t.Fatalf("create sku: %v", err)
 	}
 	return product, sku
+}
+
+func TestImportOffersDraftBindingRetryAndValidation(t *testing.T) {
+	db, _ := setupStaticIPTestDB(t)
+	conn := seedConnection(t, db, "import", constants.ConnectionProtocolIPDeep, 7, 20, "none", true)
+	category := categorydomain.Category{Slug: "static-ip", NameJSON: jsonmap.JSON{"en-US": "Static IP"}, IsActive: true}
+	if err := db.Create(&category).Error; err != nil {
+		t.Fatal(err)
+	}
+	product, sku := seedProductAndSKU(t, db, "existing", constants.ProductPurchaseMember, constants.FulfillmentTypeManual)
+	if err := db.Model(sku).Update("sku_code", "US-LA-ISP-30D").Error; err != nil {
+		t.Fatal(err)
+	}
+	store := staticipgormstore.New(db)
+	gateway := &fakeProviderGateway{
+		connections: map[uint]*staticipcontract.ConnectionSummary{conn.ID: {
+			ID: conn.ID, Protocol: conn.Protocol, Status: conn.Status, AllowNewPurchase: true, ExchangeRate: conn.ExchangeRate,
+		}},
+		offers: []upstream.StaticProxyOffer{
+			{Product: upstream.StaticProxyProduct{ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LA", CityName: "Los Angeles", Price: "3.85", Currency: "USD"}, Package: upstream.StaticProxyPackage{ID: "30", DurationDays: 30}, Mbps: 10, QuoteBasis: "catalog"},
+			{Product: upstream.StaticProxyProduct{ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "NY"}, Package: upstream.StaticProxyPackage{ID: "30", DurationDays: 30}, Mbps: 10},
+			{Product: upstream.StaticProxyProduct{ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "SF"}, Package: upstream.StaticProxyPackage{ID: "30", DurationDays: 30}, Mbps: 10},
+		},
+	}
+	svc := staticipapp.NewService(staticipapp.Options{Instances: store, RenewPlans: store.RenewPlans(), Bindings: store, ProviderGateway: gateway, OrderReader: staticiporderreader.New(ordergormstore.New(db, "test-secret-key")), CurrencyProvider: stubCurrencyProvider{currency: "CNY"}})
+	offers, err := svc.ListImportOffers(context.Background(), conn.ID)
+	if err != nil || len(offers) != 3 || offers[0].Existing == nil || offers[0].Existing.SKUID != sku.ID {
+		t.Fatalf("offers=%+v error=%v", offers, err)
+	}
+	if offers[0].Quote != "3.85" || offers[0].QuoteCurrency != "USD" || offers[0].QuoteBasis != "catalog" {
+		t.Fatalf("catalog quote=%+v", offers[0])
+	}
+	request := staticipcontract.ImportRequest{ConnectionID: conn.ID, CategoryID: category.ID, Items: []staticipcontract.ImportItem{
+		{OfferID: offers[0].ID, Price: decimal.RequireFromString("40.50"), LocalProductID: product.ID, LocalSKUID: sku.ID},
+		{OfferID: offers[1].ID, Price: decimal.RequireFromString("45")},
+		{OfferID: offers[2].ID, Price: decimal.RequireFromString("0.001")},
+		{OfferID: "stale", Price: decimal.RequireFromString("1")},
+	}}
+	results, err := svc.ImportOffers(context.Background(), request)
+	if err != nil || len(results) != 4 || results[0].Status != "bound" || results[1].Status != "created" || results[2].Status != "failed" || results[3].Status != "failed" {
+		t.Fatalf("results=%+v error=%v", results, err)
+	}
+	var bound, created productdomain.Product
+	if err := db.First(&bound, product.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&created, results[1].ProductID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !bound.IsActive || created.IsActive || !bound.PriceAmount.Decimal.Equal(decimal.RequireFromString("40.50")) || created.StockDisplayMode != constants.ProductStockDisplayHidden {
+		t.Fatalf("bound=%+v created=%+v", bound, created)
+	}
+	mapping, err := store.GetSKUMappingMeta(sku.ID)
+	if err != nil || mapping.UpstreamSpec["import_price_mode"] != "fixed" {
+		t.Fatalf("mapping=%+v error=%v", mapping, err)
+	}
+	var boundSKU productdomain.ProductSKU
+	if err := db.First(&boundSKU, sku.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !boundSKU.CostPriceAmount.Decimal.Equal(sku.CostPriceAmount.Decimal) {
+		t.Fatalf("catalog reference changed package cost: got %s want %s", boundSKU.CostPriceAmount, sku.CostPriceAmount)
+	}
+	results, err = svc.ImportOffers(context.Background(), request)
+	if err != nil || results[0].Status != "skipped" || results[1].Status != "skipped" {
+		t.Fatalf("retry=%+v error=%v", results, err)
+	}
+	var count int64
+	if err := db.Model(&productdomain.Product{}).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("products=%d error=%v", count, err)
+	}
+	request.Items = []staticipcontract.ImportItem{{OfferID: offers[2].ID, Price: decimal.NewFromInt(50)}}
+	request.CategoryID = 0
+	results, err = svc.ImportOffers(context.Background(), request)
+	if err != nil || results[0].Status != "failed" {
+		t.Fatalf("invalid category=%+v error=%v", results, err)
+	}
+	request.CategoryID, request.Publish = category.ID, true
+	if err := db.Exec("CREATE TRIGGER fail_import_mapping BEFORE INSERT ON sku_mappings BEGIN SELECT RAISE(ABORT, 'forced mapping failure'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	results, err = svc.ImportOffers(context.Background(), request)
+	if err != nil || results[0].Status != "failed" {
+		t.Fatalf("rollback=%+v error=%v", results, err)
+	}
+	if err := db.Model(&productdomain.Product{}).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("partial product persisted count=%d error=%v", count, err)
+	}
+	if err := db.Exec("DROP TRIGGER fail_import_mapping").Error; err != nil {
+		t.Fatal(err)
+	}
+	results, err = svc.ImportOffers(context.Background(), request)
+	if err != nil || results[0].Status != "created" {
+		t.Fatalf("publish=%+v error=%v", results, err)
+	}
+	var published productdomain.Product
+	if err := db.First(&published, results[0].ProductID).Error; err != nil || !published.IsActive {
+		t.Fatalf("published=%+v error=%v", published, err)
+	}
+	svcUSD := staticipapp.NewService(staticipapp.Options{Instances: store, RenewPlans: store.RenewPlans(), Bindings: store, ProviderGateway: gateway, OrderReader: staticiporderreader.New(ordergormstore.New(db, "test-secret-key")), CurrencyProvider: stubCurrencyProvider{currency: "USD"}})
+	if _, err := svcUSD.ImportOffers(context.Background(), request); !errors.Is(err, staticipcontract.ErrImportCurrency) {
+		t.Fatalf("currency error=%v", err)
+	}
+	var group sync.WaitGroup
+	for range 5 {
+		group.Go(func() {
+			retry, retryErr := svc.ImportOffers(context.Background(), request)
+			if retryErr != nil || len(retry) != 1 || retry[0].Status != "skipped" {
+				t.Errorf("concurrent retry=%+v error=%v", retry, retryErr)
+			}
+		})
+	}
+	group.Wait()
+	if err := db.Model(&productdomain.Product{}).Count(&count).Error; err != nil || count != 3 {
+		t.Fatalf("concurrent products=%d error=%v", count, err)
+	}
 }
 
 func TestCalculateLocalPrice(t *testing.T) {

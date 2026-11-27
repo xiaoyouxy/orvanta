@@ -2,6 +2,8 @@ package gormstore
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -600,161 +602,336 @@ func (s *Store) GetSKUMappingMeta(localSKUID uint) (*staticipcontract.SKUMapping
 }
 
 func (s *Store) SaveBinding(cmd staticipcontract.SaveBindingCommand) (*staticipcontract.SKUMappingMeta, error) {
-	now := time.Now()
 	var result staticipcontract.SKUMappingMeta
-
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		// 1. 强制本地商品为注册会员可购、上游履约且标记已映射。
-		if err := tx.Model(&productdomain.Product{}).
-			Where("id = ? AND deleted_at IS NULL", cmd.LocalProductID).
-			Updates(map[string]any{
-				"purchase_type":    constants.ProductPurchaseMember,
-				"fulfillment_type": constants.FulfillmentTypeUpstream,
-				"is_mapped":        true,
-				"updated_at":       now,
-			}).Error; err != nil {
+		if err := lockBindingConnection(tx, cmd.ConnectionID, false); err != nil {
 			return err
 		}
-
-		// 2. 按需更新本地 SKU 售价与成本价，并同步商品展示的最低活跃 SKU 价格。
-		if cmd.UpdateSKUPrice || cmd.UpdateSKUCost {
-			skuUpdates := map[string]any{"updated_at": now}
-			if cmd.UpdateSKUPrice {
-				skuUpdates["price_amount"] = cmd.LocalPriceAmount
-			}
-			if cmd.UpdateSKUCost {
-				skuUpdates["cost_price_amount"] = cmd.LocalCostAmount
-			}
-			if err := tx.Model(&productdomain.ProductSKU{}).
-				Where("id = ? AND deleted_at IS NULL", cmd.LocalSKUID).
-				Updates(skuUpdates).Error; err != nil {
-				return err
-			}
-
-			var skus []productdomain.ProductSKU
-			if err := tx.Select("price_amount", "cost_price_amount", "is_active").
-				Where("product_id = ? AND deleted_at IS NULL", cmd.LocalProductID).
-				Find(&skus).Error; err != nil {
-				return err
-			}
-			minPrice, hasMinPrice, minCost, hasMinCost := computeMinSKUPrices(skus)
-			productPriceUpdates := map[string]any{"updated_at": now}
-			if cmd.UpdateSKUPrice && hasMinPrice {
-				productPriceUpdates["price_amount"] = minPrice
-			}
-			if cmd.UpdateSKUCost && hasMinCost {
-				productPriceUpdates["cost_price_amount"] = minCost
-			}
-			if len(productPriceUpdates) > 1 {
-				if err := tx.Model(&productdomain.Product{}).
-					Where("id = ? AND deleted_at IS NULL", cmd.LocalProductID).
-					Updates(productPriceUpdates).Error; err != nil {
-					return err
-				}
-			}
-		}
-
-		// 3. 幂等写入/复活 product_mappings。
-		var pm mappingdomain.Mapping
-		pmErr := tx.Unscoped().Where("local_product_id = ?", cmd.LocalProductID).First(&pm).Error
-		if errors.Is(pmErr, gorm.ErrRecordNotFound) {
-			pm = mappingdomain.Mapping{
-				ConnectionID:            cmd.ConnectionID,
-				LocalProductID:          cmd.LocalProductID,
-				UpstreamProductID:       0,
-				UpstreamProductKey:      cmd.SpecKey,
-				UpstreamFulfillmentType: constants.FulfillmentTypeAuto,
-				UpstreamStatus:          mappingdomain.UpstreamStatusActive,
-				IsActive:                true,
-				LastSyncedAt:            &now,
-				CreatedAt:               now,
-				UpdatedAt:               now,
-			}
-			if err := tx.Create(&pm).Error; err != nil {
-				return err
-			}
-		} else if pmErr != nil {
-			return pmErr
-		} else {
-			if err := tx.Unscoped().Model(&mappingdomain.Mapping{}).
-				Where("id = ?", pm.ID).
-				Updates(map[string]any{
-					"connection_id":             cmd.ConnectionID,
-					"upstream_product_id":       0,
-					"upstream_product_key":      cmd.SpecKey,
-					"upstream_fulfillment_type": constants.FulfillmentTypeAuto,
-					"upstream_status":           mappingdomain.UpstreamStatusActive,
-					"is_active":                 true,
-					"last_synced_at":            &now,
-					"deleted_at":                nil,
-					"updated_at":                now,
-				}).Error; err != nil {
-				return err
-			}
-		}
-
-		// 4. 幂等写入/复活 sku_mappings，并写入无限库存 -1 以通过下单库存校验。
-		var sm mappingdomain.SKUMapping
-		smErr := tx.Unscoped().Where("local_sku_id = ?", cmd.LocalSKUID).First(&sm).Error
-		if errors.Is(smErr, gorm.ErrRecordNotFound) {
-			sm = mappingdomain.SKUMapping{
-				ProductMappingID: pm.ID,
-				LocalSKUID:       cmd.LocalSKUID,
-				UpstreamSKUID:    0,
-				UpstreamSpec:     cmd.UpstreamSpec,
-				UpstreamPrice:    cmd.UpstreamPrice,
-				UpstreamStock:    constants.ManualStockUnlimited,
-				UpstreamIsActive: true,
-				StockSyncedAt:    &now,
-				CreatedAt:        now,
-				UpdatedAt:        now,
-			}
-			if err := tx.Create(&sm).Error; err != nil {
-				return err
-			}
-		} else if smErr != nil {
-			return smErr
-		} else {
-			if err := tx.Unscoped().Model(&mappingdomain.SKUMapping{}).
-				Where("id = ?", sm.ID).
-				Updates(map[string]any{
-					"product_mapping_id": pm.ID,
-					"upstream_sku_id":    0,
-					"upstream_spec":      cmd.UpstreamSpec,
-					"upstream_price":     cmd.UpstreamPrice,
-					"upstream_stock":     constants.ManualStockUnlimited,
-					"upstream_is_active": true,
-					"stock_synced_at":    &now,
-					"deleted_at":         nil,
-					"updated_at":         now,
-				}).Error; err != nil {
-				return err
-			}
-		}
-
-		// 5. 按需原子替换当前 (connection_id, local_sku_id) 的方案 2A 续费周期价，不触碰其他连接的历史方案。
-		if cmd.ReplaceRenewPlans {
-			if err := replaceRenewPlansTx(tx, cmd.ConnectionID, cmd.LocalSKUID, cmd.RenewPlans, now); err != nil {
-				return err
-			}
-		}
-
-		result = staticipcontract.SKUMappingMeta{
-			ProductMappingID:   pm.ID,
-			SKUMappingID:       sm.ID,
-			ConnectionID:       cmd.ConnectionID,
-			LocalProductID:     cmd.LocalProductID,
-			LocalSKUID:         cmd.LocalSKUID,
-			UpstreamProductKey: cmd.SpecKey,
-			UpstreamSpec:       cmd.UpstreamSpec,
-			UpstreamPrice:      cmd.UpstreamPrice,
-		}
-		return nil
+		return saveBindingTx(tx, cmd, &result)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &result, nil
+}
+
+func saveBindingTx(tx *gorm.DB, cmd staticipcontract.SaveBindingCommand, result *staticipcontract.SKUMappingMeta) error {
+	var product productdomain.Product
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ? AND deleted_at IS NULL", cmd.LocalProductID).Take(&product).Error; err != nil {
+		return err
+	}
+	now := time.Now()
+	// 1. 强制本地商品为注册会员可购、上游履约且标记已映射。
+	if err := tx.Model(&productdomain.Product{}).
+		Where("id = ? AND deleted_at IS NULL", cmd.LocalProductID).
+		Updates(map[string]any{
+			"purchase_type":    constants.ProductPurchaseMember,
+			"fulfillment_type": constants.FulfillmentTypeUpstream,
+			"is_mapped":        true,
+			"updated_at":       now,
+		}).Error; err != nil {
+		return err
+	}
+
+	// 2. 按需更新本地 SKU 售价与成本价，并同步商品展示的最低活跃 SKU 价格。
+	if cmd.UpdateSKUPrice || cmd.UpdateSKUCost {
+		skuUpdates := map[string]any{"updated_at": now}
+		if cmd.UpdateSKUPrice {
+			skuUpdates["price_amount"] = cmd.LocalPriceAmount
+		}
+		if cmd.UpdateSKUCost {
+			skuUpdates["cost_price_amount"] = cmd.LocalCostAmount
+		}
+		if err := tx.Model(&productdomain.ProductSKU{}).
+			Where("id = ? AND deleted_at IS NULL", cmd.LocalSKUID).
+			Updates(skuUpdates).Error; err != nil {
+			return err
+		}
+
+		var skus []productdomain.ProductSKU
+		if err := tx.Select("price_amount", "cost_price_amount", "is_active").
+			Where("product_id = ? AND deleted_at IS NULL", cmd.LocalProductID).
+			Find(&skus).Error; err != nil {
+			return err
+		}
+		minPrice, hasMinPrice, minCost, hasMinCost := computeMinSKUPrices(skus)
+		productPriceUpdates := map[string]any{"updated_at": now}
+		if cmd.UpdateSKUPrice && hasMinPrice {
+			productPriceUpdates["price_amount"] = minPrice
+		}
+		if cmd.UpdateSKUCost && hasMinCost {
+			productPriceUpdates["cost_price_amount"] = minCost
+		}
+		if len(productPriceUpdates) > 1 {
+			if err := tx.Model(&productdomain.Product{}).
+				Where("id = ? AND deleted_at IS NULL", cmd.LocalProductID).
+				Updates(productPriceUpdates).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	// 3. 幂等写入/复活 product_mappings。
+	var pm mappingdomain.Mapping
+	pmErr := tx.Unscoped().Where("local_product_id = ?", cmd.LocalProductID).First(&pm).Error
+	if errors.Is(pmErr, gorm.ErrRecordNotFound) {
+		pm = mappingdomain.Mapping{
+			ConnectionID:            cmd.ConnectionID,
+			LocalProductID:          cmd.LocalProductID,
+			UpstreamProductID:       0,
+			UpstreamProductKey:      cmd.SpecKey,
+			UpstreamFulfillmentType: constants.FulfillmentTypeAuto,
+			UpstreamStatus:          mappingdomain.UpstreamStatusActive,
+			IsActive:                true,
+			LastSyncedAt:            &now,
+			CreatedAt:               now,
+			UpdatedAt:               now,
+		}
+		if err := tx.Create(&pm).Error; err != nil {
+			return err
+		}
+	} else if pmErr != nil {
+		return pmErr
+	} else {
+		if err := tx.Unscoped().Model(&mappingdomain.Mapping{}).
+			Where("id = ?", pm.ID).
+			Updates(map[string]any{
+				"connection_id":             cmd.ConnectionID,
+				"upstream_product_id":       0,
+				"upstream_product_key":      cmd.SpecKey,
+				"upstream_fulfillment_type": constants.FulfillmentTypeAuto,
+				"upstream_status":           mappingdomain.UpstreamStatusActive,
+				"is_active":                 true,
+				"last_synced_at":            &now,
+				"deleted_at":                nil,
+				"updated_at":                now,
+			}).Error; err != nil {
+			return err
+		}
+	}
+
+	// 4. 幂等写入/复活 sku_mappings，并写入无限库存 -1 以通过下单库存校验。
+	var sm mappingdomain.SKUMapping
+	smErr := tx.Unscoped().Where("local_sku_id = ?", cmd.LocalSKUID).First(&sm).Error
+	if errors.Is(smErr, gorm.ErrRecordNotFound) {
+		sm = mappingdomain.SKUMapping{
+			ProductMappingID: pm.ID,
+			LocalSKUID:       cmd.LocalSKUID,
+			UpstreamSKUID:    0,
+			UpstreamSpec:     cmd.UpstreamSpec,
+			UpstreamPrice:    cmd.UpstreamPrice,
+			UpstreamStock:    constants.ManualStockUnlimited,
+			UpstreamIsActive: true,
+			StockSyncedAt:    &now,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		}
+		if err := tx.Create(&sm).Error; err != nil {
+			return err
+		}
+	} else if smErr != nil {
+		return smErr
+	} else {
+		if err := tx.Unscoped().Model(&mappingdomain.SKUMapping{}).
+			Where("id = ?", sm.ID).
+			Updates(map[string]any{
+				"product_mapping_id": pm.ID,
+				"upstream_sku_id":    0,
+				"upstream_spec":      cmd.UpstreamSpec,
+				"upstream_price":     cmd.UpstreamPrice,
+				"upstream_stock":     constants.ManualStockUnlimited,
+				"upstream_is_active": true,
+				"stock_synced_at":    &now,
+				"deleted_at":         nil,
+				"updated_at":         now,
+			}).Error; err != nil {
+			return err
+		}
+	}
+
+	// 5. 按需原子替换当前 (connection_id, local_sku_id) 的方案 2A 续费周期价，不触碰其他连接的历史方案。
+	if cmd.ReplaceRenewPlans {
+		if err := replaceRenewPlansTx(tx, cmd.ConnectionID, cmd.LocalSKUID, cmd.RenewPlans, now); err != nil {
+			return err
+		}
+	}
+
+	*result = staticipcontract.SKUMappingMeta{
+		ProductMappingID:   pm.ID,
+		SKUMappingID:       sm.ID,
+		ConnectionID:       cmd.ConnectionID,
+		LocalProductID:     cmd.LocalProductID,
+		LocalSKUID:         cmd.LocalSKUID,
+		UpstreamProductKey: cmd.SpecKey,
+		UpstreamSpec:       cmd.UpstreamSpec,
+		UpstreamPrice:      cmd.UpstreamPrice,
+	}
+	return nil
+}
+
+type importBindingRow struct {
+	ProductID uint
+	SKUID     uint         `gorm:"column:sku_id"`
+	Spec      jsonmap.JSON `gorm:"column:upstream_spec;type:json"`
+}
+
+func listImportBindingRows(db *gorm.DB, connectionID uint) ([]importBindingRow, error) {
+	var rows []importBindingRow
+	err := db.Table("sku_mappings AS sm").Select("pm.local_product_id AS product_id, sm.local_sku_id AS sku_id, sm.upstream_spec").
+		Joins("JOIN product_mappings AS pm ON pm.id = sm.product_mapping_id AND pm.deleted_at IS NULL").
+		Joins("JOIN products AS p ON p.id = pm.local_product_id AND p.deleted_at IS NULL").
+		Joins("JOIN product_skus AS sku ON sku.id = sm.local_sku_id AND sku.deleted_at IS NULL").
+		Where("pm.connection_id = ? AND sm.deleted_at IS NULL AND sm.upstream_spec IS NOT NULL", connectionID).Scan(&rows).Error
+	return rows, err
+}
+
+func (s *Store) ListImportBindings(connectionID uint) ([]domain.Spec, error) {
+	rows, err := listImportBindingRows(s.db, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	specs := make([]domain.Spec, 0, len(rows))
+	for _, row := range rows {
+		specs = append(specs, domain.ParseSpecFromJSONMap(row.Spec))
+	}
+	return specs, nil
+}
+
+func (s *Store) ListImportCandidates(codes []string) ([]staticipcontract.ImportCandidate, error) {
+	var candidates []staticipcontract.ImportCandidate
+	slices.Sort(codes)
+	for batch := range slices.Chunk(slices.Compact(codes), 500) {
+		var rows []struct {
+			ProductID uint
+			SKUID     uint         `gorm:"column:sku_id"`
+			Title     jsonmap.JSON `gorm:"type:json"`
+			SKUCode   string
+			Price     money.Amount
+			Published bool
+		}
+		err := s.db.Table("product_skus AS sku").Select("p.id AS product_id, sku.id AS sku_id, p.title_json AS title, sku.sku_code, sku.price_amount AS price, p.is_active AS published").
+			Joins("JOIN products AS p ON p.id = sku.product_id AND p.deleted_at IS NULL").
+			Where("sku.deleted_at IS NULL AND sku.is_active = ? AND UPPER(sku.sku_code) IN ?", true, batch).
+			Where("NOT EXISTS (SELECT 1 FROM product_mappings AS pm WHERE pm.local_product_id = p.id AND pm.deleted_at IS NULL)").
+			Where("NOT EXISTS (SELECT 1 FROM product_skus AS other WHERE other.product_id = p.id AND other.id <> sku.id AND other.deleted_at IS NULL)").Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			candidates = append(candidates, staticipcontract.ImportCandidate{ProductID: row.ProductID, SKUID: row.SKUID, Title: row.Title, SKUCode: row.SKUCode, Price: row.Price, Published: row.Published})
+		}
+	}
+	return candidates, nil
+}
+
+func lockBindingConnection(tx *gorm.DB, connectionID uint, requirePurchases bool) error {
+	var connection siteconnectiondomain.Connection
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status", "allow_new_purchase").
+		Where("id = ? AND deleted_at IS NULL", connectionID).Take(&connection).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return staticipcontract.ErrConnectionNotFound
+	}
+	if err == nil && requirePurchases && (connection.Status != constants.ConnectionStatusActive || !connection.AllowNewPurchase) {
+		return staticipcontract.ErrImportConnection
+	}
+	return err
+}
+
+func (s *Store) ImportOffer(cmd staticipcontract.ImportCommand) (staticipcontract.ImportResult, error) {
+	result := staticipcontract.ImportResult{OfferID: cmd.OfferID}
+	if len(cmd.OfferID) != 64 || cmd.OfferID != domain.ImportOfferID(domain.ParseSpecFromJSONMap(cmd.Binding.UpstreamSpec)) {
+		return result, staticipcontract.ErrInvalidInput
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		binding := cmd.Binding
+		if err := lockBindingConnection(tx, binding.ConnectionID, true); err != nil {
+			return err
+		}
+		rows, err := listImportBindingRows(tx, binding.ConnectionID)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if domain.ImportOfferID(domain.ParseSpecFromJSONMap(row.Spec)) == cmd.OfferID {
+				result.Status, result.ProductID, result.SKUID = "skipped", row.ProductID, row.SKUID
+				return nil
+			}
+		}
+		if binding.LocalProductID == 0 {
+			if err := createImportedProduct(tx, cmd, &binding); err != nil {
+				return err
+			}
+			result.Status = "created"
+		} else {
+			if err := lockImportTarget(tx, binding.LocalProductID, binding.LocalSKUID); err != nil {
+				return err
+			}
+			result.Status = "bound"
+		}
+		var saved staticipcontract.SKUMappingMeta
+		if err := saveBindingTx(tx, binding, &saved); err != nil {
+			return err
+		}
+		result.ProductID, result.SKUID = saved.LocalProductID, saved.LocalSKUID
+		return nil
+	})
+	return result, err
+}
+
+func lockImportTarget(tx *gorm.DB, productID, skuID uint) error {
+	var product productdomain.Product
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ? AND deleted_at IS NULL", productID).Take(&product).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return staticipcontract.ErrImportTargetUnavailable
+	}
+	if err != nil {
+		return err
+	}
+	var skus []productdomain.ProductSKU
+	if err := tx.Select("id", "is_active").Where("product_id = ? AND deleted_at IS NULL", productID).Limit(2).Find(&skus).Error; err != nil {
+		return err
+	}
+	if len(skus) != 1 || skus[0].ID != skuID || !skus[0].IsActive {
+		return staticipcontract.ErrImportTargetUnavailable
+	}
+	var count int64
+	if err := tx.Model(&mappingdomain.Mapping{}).Where("local_product_id = ? AND deleted_at IS NULL", productID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return staticipcontract.ErrImportTargetUnavailable
+	}
+	return nil
+}
+
+func createImportedProduct(tx *gorm.DB, cmd staticipcontract.ImportCommand, binding *staticipcontract.SaveBindingCommand) error {
+	var count int64
+	if err := tx.Table("categories AS category").Where("category.id = ? AND category.deleted_at IS NULL AND category.is_active = ?", cmd.CategoryID, true).
+		Where("NOT EXISTS (SELECT 1 FROM categories AS child WHERE child.parent_id = category.id AND child.deleted_at IS NULL)").Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 1 {
+		return staticipcontract.ErrImportCategoryInvalid
+	}
+	zeroRate := money.FromDecimal(decimal.Zero)
+	product := productdomain.Product{
+		CategoryID: cmd.CategoryID, Slug: fmt.Sprintf("static-ip-%d-%s", binding.ConnectionID, cmd.OfferID), TitleJSON: cmd.Title,
+		PriceAmount: binding.LocalPriceAmount, CostPriceAmount: binding.LocalCostAmount, IsActive: cmd.Publish,
+		StockDisplayMode: constants.ProductStockDisplayHidden, AffiliateRatePercent: &zeroRate,
+	}
+	if err := tx.Create(&product).Error; err != nil {
+		return err
+	}
+	sku := productdomain.ProductSKU{
+		ProductID: product.ID, SKUCode: productdomain.DefaultSKUCode,
+		SpecValuesJSON: cmd.Title,
+		PriceAmount:    binding.LocalPriceAmount, CostPriceAmount: binding.LocalCostAmount, IsActive: true,
+	}
+	if err := tx.Create(&sku).Error; err != nil {
+		return err
+	}
+	binding.LocalProductID, binding.LocalSKUID = product.ID, sku.ID
+	return nil
 }
 
 func (s *Store) GetConnectionSummary(id uint) (*staticipcontract.ConnectionSummary, error) {

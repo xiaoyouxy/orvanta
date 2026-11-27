@@ -79,6 +79,18 @@ func (g *Gateway) GetStaticIP(ctx context.Context, connectionID uint, externalIn
 	return provider.GetStaticIP(ctx, externalInstanceID)
 }
 
+func (g *Gateway) ListImportSpecs(ctx context.Context, connectionID uint) ([]upstream.StaticProxyOffer, error) {
+	_, provider, err := g.openStaticProvider(connectionID)
+	if err != nil {
+		return nil, err
+	}
+	catalog, ok := provider.(upstream.StaticProxyImportCatalog)
+	if !ok {
+		return nil, staticipcontract.ErrConnectionUnsupported
+	}
+	return catalog.ListStaticOffers(ctx)
+}
+
 func (g *Gateway) openStaticProvider(connectionID uint) (*siteconnectiondomain.Connection, upstream.StaticProxyProvider, error) {
 	conn, err := g.source.GetByID(connectionID)
 	if err != nil {

@@ -140,6 +140,7 @@ func BuiltinRoleSeeds() []RoleSeed {
 			Role:     "integration",
 			Inherits: []string{"readonly_auditor"},
 			Policies: []Policy{
+				{Object: "/admin/categories", Action: "GET"},
 				{Object: "/admin/site-connections", Action: "*"},
 				{Object: "/admin/site-connections/:id", Action: "*"},
 				{Object: "/admin/site-connections/:id/ping", Action: "POST"},
@@ -163,6 +164,8 @@ func BuiltinRoleSeeds() []RoleSeed {
 				{Object: "/admin/static-ips/catalog/packages", Action: "GET"},
 				{Object: "/admin/static-ips/catalog/products", Action: "GET"},
 				{Object: "/admin/static-ips/catalog/areas", Action: "GET"},
+				{Object: "/admin/static-ips/catalog/offers", Action: "GET"},
+				{Object: "/admin/static-ips/catalog/import", Action: "POST"},
 				{Object: "/admin/static-ips/bindings", Action: "POST"},
 				{Object: "/admin/static-ips/bindings/:sku_id", Action: "GET"},
 				{Object: "/admin/static-ips/renew-plans", Action: "GET"},

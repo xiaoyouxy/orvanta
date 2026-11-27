@@ -263,4 +263,13 @@ func TestReapplyMarkupLocalSkipsMappingsWithoutCategoryTree(t *testing.T) {
 	if got := skus.items[3].PriceAmount.String(); got != "10.00" {
 		t.Fatalf("unknown-category sku price = %s, want unchanged 10.00", got)
 	}
+	skuMappings.byProductMapping[1][0].UpstreamSpec = jsonmap.JSON{"import_price_mode": "fixed"}
+	skus.items[1].PriceAmount = money.FromDecimal(decimal.RequireFromString("40.50"))
+	skus.update = nil
+	if _, err := svc.ReapplyMarkupLocal(7); err != nil {
+		t.Fatal(err)
+	}
+	if len(skus.update) != 0 || skus.items[1].PriceAmount.String() != "40.50" {
+		t.Fatalf("fixed price overwritten, updates=%v price=%s", skus.update, skus.items[1].PriceAmount.String())
+	}
 }

@@ -55,8 +55,15 @@ type BindingStore interface {
 	GetProductSKUMeta(productID, skuID uint) (*ProductSKUMeta, error)
 	GetSKUMappingMeta(localSKUID uint) (*SKUMappingMeta, error)
 	SaveBinding(cmd SaveBindingCommand) (*SKUMappingMeta, error)
+	ListImportBindings(connectionID uint) ([]domain.Spec, error)
+	ListImportCandidates(codes []string) ([]ImportCandidate, error)
+	ImportOffer(cmd ImportCommand) (ImportResult, error)
 	GetConnectionSummary(id uint) (*ConnectionSummary, error)
 	ListConnectionSummariesByIDs(ids []uint) (map[uint]ConnectionSummary, error)
+}
+
+type ImportCatalogProvider interface {
+	ListImportSpecs(ctx context.Context, connectionID uint) ([]upstream.StaticProxyOffer, error)
 }
 
 // ProviderGateway 隔离 siteconnection 与具体代理协议适配器。

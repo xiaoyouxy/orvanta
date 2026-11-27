@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/i18n"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
@@ -22,6 +23,8 @@ type AdminService interface {
 	ListCatalogPackages(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyPackage, error)
 	ListCatalogProducts(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyProduct, error)
 	ListCatalogAreas(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyAreaNode, error)
+	ListImportOffers(ctx context.Context, connectionID uint) ([]staticipcontract.ImportOffer, error)
+	ImportOffers(ctx context.Context, req staticipcontract.ImportRequest) ([]staticipcontract.ImportResult, error)
 	BindSKU(ctx context.Context, input staticipcontract.BindSKUInput) (*domain.BindingView, error)
 	GetBindingBySKUID(localSKUID uint) (*domain.BindingView, error)
 	ListRenewPlans(connectionID, localSKUID uint) ([]domain.RenewPlan, error)
@@ -118,6 +121,43 @@ func (h *AdminHandler) GetBinding(c *gin.Context) {
 		return
 	}
 	response.Success(c, view)
+}
+
+func (h *AdminHandler) ListImportOffers(c *gin.Context) {
+	connectionID, ok := parseRequiredQueryUint(c, "connection_id")
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), providerCallTimeout)
+	defer cancel()
+	offers, err := h.service.ListImportOffers(ctx, connectionID)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_catalog_fetch_failed")
+		return
+	}
+	response.Success(c, offers)
+}
+
+func (h *AdminHandler) ImportOffers(c *gin.Context) {
+	var req staticipcontract.ImportRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
+	defer cancel()
+	results, err := h.service.ImportOffers(ctx, req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_import_save")
+		return
+	}
+	locale := i18n.ResolveLocale(c)
+	for index := range results {
+		if results[index].ErrorKey != "" {
+			results[index].Message = i18n.T(locale, results[index].ErrorKey)
+		}
+	}
+	response.Success(c, results)
 }
 
 // BindSKURequest 后台绑定本地 SKU 至静态 IP 规格请求体。
@@ -324,6 +364,10 @@ func respondStaticIPError(c *gin.Context, err error, fallbackKey string) {
 		ginutil.RespondError(c, response.CodeNotFound, "error.static_ip_connection_not_found", nil)
 	case errors.Is(err, staticipcontract.ErrConnectionUnsupported):
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_connection_unsupported", nil)
+	case errors.Is(err, staticipcontract.ErrImportConnection):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_import_connection", nil)
+	case errors.Is(err, staticipcontract.ErrImportCurrency):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_import_currency", nil)
 	case errors.Is(err, staticipcontract.ErrProductNotFound):
 		ginutil.RespondError(c, response.CodeNotFound, "error.static_ip_product_not_found", nil)
 	case errors.Is(err, staticipcontract.ErrSKUNotFound):

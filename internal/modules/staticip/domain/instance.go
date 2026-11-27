@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"strings"
@@ -122,6 +123,19 @@ func BuildSpecKey(spec Spec) string {
 		n.NativeType,
 		n.Mbps,
 	)
+}
+
+// ImportOfferID identifies a first-purchase option independently of its price or display name.
+func ImportOfferID(spec Spec) string {
+	normalized := spec.Normalize()
+	switch strings.ToLower(normalized.ProxyType) {
+	case "isp", "staticresidential":
+		normalized.ProxyType = "staticresidential"
+	case "dc", "staticdatacenter":
+		normalized.ProxyType = "staticdatacenter"
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%t",
+		strings.ToLower(BuildSpecKey(normalized)), normalized.SetmealID, normalized.DurationDays, normalized.IsSpecialOffer))))
 }
 
 // ToJSONMap 转换为可直接写入 sku_mappings.upstream_spec 且被供应商适配器直读的 JSON 映射。

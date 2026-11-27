@@ -16,6 +16,47 @@ import (
 	"github.com/dujiao-next/internal/shared/jsonmap"
 )
 
+func TestIPDeepImportOffersMatchProductTypesAndPreserveCatalogPrices(t *testing.T) {
+	server := newMockIPDeepServer(t, "offer-key", "offer-secret", func(path string, _ ipdeepRequestEnvelope, plain string) (bool, string, string, any) {
+		var request map[string]string
+		if err := json.Unmarshal([]byte(plain), &request); err != nil || (request["ProxyType"] != ipdeepStaticResidential && request["ProxyType"] != ipdeepStaticDataCenter) {
+			t.Fatalf("unexpected catalog request %s error=%v", plain, err)
+		}
+		switch path {
+		case "/openApi/V2/StaticProxy/package":
+			if request["ProxyType"] == ipdeepStaticDataCenter {
+				return true, "", "", []map[string]any{{"Id": 30, "Day": 30}}
+			}
+			return true, "", "", []map[string]any{
+				{"Id": 30, "Day": 30}, {"Id": 90, "Day": 90, "Type": ipdeepStaticResidential},
+				{"Id": 0, "Day": 0},
+			}
+		case "/openApi/V2/StaticProxy/products":
+			if request["ProxyType"] == ipdeepStaticDataCenter {
+				return true, "", "", []map[string]any{{"Id": 3, "AreaCode": "NA", "CountryCode": "US", "CityCode": "NY", "Price": "2.00"}}
+			}
+			return true, "", "", []map[string]any{
+				{"Id": 1, "AreaCode": "NA", "CountryCode": "US", "CityCode": "LA", "Price": "5.00"},
+				{"Id": 2, "AreaCode": "NA", "CountryCode": "US"},
+			}
+		default:
+			t.Fatalf("unexpected path %s", path)
+			return false, "", "", nil
+		}
+	})
+	defer server.Close()
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{BaseURL: server.URL, ApiKey: "offer-key", ApiSecret: "offer-secret"})
+	offers, err := adapter.ListStaticOffers(context.Background())
+	if err != nil || len(offers) != 3 {
+		t.Fatalf("offers=%+v error=%v", offers, err)
+	}
+	for _, offer := range offers {
+		if offer.Product.Price == "" || offer.QuoteBasis != "catalog" || offer.Mbps != 10 || offer.NativeType != 0 || offer.Package.Type != offer.Product.ProxyType {
+			t.Fatalf("invalid offer %+v", offer)
+		}
+	}
+}
+
 func TestIPDeepCryptoAndSignMatchReference(t *testing.T) {
 	apiKey := "demo_key_123"
 	apiSecret := "demo_secret_456"
@@ -422,6 +463,25 @@ func TestIPDeepAdapterCatalogRenewAndRateLimitRetry(t *testing.T) {
 		if shouldLimit {
 			return false, "10007", "Request rate limit exceeded", nil
 		}
+		var request map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(bizPlain), &request); err != nil {
+			t.Errorf("decode %s payload: %v", path, err)
+			return false, "10001", "Bad request", nil
+		}
+		var expectedPayload string
+		switch path {
+		case "/openApi/V2/StaticProxy/package", "/openApi/V2/StaticProxy/products", "/openApi/V2/StaticProxy/area":
+			expectedPayload = `{"ProxyType":"staticResidential"}`
+		case "/openApi/V2/PayOrder/MoneyRenewStaticIp":
+			expectedPayload = `{"InstanceIdList":[10001],"ReqOrderNo":"DJ-RENEW-1","StaticSetmealId":101}`
+		case "/openApi/V2/PayOrder/GetStaticIpInfo", "/openApi/V2/StaticProxy/updateStaticPassword":
+			expectedPayload = `{"InstanceId":10001}`
+		case "/openApi/V2/PayOrder/MoneyChangeBandWidth":
+			expectedPayload = `{"ChangeBandWidthPriceList":[{"InstanceId":10001,"Mbps":20}],"ReqOrderNo":"DJ-BW-1"}`
+		}
+		if expectedPayload != "" && string(mustJSON(request)) != expectedPayload {
+			t.Errorf("unexpected %s payload: %s, want %s", path, bizPlain, expectedPayload)
+		}
 		switch path {
 		case "/openApi/V2/StaticProxy/package":
 			return true, "0", "Success", []map[string]any{
@@ -438,11 +498,11 @@ func TestIPDeepAdapterCatalogRenewAndRateLimitRetry(t *testing.T) {
 		case "/openApi/V2/PayOrder/MoneyRenewStaticIp":
 			return true, "0", "Success", map[string]any{"OrderNo": "RENEW-001", "ReqOrderNo": "DJ-RENEW-1", "Status": 0}
 		case "/openApi/V2/PayOrder/GetStaticIpInfo":
-			return true, "0", "Success", map[string]any{"InstanceId": 10001, "Host": "h1", "Ip": "1.1.1.1", "Port": "1080", "Status": 1}
+			return true, "0", "Success", map[string]any{"InstanceId": 10001, "Host": "h1", "Ip": "192.0.2.1", "Port": "1080", "Status": 1, "Password": "new-password"}
 		case "/openApi/V2/StaticProxy/updateStaticPassword":
-			return true, "0", "Success", map[string]any{"InstanceId": 10001, "Password": "new-password"}
+			return true, "0", "Success", nil
 		case "/openApi/V2/PayOrder/MoneyChangeBandWidth":
-			return true, "0", "Success", map[string]any{"OrderNo": "BW-001", "ReqOrderNo": "DJ-BW-1", "Status": 0}
+			return true, "0", "Success", map[string]any{"OrderNo": "BW-001", "ReqOrderNo": "DJ-BW-1", "Status": 1}
 		default:
 			return false, "60001", "Not found", nil
 		}
@@ -457,11 +517,11 @@ func TestIPDeepAdapterCatalogRenewAndRateLimitRetry(t *testing.T) {
 	})
 
 	// 10007 限流重试应换用全新 nonce 并成功
-	pkgs, err := adapter.ListStaticPackages(context.Background(), "staticResidential")
+	pkgs, err := adapter.ListStaticPackages(context.Background(), "isp")
 	if err != nil || len(pkgs) != 1 || pkgs[0].ID != "101" || pkgs[0].DurationDays != 30 {
 		t.Fatalf("ListStaticPackages failed: pkgs=%+v err=%v", pkgs, err)
 	}
-	products, err := adapter.ListStaticProducts(context.Background(), "staticResidential")
+	products, err := adapter.ListStaticProducts(context.Background(), " ISP ")
 	if err != nil || len(products) != 1 || products[0].ID != "prod-us-lax" || products[0].Price != "3.5" {
 		t.Fatalf("ListStaticProducts failed: products=%+v err=%v", products, err)
 	}
@@ -489,7 +549,109 @@ func TestIPDeepAdapterCatalogRenewAndRateLimitRetry(t *testing.T) {
 		DownstreamOrderNo: "DJ-BW-1",
 		Items:             []ChangeBandwidthItem{{ExternalInstanceID: "10001", Mbps: 20}},
 	})
-	if err != nil || !bwResp.OK || bwResp.OrderNo != "BW-001" {
+	if err != nil || !bwResp.OK || bwResp.OrderNo != "BW-001" || bwResp.Status != "completed" {
 		t.Fatalf("ChangeBandwidth failed: resp=%+v err=%v", bwResp, err)
+	}
+}
+
+func TestIPDeepAdapterCatalogAllTypes(t *testing.T) {
+	disableRequestPacing(t)
+	apiKey, apiSecret := "ipdeep_key", "ipdeep_secret"
+	server := newMockIPDeepServer(t, apiKey, apiSecret, func(path string, _ ipdeepRequestEnvelope, bizPlain string) (bool, string, string, any) {
+		var request struct{ ProxyType string }
+		if err := json.Unmarshal([]byte(bizPlain), &request); err != nil {
+			t.Errorf("decode catalog payload: %v", err)
+			return false, "10001", "Bad request", nil
+		}
+		var city string
+		switch request.ProxyType {
+		case "staticResidential":
+			city = "LAX"
+		case "staticDataCenter":
+			city = "NYC"
+		default:
+			t.Errorf("unexpected ProxyType: %q", request.ProxyType)
+			return false, "10001", "Bad ProxyType", nil
+		}
+		switch path {
+		case "/openApi/V2/StaticProxy/package":
+			rows := []map[string]any{{"Id": 101, "Day": 30}, {"Id": 102, "Day": 60}}
+			if city == "NYC" {
+				rows = []map[string]any{{"Id": "101", "Day": 30}, {"Id": 103, "Day": 90}}
+			}
+			return true, "0", "Success", rows
+		case "/openApi/V2/StaticProxy/products":
+			return true, "0", "Success", []map[string]any{{"Id": city, "CityCode": city, "Price": "3.5"}}
+		case "/openApi/V2/StaticProxy/area":
+			return true, "0", "Success", []ipdeepAreaNode{{
+				Code: "NA", Level: 1, Children: []ipdeepAreaNode{{
+					Code: "US", Level: 2, Children: []ipdeepAreaNode{{Code: city, Level: 3}},
+				}},
+			}}
+		default:
+			t.Errorf("unexpected path: %s", path)
+			return false, "60001", "Not found", nil
+		}
+	})
+	t.Cleanup(server.Close)
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{BaseURL: server.URL, ApiKey: apiKey, ApiSecret: apiSecret})
+	ctx := context.Background()
+
+	packages, err := adapter.ListStaticPackages(ctx, "")
+	if err != nil || len(packages) != 4 || packages[0].ID != "101" || packages[1].ID != "102" || packages[2].ID != "101" || packages[2].Type != ipdeepStaticDataCenter || packages[3].ID != "103" {
+		t.Fatalf("all packages: %+v, err=%v", packages, err)
+	}
+	products, err := adapter.ListStaticProducts(ctx, "")
+	if err != nil || len(products) != 2 || products[0].ProxyType != "staticResidential" || products[1].ProxyType != "staticDataCenter" {
+		t.Fatalf("all products: %+v, err=%v", products, err)
+	}
+	areas, err := adapter.ListStaticAreas(ctx, "")
+	if err != nil || len(areas) != 1 || len(areas[0].Children) != 1 || len(areas[0].Children[0].Children) != 2 {
+		t.Fatalf("all areas: %+v, err=%v", areas, err)
+	}
+	for _, filter := range []string{"dc", " STATICDATACENTER "} {
+		products, err := adapter.ListStaticProducts(ctx, filter)
+		if err != nil || len(products) != 1 || products[0].CityCode != "NYC" {
+			t.Fatalf("%s products: %+v, err=%v", filter, products, err)
+		}
+	}
+	if _, err := adapter.ListStaticAreas(ctx, "unknown"); err == nil || !strings.Contains(err.Error(), "unsupported") {
+		t.Fatalf("invalid filter error = %v", err)
+	}
+}
+
+func TestIPDeepAdapterRejectsUntrackableOrders(t *testing.T) {
+	disableRequestPacing(t)
+	apiKey, apiSecret := "ipdeep_key", "ipdeep_secret"
+	server := newMockIPDeepServer(t, apiKey, apiSecret, func(path string, _ ipdeepRequestEnvelope, _ string) (bool, string, string, any) {
+		if path != "/openApi/V2/PayOrder/MoneyChangeBandWidth" {
+			t.Errorf("unexpected upstream call: %s", path)
+			return false, "10001", "Bad request", nil
+		}
+		return true, "0", "Success", map[string]any{"Status": 1}
+	})
+	t.Cleanup(server.Close)
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{BaseURL: server.URL, ApiKey: apiKey, ApiSecret: apiSecret})
+	ctx := context.Background()
+	bandwidth := ChangeBandwidthReq{Items: []ChangeBandwidthItem{{ExternalInstanceID: "10001", Mbps: 20}}}
+	checkInvalid := func(operation string, result *CreateUpstreamOrderResp, err error) {
+		t.Helper()
+		if err != nil || result == nil || result.OK || result.ErrorCode != "invalid_request" {
+			t.Fatalf("%s without a business order number: result=%+v err=%v", operation, result, err)
+		}
+	}
+	result, err := adapter.CreateOrder(ctx, CreateUpstreamOrderReq{
+		UpstreamSpec: jsonmap.JSON{"area_code": "NA", "country_code": "US", "city_code": "LAX", "setmeal_id": "101"},
+	})
+	checkInvalid("purchase", result, err)
+	result, err = adapter.RenewStaticIPs(ctx, RenewStaticIPReq{ExternalInstanceIDs: []string{"10001"}, ProviderPlanID: "101"})
+	checkInvalid("renewal", result, err)
+	result, err = adapter.ChangeBandwidth(ctx, bandwidth)
+	checkInvalid("bandwidth", result, err)
+
+	bandwidth.DownstreamOrderNo = "DJ-BW-1"
+	result, err = adapter.ChangeBandwidth(ctx, bandwidth)
+	if err == nil || result != nil || !strings.Contains(err.Error(), "without OrderNo") {
+		t.Fatalf("bandwidth response without an upstream order number: result=%+v err=%v", result, err)
 	}
 }

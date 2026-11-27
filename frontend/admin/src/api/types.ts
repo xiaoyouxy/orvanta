@@ -606,6 +606,44 @@ export interface AdminSiteConnection {
   updated_at: string
 }
 
+export interface AdminStaticIPImportOffer {
+  id: string
+  spec: AdminStaticIPSpec
+  name: string
+  quote?: string
+  quote_currency?: string
+  quote_basis?: 'catalog' | 'package'
+  imported: boolean
+  existing?: {
+    product_id: number
+    sku_id: number
+    title: LocalizedText
+    sku_code: string
+    price: string | number
+    published: boolean
+  }
+}
+
+export interface AdminStaticIPImportRequest {
+  connection_id: number
+  category_id: number
+  publish: boolean
+  items: {
+    offer_id: string
+    price: string
+    local_product_id?: number
+    local_sku_id?: number
+  }[]
+}
+
+export interface AdminStaticIPImportResult {
+  offer_id: string
+  product_id?: number
+  sku_id?: number
+  status: 'created' | 'bound' | 'skipped' | 'failed'
+  message?: string
+}
+
 export type AdminStaticIPStatus =
   | 'provisioning'
   | 'active'

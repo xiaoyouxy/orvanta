@@ -106,6 +106,57 @@ type SaveBindingCommand struct {
 	RenewPlans        []domain.RenewPlan
 }
 
+type ImportOffer struct {
+	ID            string           `json:"id"`
+	Spec          domain.Spec      `json:"spec"`
+	Name          string           `json:"name"`
+	Quote         string           `json:"quote,omitempty"`
+	QuoteCurrency string           `json:"quote_currency,omitempty"`
+	QuoteBasis    string           `json:"quote_basis,omitempty"`
+	Imported      bool             `json:"imported"`
+	Existing      *ImportCandidate `json:"existing,omitempty"`
+}
+
+type ImportCandidate struct {
+	ProductID uint         `json:"product_id"`
+	SKUID     uint         `json:"sku_id"`
+	Title     jsonmap.JSON `json:"title"`
+	SKUCode   string       `json:"sku_code"`
+	Price     money.Amount `json:"price"`
+	Published bool         `json:"published"`
+}
+
+type ImportItem struct {
+	OfferID        string          `json:"offer_id" binding:"required"`
+	Price          decimal.Decimal `json:"price"`
+	LocalProductID uint            `json:"local_product_id,omitempty"`
+	LocalSKUID     uint            `json:"local_sku_id,omitempty"`
+}
+
+type ImportRequest struct {
+	ConnectionID uint         `json:"connection_id" binding:"required"`
+	CategoryID   uint         `json:"category_id"`
+	Publish      bool         `json:"publish"`
+	Items        []ImportItem `json:"items" binding:"required,min=1,max=50,dive"`
+}
+
+type ImportCommand struct {
+	Binding    SaveBindingCommand
+	OfferID    string
+	CategoryID uint
+	Publish    bool
+	Title      jsonmap.JSON
+}
+
+type ImportResult struct {
+	OfferID   string `json:"offer_id"`
+	ProductID uint   `json:"product_id,omitempty"`
+	SKUID     uint   `json:"sku_id,omitempty"`
+	Status    string `json:"status"`
+	ErrorKey  string `json:"-"`
+	Message   string `json:"message,omitempty"`
+}
+
 // CreateRenewOrderInput 是会员发起单个或同连接批量续费下单的请求参数。
 type CreateRenewOrderInput struct {
 	UserID      uint

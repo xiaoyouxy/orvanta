@@ -35,6 +35,18 @@ type StaticProxyProduct struct {
 	ProviderMeta jsonmap.JSON `json:"provider_meta,omitempty"`
 }
 
+type StaticProxyOffer struct {
+	Product    StaticProxyProduct
+	Package    StaticProxyPackage
+	NativeType int
+	Mbps       int
+	QuoteBasis string
+}
+
+type StaticProxyImportCatalog interface {
+	ListStaticOffers(ctx context.Context) ([]StaticProxyOffer, error)
+}
+
 // StaticProxyAreaNode 描述代理供应商地区层级树。
 type StaticProxyAreaNode struct {
 	Code     string                `json:"code"`

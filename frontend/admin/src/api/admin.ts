@@ -667,6 +667,12 @@ export const adminAPI = {
     api.get('/admin/static-ips/catalog/products', { params }),
   getStaticIPCatalogAreas: (params: { connection_id: number | string; proxy_type?: string }) =>
     api.get('/admin/static-ips/catalog/areas', { params }),
+
+  getStaticIPImportOffers: (connectionId: number) =>
+    api.get('/admin/static-ips/catalog/offers', { params: { connection_id: connectionId } }),
+
+  importStaticIPOffers: (payload: import('./types').AdminStaticIPImportRequest) =>
+    api.post('/admin/static-ips/catalog/import', payload),
   getStaticIPBinding: (skuId: number) =>
     api.get(`/admin/static-ips/bindings/${skuId}`, { silentStatuses: [404] }),
   bindStaticIPSKU: (data: AdminStaticIPBindSKUPayload) => api.post('/admin/static-ips/bindings', data),

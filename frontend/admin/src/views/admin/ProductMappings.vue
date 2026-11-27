@@ -18,6 +18,8 @@ import { buildAdminCategoryPath, createAdminCategoryChildCountMap, createAdminCa
 import TableSkeleton from '@/components/TableSkeleton.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import { useListRefresh, type ListFetchOptions } from '@/composables/useListRefresh'
+import { isStaticProxyProtocol } from '@/utils/staticIp'
+import StaticIPImportWizard from './components/StaticIPImportWizard.vue'
 
 const { t } = useI18n()
 const loading = ref(true)
@@ -85,6 +87,8 @@ const detailData = ref<MappingDetail | null>(null)
 // Import dialog
 const showImportModal = ref(false)
 const importConnectionId = ref('')
+const staticImportBusy = ref(false)
+const staticImportConnection = computed(() => connections.value.find(connection => String(connection.id) === importConnectionId.value && isStaticProxyProtocol(connection.protocol)))
 const importCategoryId = ref('__none__')
 const upstreamProducts = ref<UpstreamProduct[]>([])
 const mappedUpstreamIds = ref<Set<number>>(new Set())
@@ -437,7 +441,7 @@ const openImportModal = () => {
   showImportModal.value = true
 }
 
-const closeImportModal = () => { showImportModal.value = false }
+const closeImportModal = () => { if (!staticImportBusy.value) showImportModal.value = false }
 
 const hasMoreUpstream = computed(() => upstreamProducts.value.length < upstreamTotal.value)
 
@@ -643,6 +647,7 @@ watch(importConnectionId, (value) => {
   categoryProductCounts.value = null
   categoryCountsFailed.value = false
   loadingCategoryCounts.value = false
+  if (staticImportConnection.value) return
   fetchUpstreamProducts(value)
   fetchUpstreamCategories(value)
   fetchUpstreamCategoryCounts(value)
@@ -1000,8 +1005,8 @@ onMounted(() => { fetchConnections(); fetchCategories(); fetchMappings() })
     </div>
 
     <!-- Import Dialog -->
-    <Dialog v-model:open="showImportModal" @update:open="(value: boolean) => { if (!value) closeImportModal() }">
-      <DialogScrollContent class="w-[calc(100vw-1rem)] max-w-5xl max-h-[85vh] p-4 sm:p-6" @interact-outside="(e: Event) => e.preventDefault()">
+    <Dialog :open="showImportModal" @update:open="(value: boolean) => { if (!value) closeImportModal() }">
+      <DialogScrollContent class="w-[calc(100vw-1rem)] max-w-5xl max-h-[85vh] overflow-y-auto p-4 sm:p-6" @interact-outside="(e: Event) => e.preventDefault()" @escape-key-down="(e: Event) => { if (staticImportBusy) e.preventDefault() }">
         <DialogHeader>
           <DialogTitle>{{ t('productMappings.importTitle') }}</DialogTitle>
         </DialogHeader>
@@ -1010,7 +1015,7 @@ onMounted(() => { fetchConnections(); fetchCategories(); fetchMappings() })
           <div class="flex flex-col gap-4 lg:flex-row lg:items-end">
             <div class="min-w-[200px] flex-1">
               <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('productMappings.import.selectConnection') }}</label>
-              <Select v-model="importConnectionId">
+              <Select v-model="importConnectionId" :disabled="staticImportBusy">
                 <SelectTrigger class="h-9 w-full"><SelectValue :placeholder="t('productMappings.import.selectConnectionPlaceholder')" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem v-for="conn in connections" :key="conn.id" :value="String(conn.id)">{{ conn.name }}</SelectItem>
@@ -1018,7 +1023,7 @@ onMounted(() => { fetchConnections(); fetchCategories(); fetchMappings() })
               </Select>
             </div>
             <!-- View mode tabs (only show when categories are supported) -->
-            <div v-if="importConnectionId && upstreamCategoriesSupported" class="flex items-center gap-1 rounded-lg border border-border p-0.5">
+            <div v-if="importConnectionId && !staticImportConnection && upstreamCategoriesSupported" class="flex items-center gap-1 rounded-lg border border-border p-0.5">
               <button
                 class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
                 :class="importViewMode === 'category' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'"
@@ -1032,6 +1037,8 @@ onMounted(() => { fetchConnections(); fetchCategories(); fetchMappings() })
             </div>
           </div>
 
+          <StaticIPImportWizard v-if="staticImportConnection" :key="staticImportConnection.id" :connection-id="staticImportConnection.id" :categories="categories" @busy="staticImportBusy = $event" @completed="fetchMappings(1)" @close="closeImportModal" />
+          <template v-else>
           <!-- Category options: auto-create + local category selector -->
           <div v-if="importConnectionId" class="flex flex-col gap-4 lg:flex-row lg:items-end">
             <div v-if="importViewMode === 'category' && upstreamCategoriesSupported" class="flex items-center gap-2">
@@ -1227,6 +1234,7 @@ onMounted(() => { fetchConnections(); fetchCategories(); fetchMappings() })
               </Button>
             </div>
           </div>
+          </template>
         </div>
       </DialogScrollContent>
     </Dialog>

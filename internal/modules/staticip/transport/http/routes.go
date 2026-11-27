@@ -10,6 +10,8 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.GET("/static-ips/catalog/packages", handler.ListCatalogPackages)
 	authorized.GET("/static-ips/catalog/products", handler.ListCatalogProducts)
 	authorized.GET("/static-ips/catalog/areas", handler.ListCatalogAreas)
+	authorized.GET("/static-ips/catalog/offers", handler.ListImportOffers)
+	authorized.POST("/static-ips/catalog/import", handler.ImportOffers)
 	authorized.GET("/static-ips/bindings/:sku_id", handler.GetBinding)
 	authorized.POST("/static-ips/bindings", handler.BindSKU)
 	authorized.GET("/static-ips/renew-plans", handler.ListRenewPlans)
