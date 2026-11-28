@@ -38,6 +38,17 @@ type OperationResolver interface {
 	ResolveForOrder(orderID uint) (*OperationSpec, bool, error)
 }
 
+// PurchaseRouteResolver 解析静态 IP 新购三态路由并记录上游缺货熔断计数。
+type PurchaseRouteResolver interface {
+	ResolvePurchaseRoute(localSKUID uint, excludeConnectionIDs []uint) (*PurchaseRouteSpec, bool, error)
+	RecordRouteFailure(routeID uint, failureCode string) error
+}
+
+// OrderRefundPort 在采购确定性失败时按幂等 Reference 自动退回站内钱包。
+type OrderRefundPort interface {
+	RefundProcurementFailure(input AutoRefundInput) error
+}
+
 type FulfillmentHook interface {
 	OnProcurementFulfilled(order *procurementdomain.Order, fulfillment *Fulfillment) error
 }

@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	staticipsupplybootstrap "github.com/dujiao-next/internal/bootstrap/staticipsupply"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
@@ -55,8 +56,12 @@ import (
 	staticiporderreader "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderreader"
 	staticipprovider "github.com/dujiao-next/internal/modules/staticip/infrastructure/providergateway"
 	staticiphttp "github.com/dujiao-next/internal/modules/staticip/transport/http"
+	staticipsupplycontract "github.com/dujiao-next/internal/modules/staticipsupply/contract"
+	staticipsupplydomain "github.com/dujiao-next/internal/modules/staticipsupply/domain"
+	staticipsupplygormstore "github.com/dujiao-next/internal/modules/staticipsupply/infrastructure/gormstore"
 	"github.com/dujiao-next/internal/queue"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
 	"github.com/dujiao-next/internal/telegramidentity"
 	"github.com/dujiao-next/internal/upstream"
 	"github.com/gin-gonic/gin"
@@ -1239,5 +1244,281 @@ func TestHTTPHandlersRenewOrdersAndAdminExpiryScan(t *testing.T) {
 	}
 	if scanEnv.Data.ScannedCount != 1 || scanEnv.Data.MarkedExpiredCount != 1 {
 		t.Fatalf("expected 1 scanned and 1 marked expired, got %+v", scanEnv.Data)
+	}
+}
+
+type supplyRouteAdapter struct {
+	supply staticipsupplycontract.PurchaseRouteResolver
+}
+
+func (a supplyRouteAdapter) ResolvePurchaseRoute(localSKUID uint, excludeConnectionIDs []uint) (*procurementcontract.PurchaseRouteSpec, bool, error) {
+	spec, owned, err := a.supply.ResolvePurchaseRoute(localSKUID, excludeConnectionIDs)
+	if errors.Is(err, staticipsupplycontract.ErrNoHealthyStaticIPRoute) {
+		err = procurementcontract.ErrNoHealthyStaticIPRoute
+	}
+	if spec == nil {
+		return nil, owned, err
+	}
+	return &procurementcontract.PurchaseRouteSpec{
+		RouteID:          spec.RouteID,
+		LocalProductID:   spec.LocalProductID,
+		LocalSKUID:       spec.LocalSKUID,
+		ProductLineID:    spec.ProductLineID,
+		ProductLineCode:  spec.ProductLineCode,
+		ConnectionID:     spec.ConnectionID,
+		ProviderOfferKey: spec.ProviderOfferKey,
+		RenewSpecKey:     spec.RenewSpecKey,
+		UpstreamSpec:     spec.UpstreamSpec,
+	}, owned, err
+}
+
+func (a supplyRouteAdapter) RecordRouteFailure(routeID uint, failureCode string) error {
+	return a.supply.RecordRouteFailure(routeID, failureCode)
+}
+
+func TestV2RenewSpecKeyMismatch(t *testing.T) {
+	db := setupP4TestDB(t)
+	if err := db.AutoMigrate(&staticipsupplydomain.ProductLine{}, &staticipsupplydomain.SKURoute{}); err != nil {
+		t.Fatalf("automigrate staticipsupply tables: %v", err)
+	}
+	connRepo := siteconnectiongormstore.New(db)
+	connSvc := siteconnectionapp.NewService(connRepo, "test-secret-key", t.TempDir())
+
+	expireAt := time.Now().UTC().Add(180 * 24 * time.Hour).Truncate(time.Second)
+	var buyReq map[string]any
+	mockIPDeep := newMockIPDeepServer(t, "k-r1", "s-r1", func(path string, bizPlain string) (bool, string, string, any) {
+		switch path {
+		case "/openApi/V2/PayOrder/MoneyBuyStaticIp":
+			_ = json.Unmarshal([]byte(bizPlain), &buyReq)
+			return true, "0", "Success", map[string]any{
+				"OrderNo":     "IPD-BUY-180D",
+				"ReqOrderNo":  buyReq["ReqOrderNo"],
+				"OrderStatus": 0,
+			}
+		case "/openApi/V2/PayOrder/info":
+			return true, "0", "Success", map[string]any{
+				"OrderNo":      "IPD-BUY-180D",
+				"OrderPrice":   "48.00",
+				"SuccessCount": 1,
+				"OrderStatus":  1,
+				"IpInfos": []map[string]any{
+					{
+						"InstanceId":  99001,
+						"Host":        "lax-99001.proxy.example",
+						"Ip":          "198.51.100.88",
+						"Port":        1080,
+						"UserName":    "user180",
+						"Password":    "pass180",
+						"Protocol":    "socks5",
+						"Status":      1,
+						"NativeType":  1,
+						"Mbps":        20,
+						"ExpireTime":  expireAt.Format("2006-01-02 15:04:05"),
+						"AreaCode":    "NA",
+						"CountryCode": "US",
+						"CountryName": "United States",
+						"CityCode":    "LAX",
+						"CityName":    "Los Angeles",
+					},
+				},
+			}
+		default:
+			return false, "60001", "not found", nil
+		}
+	})
+	defer mockIPDeep.Close()
+
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:               "ipdeep-r1",
+		BaseURL:            mockIPDeep.URL,
+		ApiKey:             "k-r1",
+		ApiSecret:          "s-r1",
+		Protocol:           constants.ConnectionProtocolIPDeep,
+		ExchangeRate:       7.0,
+		PriceMarkupPercent: 20,
+		AllowNewPurchase:   &trueVal,
+		AllowRenew:         &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create connection: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate connection: %v", err)
+	}
+
+	supplySvc, err := staticipsupplybootstrap.New(staticipsupplybootstrap.Dependencies{
+		Repository:       staticipsupplygormstore.New(db),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+		Connections:      connSvc,
+		ConnectionRepo:   connRepo,
+	})
+	if err != nil {
+		t.Fatalf("init staticipsupply: %v", err)
+	}
+
+	line, err := supplySvc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_pro_bw",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "静态住宅宽带", "zh-TW": "靜態住宅寬帶", "en-US": "Residential Pro BW"},
+		Status:        staticipsupplydomain.ProductLineStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	const wantRenewSpecKey = "res_pro_bw:US:LAX:20m"
+	sku30 := &productdomain.ProductSKU{
+		ProductID:        line.LocalProductID,
+		SKUCode:          "US-LAX-20M-30D",
+		SpecValuesJSON:   jsonmap.JSON{"country_code": "US", "city_code": "LAX", "bandwidth_mbps": 20, "duration_days": 30, "renew_spec_key": wantRenewSpecKey},
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("68.00")),
+		CostPriceAmount:  money.FromDecimal(decimal.RequireFromString("56.00")),
+		ManualStockTotal: constants.ManualStockUnlimited,
+		IsActive:         true,
+	}
+	sku180 := &productdomain.ProductSKU{
+		ProductID:        line.LocalProductID,
+		SKUCode:          "US-LAX-20M-180D",
+		SpecValuesJSON:   jsonmap.JSON{"country_code": "US", "city_code": "LAX", "bandwidth_mbps": 20, "duration_days": 180, "renew_spec_key": wantRenewSpecKey},
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("360.00")),
+		CostPriceAmount:  money.FromDecimal(decimal.RequireFromString("300.00")),
+		ManualStockTotal: constants.ManualStockUnlimited,
+		IsActive:         true,
+	}
+	if err := db.Create(sku30).Error; err != nil {
+		t.Fatalf("create 30d sku: %v", err)
+	}
+	if err := db.Create(sku180).Error; err != nil {
+		t.Fatalf("create 180d sku: %v", err)
+	}
+
+	upPrice := decimal.RequireFromString("48.00")
+	if _, err := supplySvc.UpsertRoute(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID:       sku180.ID,
+		ConnectionID:     conn.ID,
+		ProviderOfferKey: "ipdeep:NA:US:LAX:180:1:20",
+		RenewSpecKey:     wantRenewSpecKey,
+		ProviderSpec: jsonmap.JSON{
+			"proxy_type":    "static_residential",
+			"area_code":     "NA",
+			"country_code":  "US",
+			"city_code":     "LAX",
+			"setmeal_id":    "180",
+			"duration_days": 180,
+			"native_type":   1,
+			"mbps":          20,
+			"protocol":      "socks5",
+		},
+		UpstreamPrice:    &upPrice,
+		UpstreamCurrency: "USD",
+		RouteStatus:      staticipsupplydomain.RouteStatusActive,
+	}); err != nil {
+		t.Fatalf("upsert 180d route: %v", err)
+	}
+
+	staticIPSvc, procSvc, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	procSvc.PurchaseRouteResolver = supplyRouteAdapter{supply: supplySvc}
+
+	plan30Price := decimal.RequireFromString("68.00")
+	plan30Up := decimal.RequireFromString("8.00")
+	savedPlans, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID:   conn.ID,
+		LocalProductID: line.LocalProductID,
+		LocalSKUID:     sku30.ID,
+		SpecKey:        wantRenewSpecKey,
+		RenewPlans: []staticipdomain.RenewPlanInput{
+			{
+				ProviderPlanID: "30",
+				Name:           "30天续费",
+				DurationDays:   30,
+				UpstreamPrice:  &plan30Up,
+				PriceAmount:    &plan30Price,
+				Currency:       "CNY",
+			},
+		},
+	})
+	if err != nil || len(savedPlans) != 1 {
+		t.Fatalf("save 30d renew plan: plans=%v err=%v", savedPlans, err)
+	}
+
+	const buyerUserID uint = 777
+	order := &orderdomain.Order{
+		OrderNo:        "DJ-R1-180D-001",
+		UserID:         buyerUserID,
+		Status:         constants.OrderStatusPaid,
+		Currency:       "CNY",
+		OriginalAmount: money.FromDecimal(decimal.RequireFromString("360.00")),
+		TotalAmount:    money.FromDecimal(decimal.RequireFromString("360.00")),
+	}
+	if err := db.Create(order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	if err := db.Create(&orderdomain.OrderItem{
+		OrderID:         order.ID,
+		ProductID:       line.LocalProductID,
+		SKUID:           sku180.ID,
+		Quantity:        1,
+		FulfillmentType: constants.FulfillmentTypeUpstream,
+		TitleJSON:       jsonmap.JSON{"zh-CN": "静态住宅宽带 180天"},
+		UnitPrice:       money.FromDecimal(decimal.RequireFromString("360.00")),
+		TotalPrice:      money.FromDecimal(decimal.RequireFromString("360.00")),
+	}).Error; err != nil {
+		t.Fatalf("create order item: %v", err)
+	}
+
+	if err := procSvc.CreateForOrder(order.ID); err != nil {
+		t.Fatalf("CreateForOrder: %v", err)
+	}
+	var procOrder procurementdomain.Order
+	if err := db.Where("local_order_id = ?", order.ID).First(&procOrder).Error; err != nil {
+		t.Fatalf("load procurement order: %v", err)
+	}
+	if err := procSvc.SubmitToUpstream(procOrder.ID); err != nil {
+		t.Fatalf("SubmitToUpstream: %v", err)
+	}
+	if err := procSvc.PollUpstreamStatus(procOrder.ID); err != nil {
+		t.Fatalf("PollUpstreamStatus: %v", err)
+	}
+
+	inst, err := store.GetByConnectionAndExternalID(conn.ID, "99001")
+	if err != nil || inst == nil {
+		t.Fatalf("expected delivered instance 99001, got inst=%v err=%v", inst, err)
+	}
+	if inst.SpecKey != wantRenewSpecKey {
+		t.Fatalf("inst.SpecKey = %q, want %q", inst.SpecKey, wantRenewSpecKey)
+	}
+	if inst.ProductLineID != line.ID {
+		t.Fatalf("inst.ProductLineID = %d, want %d", inst.ProductLineID, line.ID)
+	}
+	if inst.UpstreamOrderNo != "IPD-BUY-180D" {
+		t.Fatalf("inst.UpstreamOrderNo = %q, want IPD-BUY-180D", inst.UpstreamOrderNo)
+	}
+	if inst.AuthMode != "userpass" {
+		t.Fatalf("inst.AuthMode = %q, want userpass", inst.AuthMode)
+	}
+	wantCutoff := expireAt.Add(-720 * time.Minute)
+	if inst.RenewCutoffAt == nil || !inst.RenewCutoffAt.UTC().Equal(wantCutoff) {
+		t.Fatalf("inst.RenewCutoffAt = %v, want %v", inst.RenewCutoffAt, wantCutoff)
+	}
+
+	userView, err := staticIPSvc.GetUserInstance(buyerUserID, inst.ID)
+	if err != nil {
+		t.Fatalf("GetUserInstance: %v", err)
+	}
+	if !userView.CanRenew || len(userView.RenewPlans) != 1 || userView.RenewPlans[0].ID != savedPlans[0].ID {
+		t.Fatalf("expected 180d instance to match 30d renew plan, got can_renew=%v plans=%+v", userView.CanRenew, userView.RenewPlans)
+	}
+
+	renewView, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      buyerUserID,
+		InstanceIDs: []uint{inst.ID},
+		RenewPlanID: savedPlans[0].ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenewOrder with matched 30d plan: %v", err)
+	}
+	if renewView.OrderID == 0 || renewView.DurationDays != 30 || renewView.ConnectionID != conn.ID {
+		t.Fatalf("unexpected renew order view: %+v", renewView)
 	}
 }

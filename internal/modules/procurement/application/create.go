@@ -9,6 +9,7 @@ import (
 	"github.com/dujiao-next/internal/logger"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 
 	"github.com/google/uuid"
 )
@@ -65,7 +66,7 @@ func (s *Service) createProcurementForSingleOrder(order *procurementdomain.Local
 		connectionID     uint
 		actionType       = constants.ProcurementActionPurchase
 		expectedQuantity int
-		upstreamSpec     = map[string]interface{}(nil)
+		upstreamSpec     jsonmap.JSON
 	)
 
 	// 优先检查是否为静态 IP 续费等关联操作订单（强路由到实例出生连接，不受商品新购路由切换影响）。
@@ -91,15 +92,108 @@ func (s *Service) createProcurementForSingleOrder(order *procurementdomain.Local
 		item := order.Items[0]
 		expectedQuantity = item.Quantity
 
-		// 查找商品映射
-		foundConnID, found, err := s.mappingRepo.FindConnectionID(item.ProductID)
-		if err != nil {
-			return fmt.Errorf("lookup product mapping: %w", err)
+		routeOwned := false
+		if s.PurchaseRouteResolver != nil && item.SKUID > 0 {
+			routeSpec, owned, routeErr := s.PurchaseRouteResolver.ResolvePurchaseRoute(item.SKUID, nil)
+			if owned {
+				routeOwned = true
+				if routeErr != nil {
+					if errors.Is(routeErr, procurementcontract.ErrNoHealthyStaticIPRoute) {
+						fallbackConnID := uint(0)
+						if routeSpec != nil {
+							fallbackConnID = routeSpec.ConnectionID
+						}
+						errMsg := procurementcontract.ErrNoHealthyStaticIPRoute.Error()
+						procOrder := &procurementdomain.Order{
+							ConnectionID:     fallbackConnID,
+							LocalOrderID:     order.ID,
+							LocalOrderNo:     order.OrderNo,
+							ExternalReqNo:    order.OrderNo,
+							ActionType:       actionType,
+							ExpectedQuantity: expectedQuantity,
+							UpstreamSpec:     upstreamSpec,
+							Status:           constants.ProcurementStatusFailedDefinitive,
+							LocalSellAmount:  order.TotalAmount,
+							Currency:         order.Currency,
+							ErrorMessage:     errMsg,
+							TraceID:          uuid.NewString(),
+						}
+						if createErr := s.procRepo.Create(procOrder); createErr != nil {
+							return fmt.Errorf("create definitive failed procurement order: %w", createErr)
+						}
+						logger.Warnw("procurement_no_healthy_static_ip_route",
+							"procurement_order_id", procOrder.ID,
+							"local_order_id", order.ID,
+							"local_sku_id", item.SKUID,
+							"connection_id", fallbackConnID,
+						)
+						if s.OrderRefund != nil {
+							if refundErr := s.OrderRefund.RefundProcurementFailure(procurementcontract.AutoRefundInput{
+								OrderID:     order.ID,
+								FailedCount: expectedQuantity,
+								TotalCount:  expectedQuantity,
+								Reference:   fmt.Sprintf("proc_order_refund:%d", procOrder.ID),
+								Remark:      errMsg,
+							}); refundErr != nil {
+								logger.Errorw("procurement_auto_refund_failed",
+									"procurement_order_id", procOrder.ID,
+									"local_order_id", order.ID,
+									"error", refundErr,
+								)
+							}
+						}
+						s.notifyProcurementFailure(procOrder, errMsg)
+						return nil
+					}
+					return fmt.Errorf("resolve static ip purchase route: %w", routeErr)
+				}
+				if routeSpec == nil || routeSpec.ConnectionID == 0 {
+					return fmt.Errorf("resolve static ip purchase route: empty route spec for sku %d", item.SKUID)
+				}
+				connectionID = routeSpec.ConnectionID
+				spec := make(jsonmap.JSON, len(routeSpec.UpstreamSpec)+5)
+				for k, v := range routeSpec.UpstreamSpec {
+					spec[k] = v
+				}
+				if routeSpec.RouteID > 0 {
+					if _, exists := spec["route_id"]; !exists {
+						spec["route_id"] = routeSpec.RouteID
+					}
+				}
+				if offerKey := strings.TrimSpace(routeSpec.ProviderOfferKey); offerKey != "" {
+					if _, exists := spec["offer_key"]; !exists {
+						spec["offer_key"] = offerKey
+					}
+				}
+				if renewKey := strings.TrimSpace(routeSpec.RenewSpecKey); renewKey != "" {
+					if _, exists := spec["renew_spec_key"]; !exists {
+						spec["renew_spec_key"] = renewKey
+					}
+				}
+				if _, exists := spec["tried_connection_ids"]; !exists {
+					spec["tried_connection_ids"] = []uint{routeSpec.ConnectionID}
+				}
+				if routeSpec.ProductLineID > 0 {
+					if _, exists := spec["product_line_id"]; !exists {
+						spec["product_line_id"] = routeSpec.ProductLineID
+					}
+				}
+				upstreamSpec = spec
+			} else if routeErr != nil {
+				return fmt.Errorf("resolve static ip purchase route: %w", routeErr)
+			}
 		}
-		if !found {
-			return fmt.Errorf("no product mapping for product %d", item.ProductID)
+
+		if !routeOwned {
+			foundConnID, found, err := s.mappingRepo.FindConnectionID(item.ProductID)
+			if err != nil {
+				return fmt.Errorf("lookup product mapping: %w", err)
+			}
+			if !found {
+				return fmt.Errorf("no product mapping for product %d", item.ProductID)
+			}
+			connectionID = foundConnID
 		}
-		connectionID = foundConnID
 	}
 
 	procOrder := &procurementdomain.Order{

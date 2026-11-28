@@ -168,15 +168,20 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		}
 		item := localOrder.Items[0]
 
-		// 查找 SKU 映射（兼容数字 SKU ID 与代理复合规格 UpstreamSpec）
-		upstreamSKU, found, err := s.skuMapRepo.FindUpstreamSKU(item.SKUID)
-		if err != nil {
-			s.markProcurementError(procOrder, fmt.Sprintf("lookup sku mapping failed: %v", err))
-			return fmt.Errorf("lookup sku mapping: %w", err)
-		}
-		if !found || (upstreamSKU.SKUID == 0 && len(upstreamSKU.Spec) == 0) {
-			s.rejectProcurement(procOrder, fmt.Sprintf("no sku mapping for local sku %d", item.SKUID))
-			return nil // 永久性错误，不重试
+		var upstreamSKU procurementcontract.UpstreamSKURef
+		if len(procOrder.UpstreamSpec) > 0 {
+			upstreamSKU.Spec = procOrder.UpstreamSpec
+		} else {
+			foundSKU, found, err := s.skuMapRepo.FindUpstreamSKU(item.SKUID)
+			if err != nil {
+				s.markProcurementError(procOrder, fmt.Sprintf("lookup sku mapping failed: %v", err))
+				return fmt.Errorf("lookup sku mapping: %w", err)
+			}
+			if !found || (foundSKU.SKUID == 0 && len(foundSKU.Spec) == 0) {
+				s.rejectProcurement(procOrder, fmt.Sprintf("no sku mapping for local sku %d", item.SKUID))
+				return nil
+			}
+			upstreamSKU = foundSKU
 		}
 
 		req = procurementcontract.CreateOrderRequest{

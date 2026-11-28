@@ -13,6 +13,7 @@ import (
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/upstream"
 )
 
 const staticIPFulfillmentSchema = "static_ip_v1"
@@ -80,13 +81,21 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 			specKey = strings.TrimSpace(mappingMeta.UpstreamProductKey)
 		}
 	}
+	var productLineID uint
 	if len(procOrder.UpstreamSpec) > 0 {
 		procSpec := domain.ParseSpecFromJSONMap(procOrder.UpstreamSpec)
 		fallbackSpec = mergeSpecFallback(fallbackSpec, procSpec)
+		if specKey == "" {
+			specKey = readSpecString(procOrder.UpstreamSpec, "renew_spec_key")
+		}
+		productLineID = readSpecUint(procOrder.UpstreamSpec, "product_line_id")
 	}
 	if specKey == "" && (fallbackSpec.AreaCode != "" || fallbackSpec.CountryCode != "" || fallbackSpec.CityCode != "") {
 		specKey = domain.BuildSpecKey(fallbackSpec)
 	}
+
+	upstreamOrderNo := strings.TrimSpace(procOrder.UpstreamOrderNo)
+	renewCutoffMinutes := upstream.ProtocolCapabilities(providerProtocol).RenewCutoffMinutes
 
 	now := time.Now()
 	instances := make([]*domain.Instance, 0, len(items))
@@ -109,6 +118,21 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 		}
 		isSpecialOffer := item.IsSpecialOffer || fallbackSpec.IsSpecialOffer
 
+		var renewCutoffAt *time.Time
+		if item.ExpireAt.Time != nil && !item.ExpireAt.Time.IsZero() && renewCutoffMinutes > 0 {
+			cutoff := item.ExpireAt.Time.UTC().Add(-time.Duration(renewCutoffMinutes) * time.Minute)
+			renewCutoffAt = &cutoff
+		}
+		username := strings.TrimSpace(item.Username)
+		password := strings.TrimSpace(item.Password)
+		authMode := firstNonEmpty(
+			readSpecString(item.ProviderMeta, "auth_mode"),
+			readSpecString(procOrder.UpstreamSpec, "auth_mode"),
+		)
+		if authMode == "" && (username != "" || password != "") {
+			authMode = "userpass"
+		}
+
 		inst := &domain.Instance{
 			UserID:             orderMeta.UserID,
 			OrderID:            orderMeta.OrderID,
@@ -118,6 +142,8 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 			ProviderProtocol:   providerProtocol,
 			LocalProductID:     orderMeta.LocalProductID,
 			LocalSKUID:         orderMeta.LocalSKUID,
+			ProductLineID:      productLineID,
+			UpstreamOrderNo:    upstreamOrderNo,
 			SpecKey:            specKey,
 			ExternalInstanceID: extID,
 			ProxyType:          firstNonEmpty(item.ProxyType, fallbackSpec.ProxyType),
@@ -130,8 +156,9 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 			Host:               strings.TrimSpace(item.Host),
 			ExitIP:             strings.TrimSpace(item.ExitIP),
 			Port:               strings.TrimSpace(item.Port),
-			Username:           strings.TrimSpace(item.Username),
-			Password:           strings.TrimSpace(item.Password),
+			Username:           username,
+			Password:           password,
+			AuthMode:           authMode,
 			Protocol:           firstNonEmpty(item.Protocol, fallbackSpec.Protocol),
 			Status:             status,
 			NativeType:         nativeType,
@@ -139,6 +166,7 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 			IsSpecialOffer:     isSpecialOffer,
 			ActivatedAt:        item.ActivatedAt.Time,
 			ExpireAt:           item.ExpireAt.Time,
+			RenewCutoffAt:      renewCutoffAt,
 			LastSyncedAt:       &now,
 			ProviderMeta:       item.ProviderMeta,
 		}
@@ -467,6 +495,53 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func readSpecString(spec jsonmap.JSON, key string) string {
+	if len(spec) == 0 {
+		return ""
+	}
+	raw, ok := spec[key]
+	if !ok || raw == nil {
+		return ""
+	}
+	if s, ok := raw.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func readSpecUint(spec jsonmap.JSON, key string) uint {
+	if len(spec) == 0 {
+		return 0
+	}
+	raw, ok := spec[key]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch v := raw.(type) {
+	case uint:
+		return v
+	case uint64:
+		return uint(v)
+	case int:
+		if v > 0 {
+			return uint(v)
+		}
+	case int64:
+		if v > 0 {
+			return uint(v)
+		}
+	case float64:
+		if v > 0 {
+			return uint(v)
+		}
+	case string:
+		if parsed, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64); err == nil {
+			return uint(parsed)
+		}
+	}
+	return 0
 }
 
 func mergeSpecFallback(primary, secondary domain.Spec) domain.Spec {

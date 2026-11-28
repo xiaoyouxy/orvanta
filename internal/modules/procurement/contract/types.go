@@ -53,6 +53,28 @@ type OperationSpec struct {
 	ExpectedQuantity int
 }
 
+// PurchaseRouteSpec 描述经静态 IP 路由表解析出的新购上游连接与规格参数。
+type PurchaseRouteSpec struct {
+	RouteID          uint
+	LocalProductID   uint
+	LocalSKUID       uint
+	ProductLineID    uint
+	ProductLineCode  string
+	ConnectionID     uint
+	ProviderOfferKey string
+	RenewSpecKey     string
+	UpstreamSpec     jsonmap.JSON
+}
+
+// AutoRefundInput 描述采购确定性失败触发的幂等钱包退款请求。
+type AutoRefundInput struct {
+	OrderID     uint
+	FailedCount int
+	TotalCount  int
+	Reference   string
+	Remark      string
+}
+
 type CreateOrderRequest struct {
 	SKUID             uint
 	UpstreamSpec      jsonmap.JSON

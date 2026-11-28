@@ -23,6 +23,8 @@ type Instance struct {
 	ProviderProtocol   string       `gorm:"type:varchar(32);not null" json:"provider_protocol"`
 	LocalProductID     uint         `gorm:"index;not null" json:"local_product_id"`
 	LocalSKUID         uint         `gorm:"column:local_sku_id;index;not null" json:"local_sku_id"`
+	ProductLineID      uint         `gorm:"index;not null;default:0" json:"product_line_id"`
+	UpstreamOrderNo    string       `gorm:"type:varchar(64);index;not null;default:''" json:"upstream_order_no"`
 	SpecKey            string       `gorm:"type:varchar(160);index;not null;default:''" json:"spec_key"`
 	ExternalInstanceID string       `gorm:"type:varchar(128);uniqueIndex:uniq_static_ip_conn_ext;not null" json:"external_instance_id"`
 	ProxyType          string       `gorm:"type:varchar(32);not null;default:''" json:"proxy_type"`
@@ -37,6 +39,7 @@ type Instance struct {
 	Port               string       `gorm:"type:varchar(16);not null;default:''" json:"port"`
 	Username           string       `gorm:"type:varchar(128);not null;default:''" json:"username"`
 	Password           string       `gorm:"type:varchar(128);not null;default:''" json:"password"`
+	AuthMode           string       `gorm:"type:varchar(32);not null;default:''" json:"auth_mode"`
 	Protocol           string       `gorm:"type:varchar(32);not null;default:''" json:"protocol"`
 	Status             string       `gorm:"type:varchar(32);index;not null;default:'active'" json:"status"`
 	NativeType         int          `gorm:"not null;default:0" json:"native_type"`
@@ -44,6 +47,7 @@ type Instance struct {
 	IsSpecialOffer     bool         `gorm:"not null;default:false" json:"is_special_offer"`
 	ActivatedAt        *time.Time   `json:"activated_at,omitempty"`
 	ExpireAt           *time.Time   `gorm:"index" json:"expire_at,omitempty"`
+	RenewCutoffAt      *time.Time   `gorm:"index" json:"renew_cutoff_at,omitempty"`
 	LastSyncedAt       *time.Time   `json:"last_synced_at,omitempty"`
 	RemindedTierDays   int          `gorm:"not null;default:0" json:"reminded_tier_days"`
 	RemindedExpireAt   *time.Time   `json:"reminded_expire_at,omitempty"`
