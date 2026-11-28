@@ -18,11 +18,14 @@ import (
 )
 
 // AdminRefundToWalletInput describes an order refund whose settlement target
-// is the registered user's wallet.
+// is the registered user's wallet. Reference enables transactional idempotency;
+// SkipRefundWindowCheck bypasses MaxRefundDays for internal automated refunds.
 type AdminRefundToWalletInput struct {
-	OrderID uint
-	Amount  money.Amount
-	Remark  string
+	OrderID               uint
+	Amount                money.Amount
+	Remark                string
+	Reference             string
+	SkipRefundWindowCheck bool
 }
 
 // AdminRefundToWallet executes the order refund workflow and delegates only
@@ -47,14 +50,18 @@ func (s *Service) AdminRefundToWallet(
 	if walletRemark == "" {
 		walletRemark = "管理员退款到余额"
 	}
-	reference := fmt.Sprintf("order:%d:admin_refund:%d", input.OrderID, time.Now().UnixNano())
+	customReference := strings.TrimSpace(input.Reference)
+	reference := customReference
+	if reference == "" {
+		reference = fmt.Sprintf("order:%d:admin_refund:%d", input.OrderID, time.Now().UnixNano())
+	}
 	var (
 		transactionResult  *walletdomain.Transaction
 		refundRecordResult *orderdomain.OrderRefundRecord
 	)
 
 	config := settingsapp.DefaultOrderRefundConfig()
-	if s.settingService != nil {
+	if !input.SkipRefundWindowCheck && s.settingService != nil {
 		loaded, err := s.settingService.GetOrderRefundConfig()
 		if err != nil {
 			return nil, nil, nil, err
@@ -71,6 +78,16 @@ func (s *Service) AdminRefundToWallet(
 		if locked == nil {
 			return ErrOrderNotFound
 		}
+		if customReference != "" {
+			existingTxn, err := findExistingWalletRefund(tx, customReference)
+			if err != nil {
+				return err
+			}
+			if existingTxn != nil {
+				transactionResult = existingTxn
+				return nil
+			}
+		}
 		order := *locked
 		if order.UserID == 0 {
 			return walletcontract.ErrNotSupportedForGuest
@@ -79,7 +96,7 @@ func (s *Service) AdminRefundToWallet(
 			return ErrOrderStatusInvalid
 		}
 		now := time.Now()
-		if settingsapp.IsOrderRefundWindowExpired(order.CreatedAt, order.PaidAt, config.MaxRefundDays, now) {
+		if !input.SkipRefundWindowCheck && settingsapp.IsOrderRefundWindowExpired(order.CreatedAt, order.PaidAt, config.MaxRefundDays, now) {
 			return ErrOrderRefundExpired
 		}
 		if order.TotalAmount.Decimal.LessThanOrEqual(decimal.Zero) {
@@ -191,4 +208,12 @@ func (s *Service) AdminRefundToWallet(
 		return nil, nil, nil, ErrOrderNotFound
 	}
 	return order, transactionResult, refundRecordResult, nil
+}
+
+func findExistingWalletRefund(tx ordercontract.Transaction, reference string) (*walletdomain.Transaction, error) {
+	walletTx := tx.Wallets()
+	if walletTx == nil || walletTx.Wallets() == nil {
+		return nil, walletcontract.ErrTransactionRequired
+	}
+	return walletTx.Wallets().GetTransactionByReference(reference)
 }

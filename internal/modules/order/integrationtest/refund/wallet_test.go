@@ -3,9 +3,11 @@ package refund_test
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	orderwiring "github.com/dujiao-next/internal/bootstrap/order"
 	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
 	. "github.com/dujiao-next/internal/modules/order/application/refund"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
@@ -40,6 +42,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 func setupOrderRefundWalletTest(t *testing.T) (*Service, *gorm.DB) {
@@ -689,5 +692,555 @@ func TestWalletServiceAdminRefundToWalletChildCountsAgainstParent(t *testing.T) 
 	}
 	if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{OrderID: parent.ID, Amount: forty}); !errors.Is(err, walletcontract.ErrRefundExceeded) {
 		t.Fatalf("parent refund after full child refund must be rejected, got %v", err)
+	}
+}
+
+func setupOrderRefundWalletSingleWriter(tb testing.TB, silent bool) (*Service, *ordergormstore.Store, *gorm.DB) {
+	tb.Helper()
+	dsn := fmt.Sprintf("file:wallet_single_writer_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	cfg := &gorm.Config{}
+	if silent {
+		cfg.Logger = gormlogger.Discard
+	}
+	db, err := gorm.Open(sqlite.Open(dsn), cfg)
+	if err != nil {
+		tb.Fatalf("open sqlite failed: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		tb.Fatalf("resolve sql db failed: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	tb.Cleanup(func() {
+		_ = sqlDB.Close()
+	})
+	if err := db.Exec("PRAGMA busy_timeout=5000").Error; err != nil {
+		tb.Fatalf("set sqlite busy_timeout failed: %v", err)
+	}
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&fulfillmentdomain.Fulfillment{},
+		&siteconnectiondomain.Connection{},
+		&procurementdomain.Order{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+		&walletdomain.Account{},
+		&walletdomain.Transaction{},
+		&orderdomain.OrderRefundRecord{},
+		&paymentdomain.Payment{},
+		&settingsstore.SettingRecord{},
+	); err != nil {
+		tb.Fatalf("auto migrate failed: %v", err)
+	}
+	gormdb.DB = db
+	walletService := walletServiceForTest(db)
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	userRepo := userstore.New(db)
+	affiliateSvc := affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil)
+	settingSvc := settingsapp.NewService(settingsstore.New(db))
+	svc := New(
+		orderStore,
+		userRepo,
+		affiliateSvc,
+		settingSvc,
+		walletService,
+		paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+	)
+	return svc, orderStore, db
+}
+
+func TestOrderWalletAutoRefundIdempotentByReference(t *testing.T) {
+	svc, _, db := setupOrderRefundWalletSingleWriter(t, false)
+	createTestUser(t, db, 901)
+	createTestUser(t, db, 902)
+
+	order := createTestOrder(t, db, 901, "DJTESTAUTOREFUND9001", decimal.RequireFromString("60.00"))
+	paidAt := time.Now().AddDate(0, 0, -45)
+	if err := db.Model(&orderdomain.Order{}).Where("id = ?", order.ID).Updates(map[string]interface{}{
+		"status":  constants.OrderStatusPaid,
+		"paid_at": paidAt,
+	}).Error; err != nil {
+		t.Fatalf("update paid order failed: %v", err)
+	}
+
+	profile := affiliatedomain.Profile{
+		UserID:        902,
+		AffiliateCode: "AFFT901A",
+		Status:        constants.AffiliateProfileStatusActive,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+	if err := db.Create(&profile).Error; err != nil {
+		t.Fatalf("create affiliate profile failed: %v", err)
+	}
+	commission := affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            order.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.RequireFromString("60.00")),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(50)),
+		CommissionAmount:   money.FromDecimal(decimal.RequireFromString("30.00")),
+		Status:             constants.AffiliateCommissionStatusAvailable,
+		CreatedAt:          time.Now(),
+		UpdatedAt:          time.Now(),
+	}
+	if err := db.Create(&commission).Error; err != nil {
+		t.Fatalf("create affiliate commission failed: %v", err)
+	}
+
+	const (
+		workers = 10
+		refKey  = "proc_order_refund:9001"
+	)
+	type callResult struct {
+		txn *walletdomain.Transaction
+		err error
+	}
+	results := make([]callResult, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, txn, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+				OrderID:               order.ID,
+				Amount:                money.FromDecimal(decimal.RequireFromString("60.00")),
+				Remark:                "采购失败自动退款到余额",
+				Reference:             refKey,
+				SkipRefundWindowCheck: true,
+			})
+			results[idx] = callResult{txn: txn, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var canonicalTxnID uint
+	for i, res := range results {
+		if res.err != nil {
+			t.Fatalf("goroutine %d failed: %v", i, res.err)
+		}
+		if res.txn == nil || res.txn.ID == 0 {
+			t.Fatalf("goroutine %d returned nil/zero transaction", i)
+		}
+		if res.txn.Reference != refKey {
+			t.Fatalf("goroutine %d expected reference %q, got %q", i, refKey, res.txn.Reference)
+		}
+		if canonicalTxnID == 0 {
+			canonicalTxnID = res.txn.ID
+		} else if res.txn.ID != canonicalTxnID {
+			t.Fatalf("goroutine %d expected txn ID %d, got %d", i, canonicalTxnID, res.txn.ID)
+		}
+	}
+
+	replayedOrder, replayedTxn, replayedRecord, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+		OrderID:               order.ID,
+		Amount:                money.FromDecimal(decimal.RequireFromString("60.00")),
+		Remark:                "采购失败自动退款到余额",
+		Reference:             refKey,
+		SkipRefundWindowCheck: true,
+	})
+	if err != nil {
+		t.Fatalf("sequential replay failed: %v", err)
+	}
+	if replayedTxn == nil || replayedTxn.ID != canonicalTxnID || replayedTxn.Reference != refKey {
+		t.Fatalf("sequential replay returned unexpected txn: %+v", replayedTxn)
+	}
+	if replayedRecord != nil {
+		t.Fatalf("sequential replay must not create a new refund record, got %+v", replayedRecord)
+	}
+	if replayedOrder == nil || !replayedOrder.RefundedAmount.Decimal.Equal(decimal.RequireFromString("60.00")) || replayedOrder.Status != constants.OrderStatusRefunded {
+		t.Fatalf("unexpected order state after replay: %+v", replayedOrder)
+	}
+
+	account, err := walletServiceForTest(db).GetAccount(901)
+	if err != nil {
+		t.Fatalf("get wallet account failed: %v", err)
+	}
+	if !account.Balance.Decimal.Equal(decimal.RequireFromString("60.00")) {
+		t.Fatalf("expected wallet balance 60.00, got %s", account.Balance.String())
+	}
+
+	var txnCount int64
+	if err := db.Model(&walletdomain.Transaction{}).Where("reference = ?", refKey).Count(&txnCount).Error; err != nil {
+		t.Fatalf("count wallet transactions failed: %v", err)
+	}
+	if txnCount != 1 {
+		t.Fatalf("expected exactly 1 wallet transaction for %q, got %d", refKey, txnCount)
+	}
+
+	var refundRecordCount int64
+	if err := db.Model(&orderdomain.OrderRefundRecord{}).Where("order_id = ?", order.ID).Count(&refundRecordCount).Error; err != nil {
+		t.Fatalf("count refund records failed: %v", err)
+	}
+	if refundRecordCount != 1 {
+		t.Fatalf("expected exactly 1 order refund record, got %d", refundRecordCount)
+	}
+
+	var refreshedCommission affiliatedomain.Commission
+	if err := db.First(&refreshedCommission, commission.ID).Error; err != nil {
+		t.Fatalf("reload affiliate commission failed: %v", err)
+	}
+	if !refreshedCommission.CommissionAmount.Decimal.Equal(decimal.Zero) {
+		t.Fatalf("expected affiliate commission reversed to 0, got %s", refreshedCommission.CommissionAmount.String())
+	}
+	if refreshedCommission.Status != constants.AffiliateCommissionStatusRejected {
+		t.Fatalf("expected affiliate commission status %s, got %s", constants.AffiliateCommissionStatusRejected, refreshedCommission.Status)
+	}
+
+	guestOrder := createTestOrder(t, db, 0, "DJTESTAUTOREFUND-GUEST", decimal.RequireFromString("25.00"))
+	if err := db.Model(&orderdomain.Order{}).Where("id = ?", guestOrder.ID).Updates(map[string]interface{}{
+		"status":      constants.OrderStatusPaid,
+		"paid_at":     paidAt,
+		"guest_email": "guest@example.com",
+	}).Error; err != nil {
+		t.Fatalf("update guest order failed: %v", err)
+	}
+	if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+		OrderID:               guestOrder.ID,
+		Amount:                money.FromDecimal(decimal.RequireFromString("25.00")),
+		Reference:             "proc_order_refund:guest",
+		SkipRefundWindowCheck: true,
+	}); !errors.Is(err, walletcontract.ErrNotSupportedForGuest) {
+		t.Fatalf("expected ErrNotSupportedForGuest for guest order, got %v", err)
+	}
+
+	unpaidOrder := createTestOrder(t, db, 901, "DJTESTAUTOREFUND-UNPAID", decimal.RequireFromString("25.00"))
+	if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+		OrderID:               unpaidOrder.ID,
+		Amount:                money.FromDecimal(decimal.RequireFromString("25.00")),
+		Reference:             "proc_order_refund:unpaid",
+		SkipRefundWindowCheck: true,
+	}); !errors.Is(err, ErrOrderStatusInvalid) {
+		t.Fatalf("expected ErrOrderStatusInvalid for unpaid order, got %v", err)
+	}
+
+	if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+		OrderID:               order.ID,
+		Amount:                money.FromDecimal(decimal.RequireFromString("1.00")),
+		Reference:             "proc_order_refund:9001:extra",
+		SkipRefundWindowCheck: true,
+	}); !errors.Is(err, walletcontract.ErrRefundExceeded) {
+		t.Fatalf("expected ErrRefundExceeded on already-refunded order with fresh reference, got %v", err)
+	}
+}
+
+func TestProcurementPartialOrFullRefundAmountExactRounding(t *testing.T) {
+	svc, orderStore, db := setupOrderRefundWalletSingleWriter(t, false)
+	refunder := orderwiring.NewAutoRefunder(orderStore, svc)
+	walletSvc := walletServiceForTest(db)
+	expiredPaidAt := time.Now().AddDate(0, 0, -45)
+
+	t.Run("expired_discounted_full_refund", func(t *testing.T) {
+		createTestUser(t, db, 911)
+		discounted := createTestOrder(t, db, 911, "DJTESTROUND-DISCOUNT", decimal.RequireFromString("62.33"))
+		if err := db.Model(&orderdomain.Order{}).Where("id = ?", discounted.ID).Updates(map[string]interface{}{
+			"original_amount": money.FromDecimal(decimal.RequireFromString("100.00")),
+			"discount_amount": money.FromDecimal(decimal.RequireFromString("37.67")),
+			"total_amount":    money.FromDecimal(decimal.RequireFromString("62.33")),
+			"status":          constants.OrderStatusCompleted,
+			"paid_at":         expiredPaidAt,
+		}).Error; err != nil {
+			t.Fatalf("update discounted order failed: %v", err)
+		}
+
+		fullRes, err := refunder.RefundProcurementFailure(orderwiring.AutoRefundInput{
+			OrderID:     discounted.ID,
+			FailedCount: 1,
+			TotalCount:  1,
+			Reference:   "proc_order_refund:discount-1",
+		})
+		if err != nil {
+			t.Fatalf("expired discounted full auto-refund failed: %v", err)
+		}
+		if !fullRes.RefundAmount.Decimal.Equal(decimal.RequireFromString("62.33")) {
+			t.Fatalf("expected refund amount 62.33, got %s", fullRes.RefundAmount.String())
+		}
+		if fullRes.Order == nil || fullRes.Order.Status != constants.OrderStatusRefunded || !fullRes.Order.RefundedAmount.Decimal.Equal(decimal.RequireFromString("62.33")) {
+			t.Fatalf("unexpected discounted order after refund: %+v", fullRes.Order)
+		}
+		if fullRes.Transaction == nil || fullRes.Transaction.Reference != "proc_order_refund:discount-1" {
+			t.Fatalf("unexpected transaction after discounted refund: %+v", fullRes.Transaction)
+		}
+
+		acc911, err := walletSvc.GetAccount(911)
+		if err != nil {
+			t.Fatalf("get account 911 failed: %v", err)
+		}
+		if !acc911.Balance.Decimal.Equal(decimal.RequireFromString("62.33")) {
+			t.Fatalf("expected wallet balance 62.33, got %s", acc911.Balance.String())
+		}
+
+		replayRes, err := refunder.RefundProcurementFailure(orderwiring.AutoRefundInput{
+			OrderID:     discounted.ID,
+			FailedCount: 1,
+			TotalCount:  1,
+			Reference:   "proc_order_refund:discount-1",
+		})
+		if err != nil {
+			t.Fatalf("auto-refunder replay failed: %v", err)
+		}
+		if !replayRes.RefundAmount.Decimal.IsZero() || replayRes.Order.Status != constants.OrderStatusRefunded {
+			t.Fatalf("unexpected auto-refunder replay result: %+v", replayRes)
+		}
+		_, replayTxn, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+			OrderID:               discounted.ID,
+			Amount:                money.FromDecimal(decimal.RequireFromString("62.33")),
+			Reference:             "proc_order_refund:discount-1",
+			SkipRefundWindowCheck: true,
+		})
+		if err != nil {
+			t.Fatalf("direct reference replay failed: %v", err)
+		}
+		if replayTxn == nil || replayTxn.ID != fullRes.Transaction.ID {
+			t.Fatalf("expected same txn ID %d on replay, got %+v", fullRes.Transaction.ID, replayTxn)
+		}
+		acc911After, err := walletSvc.GetAccount(911)
+		if err != nil {
+			t.Fatalf("reload account 911 failed: %v", err)
+		}
+		if !acc911After.Balance.Decimal.Equal(decimal.RequireFromString("62.33")) {
+			t.Fatalf("expected wallet balance to stay 62.33 after replay, got %s", acc911After.Balance.String())
+		}
+	})
+
+	t.Run("split_10_01_tail_capped", func(t *testing.T) {
+		createTestUser(t, db, 912)
+		split1001 := createTestOrder(t, db, 912, "DJTESTROUND-1001", decimal.RequireFromString("10.01"))
+		if err := db.Model(&orderdomain.Order{}).Where("id = ?", split1001.ID).Updates(map[string]interface{}{
+			"status":  constants.OrderStatusPaid,
+			"paid_at": expiredPaidAt,
+		}).Error; err != nil {
+			t.Fatalf("update 10.01 order failed: %v", err)
+		}
+		expected1001 := []struct {
+			ref    string
+			amount string
+			status string
+		}{
+			{"proc_order_refund:1001:1", "3.34", constants.OrderStatusPartiallyRefunded},
+			{"proc_order_refund:1001:2", "3.34", constants.OrderStatusPartiallyRefunded},
+			{"proc_order_refund:1001:3", "3.33", constants.OrderStatusRefunded},
+		}
+		for i, step := range expected1001 {
+			res, err := refunder.RefundProcurementFailure(orderwiring.AutoRefundInput{
+				OrderID:     split1001.ID,
+				FailedCount: 1,
+				TotalCount:  3,
+				Reference:   step.ref,
+			})
+			if err != nil {
+				t.Fatalf("10.01 split step %d failed: %v", i+1, err)
+			}
+			if !res.RefundAmount.Decimal.Equal(decimal.RequireFromString(step.amount)) {
+				t.Fatalf("10.01 split step %d expected %s, got %s", i+1, step.amount, res.RefundAmount.String())
+			}
+			if res.Order.Status != step.status {
+				t.Fatalf("10.01 split step %d expected status %s, got %s", i+1, step.status, res.Order.Status)
+			}
+			if i == 0 {
+				dupRes, dupErr := refunder.RefundProcurementFailure(orderwiring.AutoRefundInput{
+					OrderID:     split1001.ID,
+					FailedCount: 1,
+					TotalCount:  3,
+					Reference:   step.ref,
+				})
+				if dupErr != nil {
+					t.Fatalf("10.01 split step 1 duplicate reference failed: %v", dupErr)
+				}
+				if dupRes.Transaction == nil || dupRes.Transaction.ID != res.Transaction.ID {
+					t.Fatalf("10.01 split step 1 duplicate returned different txn: %+v vs %+v", dupRes.Transaction, res.Transaction)
+				}
+			}
+		}
+		acc912, err := walletSvc.GetAccount(912)
+		if err != nil {
+			t.Fatalf("get account 912 failed: %v", err)
+		}
+		if !acc912.Balance.Decimal.Equal(decimal.RequireFromString("10.01")) {
+			t.Fatalf("expected wallet balance 10.01, got %s", acc912.Balance.String())
+		}
+		var records1001 int64
+		if err := db.Model(&orderdomain.OrderRefundRecord{}).Where("order_id = ?", split1001.ID).Count(&records1001).Error; err != nil {
+			t.Fatalf("count 10.01 refund records failed: %v", err)
+		}
+		if records1001 != 3 {
+			t.Fatalf("expected 3 refund records for 10.01 order, got %d", records1001)
+		}
+	})
+
+	t.Run("split_10_00_full_closeout", func(t *testing.T) {
+		createTestUser(t, db, 913)
+		split1000 := createTestOrder(t, db, 913, "DJTESTROUND-1000", decimal.RequireFromString("10.00"))
+		if err := db.Model(&orderdomain.Order{}).Where("id = ?", split1000.ID).Updates(map[string]interface{}{
+			"status":  constants.OrderStatusPaid,
+			"paid_at": expiredPaidAt,
+		}).Error; err != nil {
+			t.Fatalf("update 10.00 order failed: %v", err)
+		}
+		steps1000 := []struct {
+			failed int
+			total  int
+			ref    string
+			amount string
+			status string
+		}{
+			{1, 3, "proc_order_refund:1000:1", "3.33", constants.OrderStatusPartiallyRefunded},
+			{1, 3, "proc_order_refund:1000:2", "3.33", constants.OrderStatusPartiallyRefunded},
+			{0, 0, "proc_order_refund:1000:3", "3.34", constants.OrderStatusRefunded},
+		}
+		for i, step := range steps1000 {
+			res, err := refunder.RefundProcurementFailure(orderwiring.AutoRefundInput{
+				OrderID:     split1000.ID,
+				FailedCount: step.failed,
+				TotalCount:  step.total,
+				Reference:   step.ref,
+			})
+			if err != nil {
+				t.Fatalf("10.00 split step %d failed: %v", i+1, err)
+			}
+			if !res.RefundAmount.Decimal.Equal(decimal.RequireFromString(step.amount)) {
+				t.Fatalf("10.00 split step %d expected %s, got %s", i+1, step.amount, res.RefundAmount.String())
+			}
+			if res.Order.Status != step.status {
+				t.Fatalf("10.00 split step %d expected status %s, got %s", i+1, step.status, res.Order.Status)
+			}
+		}
+		acc913, err := walletSvc.GetAccount(913)
+		if err != nil {
+			t.Fatalf("get account 913 failed: %v", err)
+		}
+		if !acc913.Balance.Decimal.Equal(decimal.RequireFromString("10.00")) {
+			t.Fatalf("expected wallet balance 10.00, got %s", acc913.Balance.String())
+		}
+	})
+}
+
+func seedPaidOrdersForRefundBench(b *testing.B, db *gorm.DB, userID uint, count int) []uint {
+	b.Helper()
+	now := time.Now()
+	user := userdomain.User{
+		ID:           userID,
+		Email:        fmt.Sprintf("bench_refund_%d@example.com", userID),
+		PasswordHash: "hash",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := db.Create(&user).Error; err != nil {
+		b.Fatalf("create benchmark user failed: %v", err)
+	}
+
+	total := money.FromDecimal(decimal.RequireFromString("50.00"))
+	zero := money.FromDecimal(decimal.Zero)
+	orders := make([]orderdomain.Order, count)
+	for i := 0; i < count; i++ {
+		paidAt := now
+		orders[i] = orderdomain.Order{
+			OrderNo:          fmt.Sprintf("DJBENCH-%d-%d", userID, i+1),
+			UserID:           userID,
+			Status:           constants.OrderStatusPaid,
+			Currency:         "CNY",
+			OriginalAmount:   total,
+			DiscountAmount:   zero,
+			TotalAmount:      total,
+			WalletPaidAmount: zero,
+			OnlinePaidAmount: total,
+			RefundedAmount:   zero,
+			PaidAt:           &paidAt,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		}
+	}
+	if err := db.CreateInBatches(&orders, 200).Error; err != nil {
+		b.Fatalf("seed benchmark orders failed: %v", err)
+	}
+	ids := make([]uint, count)
+	for i := range orders {
+		ids[i] = orders[i].ID
+	}
+	return ids
+}
+
+func BenchmarkAdminRefundToWallet(b *testing.B) {
+	svc, _, db := setupOrderRefundWalletSingleWriter(b, true)
+	orderIDs := seedPaidOrdersForRefundBench(b, db, 10001, b.N)
+	refundAmount := money.FromDecimal(decimal.RequireFromString("50.00"))
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+			OrderID: orderIDs[i],
+			Amount:  refundAmount,
+			Remark:  "benchmark refund",
+		}); err != nil {
+			b.Fatalf("iteration %d failed: %v", i, err)
+		}
+	}
+	b.StopTimer()
+
+	var txnCount int64
+	if err := db.Model(&walletdomain.Transaction{}).Count(&txnCount).Error; err != nil {
+		b.Fatalf("count wallet transactions failed: %v", err)
+	}
+	if txnCount != int64(b.N) {
+		b.Fatalf("expected %d wallet transactions, got %d", b.N, txnCount)
+	}
+}
+
+func BenchmarkAdminRefundToWalletIdempotentConcurrent(b *testing.B) {
+	const workers = 10
+	svc, _, db := setupOrderRefundWalletSingleWriter(b, true)
+	orderIDs := seedPaidOrdersForRefundBench(b, db, 10002, b.N)
+	refundAmount := money.FromDecimal(decimal.RequireFromString("50.00"))
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		orderID := orderIDs[i]
+		ref := fmt.Sprintf("bench_proc_refund:%d", orderID)
+		errs := make([]error, workers)
+		txnIDs := make([]uint, workers)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func(idx int) {
+				defer wg.Done()
+				_, txn, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+					OrderID:               orderID,
+					Amount:                refundAmount,
+					Remark:                "benchmark concurrent auto refund",
+					Reference:             ref,
+					SkipRefundWindowCheck: true,
+				})
+				errs[idx] = err
+				if txn != nil {
+					txnIDs[idx] = txn.ID
+				}
+			}(w)
+		}
+		wg.Wait()
+		for w := 0; w < workers; w++ {
+			if errs[w] != nil {
+				b.Fatalf("iteration %d worker %d failed: %v", i, w, errs[w])
+			}
+			if txnIDs[w] == 0 || txnIDs[w] != txnIDs[0] {
+				b.Fatalf("iteration %d worker %d expected txn ID %d, got %d", i, w, txnIDs[0], txnIDs[w])
+			}
+		}
+	}
+	b.StopTimer()
+
+	var txnCount int64
+	if err := db.Model(&walletdomain.Transaction{}).Count(&txnCount).Error; err != nil {
+		b.Fatalf("count wallet transactions failed: %v", err)
+	}
+	if txnCount != int64(b.N) {
+		b.Fatalf("expected %d wallet transactions, got %d", b.N, txnCount)
 	}
 }
