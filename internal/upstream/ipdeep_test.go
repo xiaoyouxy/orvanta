@@ -655,3 +655,364 @@ func TestIPDeepAdapterRejectsUntrackableOrders(t *testing.T) {
 		t.Fatalf("bandwidth response without an upstream order number: result=%+v err=%v", result, err)
 	}
 }
+
+func TestIPDeepErrorCodeOutOfStockNormalization(t *testing.T) {
+	disableRequestPacing(t)
+
+	codeCases := []struct {
+		code string
+		want string
+	}{
+		{code: "20001", want: "insufficient_balance"},
+		{code: "40007", want: "invalid_request"},
+		{code: "10001", want: "invalid_request"},
+		{code: "401", want: "unauthorized"},
+		{code: "10006", want: "unauthorized"},
+		{code: "10008", want: "unauthorized"},
+		{code: "1", want: "duplicate_order"},
+		{code: "2", want: "duplicate_order"},
+		{code: "60001", want: "not_found"},
+		{code: "10007", want: "rate_limited"},
+		{code: "10004", want: "timestamp_expired"},
+		{code: "10005", want: "nonce_conflict"},
+		{code: "product_out_of_stock", want: "product_out_of_stock"},
+		{code: "OUT_OF_STOCK", want: "product_out_of_stock"},
+		{code: " Stock_Insufficient ", want: "product_out_of_stock"},
+		{code: "Insufficient_Stock", want: "product_out_of_stock"},
+		{code: "", want: "upstream_error"},
+		{code: "   ", want: "upstream_error"},
+		{code: "50099", want: "ipdeep_50099"},
+	}
+	for _, tc := range codeCases {
+		if got := normalizeIPDeepErrorCode(tc.code); got != tc.want {
+			t.Errorf("normalizeIPDeepErrorCode(%q) = %q, want %q", tc.code, got, tc.want)
+		}
+	}
+
+	bizCases := []struct {
+		code    string
+		message string
+		want    string
+	}{
+		{code: "20001", message: "库存不足", want: "insufficient_balance"},
+		{code: "20001", message: "out of stock", want: "insufficient_balance"},
+		{code: "10001", message: "sold out", want: "invalid_request"},
+		{code: "50012", message: "当前地区库存不足", want: "product_out_of_stock"},
+		{code: "50012", message: "地区缺货", want: "product_out_of_stock"},
+		{code: "50012", message: "暂无可用IP", want: "product_out_of_stock"},
+		{code: "50012", message: "Selected city is Out of Stock", want: "product_out_of_stock"},
+		{code: "50012", message: "Inventory insufficient for region", want: "product_out_of_stock"},
+		{code: "", message: "余量不足", want: "product_out_of_stock"},
+		{code: "50099", message: "upstream busy", want: "ipdeep_50099"},
+	}
+	for _, tc := range bizCases {
+		if got := normalizeIPDeepBizError(tc.code, tc.message); got != tc.want {
+			t.Errorf("normalizeIPDeepBizError(%q, %q) = %q, want %q", tc.code, tc.message, got, tc.want)
+		}
+	}
+
+	var respCode, respMsg string
+	server := newMockIPDeepServer(t, "oos-key", "oos-secret", func(path string, _ ipdeepRequestEnvelope, _ string) (bool, string, string, any) {
+		if path != "/openApi/V2/PayOrder/MoneyBuyStaticIp" {
+			t.Fatalf("unexpected path: %s", path)
+		}
+		return false, respCode, respMsg, nil
+	})
+	defer server.Close()
+
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{
+		BaseURL:   server.URL,
+		ApiKey:    "oos-key",
+		ApiSecret: "oos-secret",
+		Protocol:  constants.ConnectionProtocolIPDeep,
+	})
+	req := CreateUpstreamOrderReq{
+		Quantity:          1,
+		DownstreamOrderNo: "DJ-OOS-1",
+		UpstreamSpec: jsonmap.JSON{
+			"area_code":    "NA",
+			"country_code": "US",
+			"city_code":    "LAX",
+			"setmeal_id":   "101",
+		},
+	}
+
+	serverCases := []struct {
+		name     string
+		errCode  string
+		errMsg   string
+		wantCode string
+	}{
+		{name: "chinese_oos", errCode: "50012", errMsg: "当前城市库存不足，请更换地区", wantCode: "product_out_of_stock"},
+		{name: "english_oos", errCode: "50013", errMsg: "No available IP in selected city", wantCode: "product_out_of_stock"},
+		{name: "balance_wins_over_stock_msg", errCode: "20001", errMsg: "余额不足且库存不足", wantCode: "insufficient_balance"},
+		{name: "unrelated_numeric", errCode: "50099", errMsg: "Temporary gateway error", wantCode: "ipdeep_50099"},
+	}
+	for _, tc := range serverCases {
+		t.Run(tc.name, func(t *testing.T) {
+			respCode = tc.errCode
+			respMsg = tc.errMsg
+			resp, err := adapter.CreateOrder(context.Background(), req)
+			if err != nil {
+				t.Fatalf("CreateOrder returned transport error: %v", err)
+			}
+			if resp == nil || resp.OK || resp.ErrorCode != tc.wantCode {
+				t.Fatalf("CreateOrder got resp=%+v, want OK=false ErrorCode=%q", resp, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestIPDeepCapabilitiesAndResidentialDatacenterOffers(t *testing.T) {
+	disableRequestPacing(t)
+
+	wantCaps := ProviderCapabilities{
+		SupportsCatalogSync:     false,
+		SupportsRenew:           true,
+		SupportsChangePassword:  true,
+		SupportsChangeBandwidth: true,
+		SupportsReplaceIP:       false,
+		SupportsPerIPWhitelist:  false,
+		SupportsCancelOrder:     false,
+		SupportsWebhook:         false,
+		IdempotentOnReqOrderNo:  false,
+		SupportsLiveQuote:       false,
+		SupportsLiveStock:       false,
+		SupportsExpiredRenew:    false,
+		RenewCutoffMinutes:      720,
+		RenewScope:              "instance",
+		SupportsCustomPassword:  false,
+	}
+	if got := ProtocolCapabilities(constants.ConnectionProtocolIPDeep); got != wantCaps {
+		t.Fatalf("ProtocolCapabilities(ipdeep) mismatch:\n got: %+v\nwant: %+v", got, wantCaps)
+	}
+
+	var mu sync.Mutex
+	requestedTypes := make(map[string]int)
+	server := newMockIPDeepServer(t, "cap-key", "cap-secret", func(path string, _ ipdeepRequestEnvelope, plain string) (bool, string, string, any) {
+		var req struct {
+			ProxyType string `json:"ProxyType"`
+		}
+		if err := json.Unmarshal([]byte(plain), &req); err != nil {
+			t.Fatalf("decode catalog req: %v", err)
+		}
+		mu.Lock()
+		requestedTypes[req.ProxyType]++
+		mu.Unlock()
+
+		switch path {
+		case "/openApi/V2/StaticProxy/products":
+			if req.ProxyType == ipdeepStaticDataCenter {
+				return true, "0", "Success", []map[string]any{
+					{"Id": "dc-de-fra", "AreaCode": "EU", "CountryCode": "DE", "CityCode": "FRA", "Price": "2.20", "ProxyType": ipdeepStaticDataCenter},
+					{"Id": "dc-incomplete", "AreaCode": "", "CountryCode": "DE", "CityCode": "BER", "Price": "2.20", "ProxyType": ipdeepStaticDataCenter},
+				}
+			}
+			return true, "0", "Success", []map[string]any{
+				{"Id": "res-us-lax", "AreaCode": "NA", "CountryCode": "US", "CityCode": "LAX", "Price": "5.00", "ProxyType": ipdeepStaticResidential},
+				{"Id": "res-incomplete", "AreaCode": "NA", "CountryCode": "US", "CityCode": "", "Price": "5.00", "ProxyType": ipdeepStaticResidential},
+				{"Id": "special-subnet-24", "AreaCode": "NA", "CountryCode": "US", "CityCode": "SJC", "Price": "199.00", "ProxyType": "specialOffer24"},
+			}
+		case "/openApi/V2/StaticProxy/package":
+			if req.ProxyType == ipdeepStaticDataCenter {
+				return true, "0", "Success", []map[string]any{
+					{"Id": 201, "Name": "30d DC", "Type": ipdeepStaticDataCenter, "Day": 30},
+					{"Id": 202, "Name": "60d DC", "Type": ipdeepStaticDataCenter, "Day": 60},
+				}
+			}
+			return true, "0", "Success", []map[string]any{
+				{"Id": 101, "Name": "30d Res", "Type": ipdeepStaticResidential, "Day": 30},
+				{"Id": 102, "Name": "90d Res", "Type": ipdeepStaticResidential, "Day": 90},
+				{"Id": 103, "Name": "invalid", "Type": ipdeepStaticResidential, "Day": 0},
+				{"Id": 104, "Name": "special /24", "Type": "specialOffer24", "Day": 30},
+			}
+		default:
+			t.Fatalf("unexpected path: %s", path)
+			return false, "", "", nil
+		}
+	})
+	defer server.Close()
+
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{
+		BaseURL:   server.URL,
+		ApiKey:    "cap-key",
+		ApiSecret: "cap-secret",
+		Protocol:  constants.ConnectionProtocolIPDeep,
+	})
+	if got := adapter.Capabilities(); got != wantCaps {
+		t.Fatalf("IPDeepAdapter.Capabilities() mismatch:\n got: %+v\nwant: %+v", got, wantCaps)
+	}
+
+	offers, err := adapter.ListStaticOffers(context.Background())
+	if err != nil {
+		t.Fatalf("ListStaticOffers failed: %v", err)
+	}
+	if len(requestedTypes) != 2 || requestedTypes[ipdeepStaticResidential] != 2 || requestedTypes[ipdeepStaticDataCenter] != 2 {
+		t.Fatalf("expected only residential and datacenter catalog queries, got %+v", requestedTypes)
+	}
+	if len(offers) != 4 {
+		t.Fatalf("expected 4 offers (2 residential + 2 datacenter), got %d: %+v", len(offers), offers)
+	}
+
+	type offerKey struct {
+		productID    string
+		proxyType    string
+		price        string
+		packageID    string
+		durationDays int
+	}
+	seen := make(map[offerKey]bool, len(offers))
+	for _, offer := range offers {
+		if offer.Mbps != 10 || offer.QuoteBasis != "catalog" || !strings.EqualFold(offer.Product.ProxyType, offer.Package.Type) {
+			t.Fatalf("invalid offer metadata/pairing: %+v", offer)
+		}
+		seen[offerKey{
+			productID:    offer.Product.ID,
+			proxyType:    offer.Product.ProxyType,
+			price:        offer.Product.Price,
+			packageID:    offer.Package.ID,
+			durationDays: offer.Package.DurationDays,
+		}] = true
+	}
+	expected := []offerKey{
+		{productID: "res-us-lax", proxyType: ipdeepStaticResidential, price: "5.00", packageID: "101", durationDays: 30},
+		{productID: "res-us-lax", proxyType: ipdeepStaticResidential, price: "5.00", packageID: "102", durationDays: 90},
+		{productID: "dc-de-fra", proxyType: ipdeepStaticDataCenter, price: "2.20", packageID: "201", durationDays: 30},
+		{productID: "dc-de-fra", proxyType: ipdeepStaticDataCenter, price: "2.20", packageID: "202", durationDays: 60},
+	}
+	for _, want := range expected {
+		if !seen[want] {
+			t.Errorf("missing expected offer %+v in %+v", want, offers)
+		}
+	}
+}
+
+func BenchmarkIPDeepListStaticOffers(b *testing.B) {
+	restore := SetRequestPacing(0, 0)
+	b.Cleanup(restore)
+
+	const (
+		apiKey    = "bench-key"
+		apiSecret = "bench-secret"
+	)
+
+	makePackages := func(proxyType string, baseID int) []map[string]any {
+		return []map[string]any{
+			{"Id": baseID + 1, "Name": "30d", "Type": proxyType, "Day": 30},
+			{"Id": baseID + 2, "Name": "60d", "Type": proxyType, "Day": 60},
+			{"Id": baseID + 3, "Name": "90d", "Type": proxyType, "Day": 90},
+			{"Id": baseID + 4, "Name": "180d", "Type": proxyType, "Day": 180},
+		}
+	}
+	makeProducts := func(proxyType string, count int) []map[string]any {
+		rows := make([]map[string]any, 0, count)
+		for i := 0; i < count; i++ {
+			code := int64ToString(int64(i + 1))
+			rows = append(rows, map[string]any{
+				"Id":          proxyType + "-" + code,
+				"AreaCode":    "NA",
+				"AreaName":    "North America",
+				"CountryCode": "US",
+				"CountryName": "United States",
+				"CityCode":    "C" + code,
+				"CityName":    "City " + code,
+				"Price":       "3.50",
+				"Name":        "US City " + code,
+				"ProxyType":   proxyType,
+				"Protocol":    "socks5",
+			})
+		}
+		return rows
+	}
+
+	encryptPayload := func(v any) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			b.Fatalf("marshal bench payload: %v", err)
+		}
+		enc, err := ipdeepEncryptJSON(string(raw), apiKey, apiSecret)
+		if err != nil {
+			b.Fatalf("encrypt bench payload: %v", err)
+		}
+		return enc
+	}
+
+	resProductsEnc := encryptPayload(makeProducts(ipdeepStaticResidential, 25))
+	dcProductsEnc := encryptPayload(makeProducts(ipdeepStaticDataCenter, 25))
+	resPackagesEnc := encryptPayload(makePackages(ipdeepStaticResidential, 100))
+	dcPackagesEnc := encryptPayload(makePackages(ipdeepStaticDataCenter, 200))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var env ipdeepRequestEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		bizPlain, err := ipdeepDecryptJSON(*env.Data, apiKey, apiSecret)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			ProxyType string `json:"ProxyType"`
+		}
+		if err := json.Unmarshal([]byte(bizPlain), &req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var resData string
+		switch r.URL.Path {
+		case "/openApi/V2/StaticProxy/products":
+			if req.ProxyType == ipdeepStaticDataCenter {
+				resData = dcProductsEnc
+			} else {
+				resData = resProductsEnc
+			}
+		case "/openApi/V2/StaticProxy/package":
+			if req.ProxyType == ipdeepStaticDataCenter {
+				resData = dcPackagesEnc
+			} else {
+				resData = resPackagesEnc
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Success": true,
+			"ErrCode": "0",
+			"ErrMsg":  "Success",
+			"ResData": resData,
+		})
+	}))
+	defer server.Close()
+
+	adapter := NewIPDeepAdapter(&siteconnectiondomain.Connection{
+		BaseURL:   server.URL,
+		ApiKey:    apiKey,
+		ApiSecret: apiSecret,
+		Protocol:  constants.ConnectionProtocolIPDeep,
+	})
+	ctx := context.Background()
+
+	offers, err := adapter.ListStaticOffers(ctx)
+	if err != nil {
+		b.Fatalf("warmup ListStaticOffers failed: %v", err)
+	}
+	if len(offers) != 200 {
+		b.Fatalf("expected 200 offers, got %d", len(offers))
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		got, err := adapter.ListStaticOffers(ctx)
+		if err != nil {
+			b.Fatalf("ListStaticOffers failed: %v", err)
+		}
+		if len(got) != 200 {
+			b.Fatalf("expected 200 offers, got %d", len(got))
+		}
+	}
+}

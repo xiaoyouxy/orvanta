@@ -9,6 +9,7 @@ import (
 	siteconnectioncontract "github.com/dujiao-next/internal/modules/siteconnection/contract"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/upstream"
 
 	"github.com/gin-gonic/gin"
 )
@@ -31,6 +32,29 @@ type MarkupReapplier interface {
 
 type updateStatusRequest struct {
 	Status string `json:"status" binding:"required"`
+}
+
+type siteConnectionResponse struct {
+	*siteconnectiondomain.Connection
+	Capabilities upstream.ProviderCapabilities `json:"capabilities"`
+}
+
+func withCapabilities(conn *siteconnectiondomain.Connection) siteConnectionResponse {
+	if conn == nil {
+		return siteConnectionResponse{}
+	}
+	return siteConnectionResponse{
+		Connection:   conn,
+		Capabilities: upstream.ProtocolCapabilities(conn.Protocol),
+	}
+}
+
+func withCapabilitiesList(conns []siteconnectiondomain.Connection) []siteConnectionResponse {
+	items := make([]siteConnectionResponse, len(conns))
+	for i := range conns {
+		items[i] = withCapabilities(&conns[i])
+	}
+	return items
 }
 
 // AdminHandler 处理后台站点对接连接请求。
@@ -63,7 +87,7 @@ func (h *AdminHandler) GetSiteConnections(c *gin.Context) {
 	}
 
 	pagination := response.BuildPagination(page, pageSize, total)
-	response.SuccessWithPage(c, conns, pagination)
+	response.SuccessWithPage(c, withCapabilitiesList(conns), pagination)
 }
 
 // GetSiteConnection 获取对接连接详情
@@ -84,7 +108,7 @@ func (h *AdminHandler) GetSiteConnection(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, conn)
+	response.Success(c, withCapabilities(conn))
 }
 
 // CreateSiteConnection 创建对接连接
@@ -105,7 +129,7 @@ func (h *AdminHandler) CreateSiteConnection(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, conn)
+	response.Success(c, withCapabilities(conn))
 }
 
 // UpdateSiteConnection 更新对接连接
@@ -136,7 +160,7 @@ func (h *AdminHandler) UpdateSiteConnection(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, conn)
+	response.Success(c, withCapabilities(conn))
 }
 
 // DeleteSiteConnection 删除对接连接

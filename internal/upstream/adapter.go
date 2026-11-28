@@ -30,15 +30,21 @@ var (
 
 // ProviderCapabilities 描述上游协议支持的能力矩阵，供采购、资产与前端动态决策。
 type ProviderCapabilities struct {
-	SupportsCatalogSync     bool `json:"supports_catalog_sync"`
-	SupportsRenew           bool `json:"supports_renew"`
-	SupportsChangePassword  bool `json:"supports_change_password"`
-	SupportsChangeBandwidth bool `json:"supports_change_bandwidth"`
-	SupportsReplaceIP       bool `json:"supports_replace_ip"`
-	SupportsPerIPWhitelist  bool `json:"supports_per_ip_whitelist"`
-	SupportsCancelOrder     bool `json:"supports_cancel_order"`
-	SupportsWebhook         bool `json:"supports_webhook"`
-	IdempotentOnReqOrderNo  bool `json:"idempotent_on_req_order_no"`
+	SupportsCatalogSync     bool   `json:"supports_catalog_sync"`
+	SupportsRenew           bool   `json:"supports_renew"`
+	SupportsChangePassword  bool   `json:"supports_change_password"`
+	SupportsChangeBandwidth bool   `json:"supports_change_bandwidth"`
+	SupportsReplaceIP       bool   `json:"supports_replace_ip"`
+	SupportsPerIPWhitelist  bool   `json:"supports_per_ip_whitelist"`
+	SupportsCancelOrder     bool   `json:"supports_cancel_order"`
+	SupportsWebhook         bool   `json:"supports_webhook"`
+	IdempotentOnReqOrderNo  bool   `json:"idempotent_on_req_order_no"`
+	SupportsLiveQuote       bool   `json:"supports_live_quote"`
+	SupportsLiveStock       bool   `json:"supports_live_stock"`
+	SupportsExpiredRenew    bool   `json:"supports_expired_renew"`
+	RenewCutoffMinutes      int    `json:"renew_cutoff_minutes"`
+	RenewScope              string `json:"renew_scope"`
+	SupportsCustomPassword  bool   `json:"supports_custom_password"`
 }
 
 // ProtocolCapabilities 返回指定协议的能力矩阵，未注册协议返回全 false 零值。
@@ -62,6 +68,12 @@ func ProtocolCapabilities(protocol string) ProviderCapabilities {
 			SupportsCancelOrder:     false,
 			SupportsWebhook:         false,
 			IdempotentOnReqOrderNo:  false,
+			SupportsLiveQuote:       false,
+			SupportsLiveStock:       false,
+			SupportsExpiredRenew:    false,
+			RenewCutoffMinutes:      720,
+			RenewScope:              "instance",
+			SupportsCustomPassword:  false,
 		}
 	default:
 		return ProviderCapabilities{}

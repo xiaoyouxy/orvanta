@@ -20,10 +20,12 @@ import (
 )
 
 const (
-	ipdeepDefaultBaseURL    = "https://openapi.ipdeep.com"
-	ipdeepDefaultLang       = "zh"
-	ipdeepStaticResidential = "staticResidential"
-	ipdeepStaticDataCenter  = "staticDataCenter"
+	ipdeepDefaultBaseURL         = "https://openapi.ipdeep.com"
+	ipdeepDefaultLang            = "zh"
+	ipdeepStaticResidential      = "staticResidential"
+	ipdeepStaticDataCenter       = "staticDataCenter"
+	ipdeepStaticResidentialLower = "staticresidential"
+	ipdeepStaticDataCenterLower  = "staticdatacenter"
 )
 
 // IPDeepAdapter 实现 IPDeep OpenAPI V2 的通用上游与静态代理能力。
@@ -36,8 +38,9 @@ type IPDeepAdapter struct {
 }
 
 var (
-	_ Adapter             = (*IPDeepAdapter)(nil)
-	_ StaticProxyProvider = (*IPDeepAdapter)(nil)
+	_ Adapter                  = (*IPDeepAdapter)(nil)
+	_ StaticProxyProvider      = (*IPDeepAdapter)(nil)
+	_ StaticProxyImportCatalog = (*IPDeepAdapter)(nil)
 )
 
 // NewIPDeepAdapter 创建 IPDeep V2 协议适配器。
@@ -156,7 +159,7 @@ func (a *IPDeepAdapter) CreateOrder(ctx context.Context, req CreateUpstreamOrder
 		if errors.As(err, &bizErr) {
 			return &CreateUpstreamOrderResp{
 				OK:           false,
-				ErrorCode:    normalizeIPDeepErrorCode(bizErr.Code),
+				ErrorCode:    normalizeIPDeepBizError(bizErr.Code, bizErr.Message),
 				ErrorMessage: bizErr.Message,
 			}, nil
 		}
@@ -313,19 +316,53 @@ func (a *IPDeepAdapter) ListStaticOffers(ctx context.Context) ([]StaticProxyOffe
 	if err != nil {
 		return nil, err
 	}
-	offers := make([]StaticProxyOffer, 0)
+	packagesByType := make(map[string][]StaticProxyPackage, 2)
+	for _, pkg := range packages {
+		if pkg.DurationDays <= 0 {
+			continue
+		}
+		key, ok := normalizeIPDeepRegularProxyType(pkg.Type)
+		if !ok {
+			continue
+		}
+		packagesByType[key] = append(packagesByType[key], pkg)
+	}
+	total := 0
 	for _, product := range products {
 		if product.AreaCode == "" || product.CountryCode == "" || product.CityCode == "" {
 			continue
 		}
-		for _, pkg := range packages {
-			if pkg.DurationDays <= 0 || !strings.EqualFold(pkg.Type, product.ProxyType) {
-				continue
-			}
+		key, ok := normalizeIPDeepRegularProxyType(product.ProxyType)
+		if !ok {
+			continue
+		}
+		total += len(packagesByType[key])
+	}
+	offers := make([]StaticProxyOffer, 0, total)
+	for _, product := range products {
+		if product.AreaCode == "" || product.CountryCode == "" || product.CityCode == "" {
+			continue
+		}
+		key, ok := normalizeIPDeepRegularProxyType(product.ProxyType)
+		if !ok {
+			continue
+		}
+		for _, pkg := range packagesByType[key] {
 			offers = append(offers, StaticProxyOffer{Product: product, Package: pkg, Mbps: 10, QuoteBasis: "catalog"})
 		}
 	}
 	return offers, nil
+}
+
+func normalizeIPDeepRegularProxyType(proxyType string) (string, bool) {
+	switch {
+	case strings.EqualFold(proxyType, ipdeepStaticResidential):
+		return ipdeepStaticResidentialLower, true
+	case strings.EqualFold(proxyType, ipdeepStaticDataCenter):
+		return ipdeepStaticDataCenterLower, true
+	default:
+		return "", false
+	}
 }
 
 type ipdeepCatalogRow[Item any] struct {
@@ -394,7 +431,7 @@ func (a *IPDeepAdapter) RenewStaticIPs(ctx context.Context, req RenewStaticIPReq
 		if errors.As(err, &bizErr) {
 			return &CreateUpstreamOrderResp{
 				OK:           false,
-				ErrorCode:    normalizeIPDeepErrorCode(bizErr.Code),
+				ErrorCode:    normalizeIPDeepBizError(bizErr.Code, bizErr.Message),
 				ErrorMessage: bizErr.Message,
 			}, nil
 		}
@@ -493,7 +530,7 @@ func (a *IPDeepAdapter) ChangeBandwidth(ctx context.Context, req ChangeBandwidth
 		if errors.As(err, &bizErr) {
 			return &CreateUpstreamOrderResp{
 				OK:           false,
-				ErrorCode:    normalizeIPDeepErrorCode(bizErr.Code),
+				ErrorCode:    normalizeIPDeepBizError(bizErr.Code, bizErr.Message),
 				ErrorMessage: bizErr.Message,
 			}, nil
 		}
@@ -673,30 +710,75 @@ func (a *IPDeepAdapter) call(ctx context.Context, apiPath string, bizData any, o
 	}
 }
 
+var ipdeepErrorCodeMap = map[string]string{
+	"20001":                "insufficient_balance",
+	"40007":                "invalid_request",
+	"10001":                "invalid_request",
+	"401":                  "unauthorized",
+	"10006":                "unauthorized",
+	"10008":                "unauthorized",
+	"1":                    "duplicate_order",
+	"2":                    "duplicate_order",
+	"60001":                "not_found",
+	"10007":                "rate_limited",
+	"10004":                "timestamp_expired",
+	"10005":                "nonce_conflict",
+	"product_out_of_stock": "product_out_of_stock",
+	"out_of_stock":         "product_out_of_stock",
+	"stock_insufficient":   "product_out_of_stock",
+	"insufficient_stock":   "product_out_of_stock",
+}
+
+var ipdeepOutOfStockIndicators = []string{
+	"out of stock",
+	"insufficient stock",
+	"no stock",
+	"sold out",
+	"stock shortage",
+	"inventory insufficient",
+	"no available ip",
+	"insufficient ip",
+	"库存不足",
+	"缺货",
+	"无库存",
+	"售罄",
+	"余量不足",
+	"暂无可用ip",
+}
+
 func normalizeIPDeepErrorCode(code string) string {
-	switch strings.TrimSpace(code) {
-	case "20001":
-		return "insufficient_balance"
-	case "40007", "10001":
-		return "invalid_request"
-	case "401", "10006", "10008":
-		return "unauthorized"
-	case "1", "2":
-		return "duplicate_order"
-	case "60001":
-		return "not_found"
-	case "10007":
-		return "rate_limited"
-	case "10004":
-		return "timestamp_expired"
-	case "10005":
-		return "nonce_conflict"
-	default:
-		if strings.TrimSpace(code) == "" {
-			return "upstream_error"
-		}
-		return "ipdeep_" + strings.TrimSpace(code)
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		return "upstream_error"
 	}
+	if mapped, ok := ipdeepErrorCodeMap[strings.ToLower(trimmed)]; ok {
+		return mapped
+	}
+	return "ipdeep_" + trimmed
+}
+
+func isIPDeepOutOfStockMessage(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "" {
+		return false
+	}
+	for _, indicator := range ipdeepOutOfStockIndicators {
+		if strings.Contains(lower, indicator) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeIPDeepBizError(code, message string) string {
+	trimmed := strings.TrimSpace(code)
+	if mapped, ok := ipdeepErrorCodeMap[strings.ToLower(trimmed)]; ok {
+		return mapped
+	}
+	if isIPDeepOutOfStockMessage(message) {
+		return "product_out_of_stock"
+	}
+	return normalizeIPDeepErrorCode(trimmed)
 }
 
 type ipdeepBuyStaticIPReq struct {
