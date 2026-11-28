@@ -56,6 +56,7 @@ export interface StaticIPRouteAdminView {
   local_product_id: number
   sku_code?: string
   local_price: string
+  pricing_mode: string
   connection_name?: string
   provider_protocol?: string
   created_at: string
@@ -69,6 +70,8 @@ export interface UpdateStaticIPRoutePayload {
   upstream_currency?: string
   stock_status?: string
   reset_circuit?: boolean
+  local_price?: string
+  pricing_mode?: string
 }
 
 export interface SyncStaticIPOffersPayload {

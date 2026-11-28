@@ -2,7 +2,9 @@ package integrationtest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +23,7 @@ import (
 	staticipsupplyhttp "github.com/dujiao-next/internal/modules/staticipsupply/transport/http"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/upstream"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
@@ -383,6 +386,205 @@ func TestStaticIPRepriceBackupNegativeMarginAutoPaused(t *testing.T) {
 	}
 	if secondApply.PausedRoutes != 0 {
 		t.Fatalf("expected 0 newly paused routes on second apply, got %d", secondApply.PausedRoutes)
+	}
+}
+
+func TestStaticIPSupplyUpdateRouteLocalPriceAndPricingMode(t *testing.T) {
+	f := newRepriceFixture(t)
+	connID := f.seedConnection(t, "PrimaryPricingConn", constants.ConnectionProtocolIPDeep, 7.0, 50, true)
+
+	_, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_edit_pricing",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "调价测试线", "zh-TW": "調價測試線", "en-US": "Pricing Edit Line"},
+	})
+	if err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	f.gateway.offers[connID] = []upstream.StaticProxyOffer{
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "offer-1", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LAX", Price: "3.00", Currency: "USD",
+			},
+			Package:    upstream.StaticProxyPackage{ID: "30d", Type: "staticResidential", DurationDays: 30},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+	}
+	if _, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{
+		ConnectionID:    connID,
+		DefaultPriority: 10,
+	}); err != nil {
+		t.Fatalf("initial sync offers: %v", err)
+	}
+
+	views, total, err := f.svc.ListRoutes(staticipsupplycontract.RouteListFilter{ConnectionID: connID, Page: 1, PageSize: 20})
+	if err != nil || total != 1 || len(views) != 1 {
+		t.Fatalf("list initial routes: total=%d len=%d err=%v", total, len(views), err)
+	}
+	routeID := views[0].ID
+	if views[0].PricingMode != staticipsupplydomain.PricingModeAuto {
+		t.Fatalf("expected initial pricing_mode=auto, got %q", views[0].PricingMode)
+	}
+	if !views[0].LocalPrice.Decimal.Equal(decimal.NewFromFloat(31.50)) {
+		t.Fatalf("expected initial local_price=31.50, got %s", views[0].LocalPrice.String())
+	}
+
+	customPrice := decimal.NewFromFloat(49.90)
+	newPriority := 5
+	if _, err := f.svc.UpdateRoute(staticipsupplycontract.UpdateRouteInput{
+		ID:         routeID,
+		Priority:   &newPriority,
+		LocalPrice: &customPrice,
+	}); err != nil {
+		t.Fatalf("update route local_price: %v", err)
+	}
+
+	views, _, err = f.svc.ListRoutes(staticipsupplycontract.RouteListFilter{ConnectionID: connID, Page: 1, PageSize: 20})
+	if err != nil || len(views) != 1 {
+		t.Fatalf("list routes after local_price edit: len=%d err=%v", len(views), err)
+	}
+	if views[0].PricingMode != staticipsupplydomain.PricingModeFixed {
+		t.Fatalf("expected pricing_mode=fixed after local_price edit, got %q", views[0].PricingMode)
+	}
+	if !views[0].LocalPrice.Decimal.Equal(decimal.NewFromFloat(49.90)) || views[0].Priority != 5 {
+		t.Fatalf("expected local_price=49.90 priority=5, got price=%s priority=%d", views[0].LocalPrice.String(), views[0].Priority)
+	}
+
+	f.updateConnPricing(connID, 8.0, 50, "none", nil)
+	previewFixed, err := f.svc.PreviewReprice(staticipsupplyapp.RepriceInput{ConnectionID: connID})
+	if err != nil {
+		t.Fatalf("preview reprice on fixed SKU: %v", err)
+	}
+	if len(previewFixed.PrimaryItems) != 0 || len(previewFixed.BackupMarginItems) != 1 {
+		t.Fatalf("expected 0 primary and 1 fixed_price audit item, got primary=%d backup=%d", len(previewFixed.PrimaryItems), len(previewFixed.BackupMarginItems))
+	}
+	if previewFixed.BackupMarginItems[0].ImpactType != staticipsupplyapp.RepriceImpactFixedPrice ||
+		previewFixed.BackupMarginItems[0].PricingMode != staticipsupplydomain.PricingModeFixed ||
+		!previewFixed.BackupMarginItems[0].LocalRetailPrice.Decimal.Equal(decimal.NewFromFloat(49.90)) {
+		t.Fatalf("unexpected fixed_price preview item: %+v", previewFixed.BackupMarginItems[0])
+	}
+
+	applyFixed, err := f.svc.ApplyReprice(staticipsupplyapp.RepriceInput{ConnectionID: connID})
+	if err != nil {
+		t.Fatalf("apply reprice on fixed SKU: %v", err)
+	}
+	if applyFixed.UpdatedSKUs != 0 || applyFixed.PausedRoutes != 0 {
+		t.Fatalf("fixed SKU must not be repriced or paused, got %+v", applyFixed)
+	}
+
+	f.gateway.offers[connID][0].Product.Price = "3.50"
+	syncRes, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{
+		ConnectionID:    connID,
+		DefaultPriority: 10,
+	})
+	if err != nil {
+		t.Fatalf("resync offers on fixed SKU: %v", err)
+	}
+	if syncRes.UpdatedSKUs != 0 {
+		t.Fatalf("sync offers must not overwrite fixed SKU retail price, got %+v", syncRes)
+	}
+	views, _, err = f.svc.ListRoutes(staticipsupplycontract.RouteListFilter{ConnectionID: connID, Page: 1, PageSize: 20})
+	if err != nil || len(views) != 1 {
+		t.Fatalf("list routes after resync: len=%d err=%v", len(views), err)
+	}
+	if !views[0].LocalPrice.Decimal.Equal(decimal.NewFromFloat(49.90)) || views[0].PricingMode != staticipsupplydomain.PricingModeFixed {
+		t.Fatalf("fixed SKU mutated by sync: price=%s mode=%s", views[0].LocalPrice.String(), views[0].PricingMode)
+	}
+	if !views[0].UpstreamPrice.Decimal.Equal(decimal.NewFromFloat(3.50)) {
+		t.Fatalf("expected synced upstream_price=3.50, got %s", views[0].UpstreamPrice.String())
+	}
+
+	autoMode := staticipsupplydomain.PricingModeAuto
+	if _, err := f.svc.UpdateRoute(staticipsupplycontract.UpdateRouteInput{
+		ID:          routeID,
+		PricingMode: &autoMode,
+	}); err != nil {
+		t.Fatalf("switch pricing_mode back to auto: %v", err)
+	}
+	views, _, err = f.svc.ListRoutes(staticipsupplycontract.RouteListFilter{ConnectionID: connID, Page: 1, PageSize: 20})
+	if err != nil || len(views) != 1 || views[0].PricingMode != staticipsupplydomain.PricingModeAuto {
+		t.Fatalf("expected pricing_mode=auto after switch, got views=%+v err=%v", views, err)
+	}
+
+	previewAuto, err := f.svc.PreviewReprice(staticipsupplyapp.RepriceInput{ConnectionID: connID})
+	if err != nil {
+		t.Fatalf("preview reprice after switching to auto: %v", err)
+	}
+	if len(previewAuto.PrimaryItems) != 1 || len(previewAuto.BackupMarginItems) != 0 {
+		t.Fatalf("expected 1 primary item after switch to auto, got primary=%d backup=%d", len(previewAuto.PrimaryItems), len(previewAuto.BackupMarginItems))
+	}
+	if !previewAuto.PrimaryItems[0].NewLocalPrice.Decimal.Equal(decimal.NewFromFloat(42.00)) {
+		t.Fatalf("expected recalculated price 42.00 (3.50 * 8.0 * 1.5), got %s", previewAuto.PrimaryItems[0].NewLocalPrice.String())
+	}
+	applyAuto, err := f.svc.ApplyReprice(staticipsupplyapp.RepriceInput{ConnectionID: connID})
+	if err != nil {
+		t.Fatalf("apply reprice after switching to auto: %v", err)
+	}
+	if applyAuto.UpdatedSKUs != 1 {
+		t.Fatalf("expected 1 updated SKU, got %+v", applyAuto)
+	}
+	views, _, err = f.svc.ListRoutes(staticipsupplycontract.RouteListFilter{ConnectionID: connID, Page: 1, PageSize: 20})
+	if err != nil || len(views) != 1 || !views[0].LocalPrice.Decimal.Equal(decimal.NewFromFloat(42.00)) {
+		t.Fatalf("expected local_price=42.00 after auto reprice, got views=%+v err=%v", views, err)
+	}
+
+	zeroPrice := decimal.Zero
+	negativePrice := decimal.NewFromFloat(-1.50)
+	invalidMode := "manual"
+	emptyMode := "   "
+	for _, tc := range []struct {
+		name  string
+		input staticipsupplycontract.UpdateRouteInput
+	}{
+		{name: "zero local_price", input: staticipsupplycontract.UpdateRouteInput{ID: routeID, LocalPrice: &zeroPrice}},
+		{name: "negative local_price", input: staticipsupplycontract.UpdateRouteInput{ID: routeID, LocalPrice: &negativePrice}},
+		{name: "unknown pricing_mode", input: staticipsupplycontract.UpdateRouteInput{ID: routeID, PricingMode: &invalidMode}},
+		{name: "empty pricing_mode", input: staticipsupplycontract.UpdateRouteInput{ID: routeID, PricingMode: &emptyMode}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := f.svc.UpdateRoute(tc.input); !errors.Is(err, staticipsupplycontract.ErrInvalidInput) {
+				t.Fatalf("expected ErrInvalidInput for %s, got %v", tc.name, err)
+			}
+		})
+	}
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	adminGroup := engine.Group("/api/v1/admin")
+	staticipsupplyhttp.RegisterAdminRoutes(adminGroup, staticipsupplyhttp.NewAdminHandler(f.svc))
+
+	putReq := httptest.NewRequest(
+		http.MethodPut,
+		fmt.Sprintf("/api/v1/admin/static-ips/routes/%d", routeID),
+		bytes.NewBufferString(`{"local_price":"55.50"}`),
+	)
+	putReq.Header.Set("Content-Type", "application/json")
+	putRec := httptest.NewRecorder()
+	engine.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT route local_price failed: status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/admin/static-ips/routes?connection_id=%d", connID), nil)
+	getRec := httptest.NewRecorder()
+	engine.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET routes failed: status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	var listResp struct {
+		StatusCode int                                     `json:"status_code"`
+		Data       []staticipsupplycontract.RouteAdminView `json:"data"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal routes response: %v", err)
+	}
+	if listResp.StatusCode != 0 || len(listResp.Data) != 1 {
+		t.Fatalf("unexpected routes response: %+v", listResp)
+	}
+	if listResp.Data[0].PricingMode != staticipsupplydomain.PricingModeFixed || !listResp.Data[0].LocalPrice.Decimal.Equal(decimal.NewFromFloat(55.50)) {
+		t.Fatalf("expected HTTP route view pricing_mode=fixed local_price=55.50, got %+v", listResp.Data[0])
 	}
 }
 

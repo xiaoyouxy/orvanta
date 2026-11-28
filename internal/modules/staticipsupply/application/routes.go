@@ -71,6 +71,7 @@ func (s *Service) ListRoutes(filter contract.RouteListFilter) ([]contract.RouteA
 			view.LocalProductID = sku.ProductID
 			view.SKUCode = sku.SKUCode
 			view.LocalPrice = sku.PriceAmount
+			view.PricingMode = resolveSKUPricingMode(sku)
 			if line, hasLine := lineByProductID[sku.ProductID]; hasLine {
 				view.ProductLineID = line.ID
 				view.ProductLineCode = line.Code
@@ -222,7 +223,7 @@ func (s *Service) UpsertRoute(input contract.UpsertRouteInput) (*domain.SKURoute
 	return route, nil
 }
 
-// UpdateRoute modifies priority, operational status, pricing, stock, or resets circuit state for an existing route.
+// UpdateRoute modifies priority, operational status, pricing, stock, SKU retail price/pricing mode, or resets circuit state for an existing route.
 func (s *Service) UpdateRoute(input contract.UpdateRouteInput) (*domain.SKURoute, error) {
 	if input.ID == 0 {
 		return nil, contract.ErrInvalidInput
@@ -230,32 +231,99 @@ func (s *Service) UpdateRoute(input contract.UpdateRouteInput) (*domain.SKURoute
 	if input.ResetCircuit {
 		return s.ResetRouteCircuit(input.ID)
 	}
-	route, err := s.repo.GetRouteByID(input.ID)
+
+	var routeStatus string
+	if input.RouteStatus != nil {
+		routeStatus = strings.ToLower(strings.TrimSpace(*input.RouteStatus))
+		if !domain.IsValidRouteStatus(routeStatus) {
+			return nil, fmt.Errorf("%w: invalid route_status", contract.ErrInvalidInput)
+		}
+	}
+	if input.UpstreamPrice != nil && input.UpstreamPrice.IsNegative() {
+		return nil, fmt.Errorf("%w: upstream_price cannot be negative", contract.ErrInvalidInput)
+	}
+	if input.LocalPrice != nil && !input.LocalPrice.GreaterThan(decimal.Zero) {
+		return nil, fmt.Errorf("%w: local_price must be positive", contract.ErrInvalidInput)
+	}
+	var pricingMode string
+	if input.PricingMode != nil {
+		pricingMode = strings.ToLower(strings.TrimSpace(*input.PricingMode))
+		if !domain.IsValidPricingMode(pricingMode) {
+			return nil, fmt.Errorf("%w: invalid pricing_mode", contract.ErrInvalidInput)
+		}
+	}
+
+	updateSKU := input.LocalPrice != nil || input.PricingMode != nil
+	if !updateSKU {
+		route, err := s.repo.GetRouteByID(input.ID)
+		if err != nil {
+			return nil, err
+		}
+		if route == nil {
+			return nil, contract.ErrNotFound
+		}
+		applyRouteUpdates(route, input, routeStatus)
+		if err := s.repo.UpdateRoute(route); err != nil {
+			return nil, err
+		}
+		return route, nil
+	}
+
+	var updatedRoute *domain.SKURoute
+	err := s.repo.WithinTransaction(func(tx contract.Repository) error {
+		route, err := tx.GetRouteByID(input.ID)
+		if err != nil {
+			return err
+		}
+		if route == nil {
+			return contract.ErrNotFound
+		}
+		applyRouteUpdates(route, input, routeStatus)
+		if err := tx.UpdateRoute(route); err != nil {
+			return err
+		}
+
+		sku, err := tx.GetSKUByID(route.LocalSKUID)
+		if err != nil {
+			return err
+		}
+		if sku == nil {
+			return contract.ErrNotFound
+		}
+		sku.SpecValuesJSON = cloneJSONMap(sku.SpecValuesJSON)
+		if input.LocalPrice != nil {
+			sku.PriceAmount = money.FromDecimal(input.LocalPrice.Round(roundScale))
+		}
+		if input.PricingMode != nil {
+			sku.SpecValuesJSON["pricing_mode"] = pricingMode
+		} else {
+			sku.SpecValuesJSON["pricing_mode"] = domain.PricingModeFixed
+		}
+		if err := tx.UpdateSKU(sku); err != nil {
+			return err
+		}
+		updatedRoute = route
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if route == nil {
-		return nil, contract.ErrNotFound
-	}
+	return updatedRoute, nil
+}
+
+func applyRouteUpdates(route *domain.SKURoute, input contract.UpdateRouteInput, normalizedStatus string) {
 	if input.Priority != nil {
 		route.Priority = *input.Priority
 	}
 	if input.RouteStatus != nil {
-		status := strings.ToLower(strings.TrimSpace(*input.RouteStatus))
-		if !domain.IsValidRouteStatus(status) {
-			return nil, fmt.Errorf("%w: invalid route_status", contract.ErrInvalidInput)
-		}
-		route.RouteStatus = status
-		if status == domain.RouteStatusActive {
+		route.RouteStatus = normalizedStatus
+		if normalizedStatus == domain.RouteStatusActive {
 			route.ConsecutiveFailures = 0
 			route.CircuitOpenUntil = nil
 			route.LastFailureCode = ""
 		}
 	}
 	if input.UpstreamPrice != nil {
-		if input.UpstreamPrice.IsNegative() {
-			return nil, fmt.Errorf("%w: upstream_price cannot be negative", contract.ErrInvalidInput)
-		}
 		route.UpstreamPrice = money.FromDecimal(*input.UpstreamPrice)
 	}
 	if input.UpstreamCurrency != nil && strings.TrimSpace(*input.UpstreamCurrency) != "" {
@@ -276,10 +344,6 @@ func (s *Service) UpdateRoute(input contract.UpdateRouteInput) (*domain.SKURoute
 	if input.RenewSpecKey != nil && strings.TrimSpace(*input.RenewSpecKey) != "" {
 		route.RenewSpecKey = strings.TrimSpace(*input.RenewSpecKey)
 	}
-	if err := s.repo.UpdateRoute(route); err != nil {
-		return nil, err
-	}
-	return route, nil
 }
 
 // ResetRouteCircuit manually restores a circuit-open or paused route to active with zero consecutive failures.

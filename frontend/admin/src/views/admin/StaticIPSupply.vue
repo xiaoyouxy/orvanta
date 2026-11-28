@@ -10,6 +10,7 @@ import {
   type StaticIPRepricePreviewResult,
   type StaticIPRouteAdminView,
   type SyncStaticIPOffersResult,
+  type UpdateStaticIPRoutePayload,
 } from '@/api/staticIpSupply'
 import IdCell from '@/components/IdCell.vue'
 import ListPagination from '@/components/ListPagination.vue'
@@ -111,12 +112,15 @@ const lineForm = reactive({
 const routeDialogOpen = ref(false)
 const savingRoute = ref(false)
 const editingRouteId = ref<number | null>(null)
+const editingRouteOriginalPrice = ref('')
 const routeEditForm = reactive({
   priority: 100,
   route_status: 'active',
   upstream_price: '0.00',
   upstream_currency: 'USD',
   stock_status: 'unknown',
+  pricing_mode: 'auto',
+  local_price: '',
 })
 
 const sortedConnections = computed(() =>
@@ -376,6 +380,12 @@ const handleSaveHotCountries = async () => {
   }
 }
 
+const isValidPositiveDecimal = (raw: string): boolean => {
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw)) return false
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0
+}
+
 const openEditRouteDialog = (route: StaticIPRouteAdminView) => {
   editingRouteId.value = route.id
   routeEditForm.priority = route.priority
@@ -383,20 +393,44 @@ const openEditRouteDialog = (route: StaticIPRouteAdminView) => {
   routeEditForm.upstream_price = route.upstream_price
   routeEditForm.upstream_currency = route.upstream_currency || 'USD'
   routeEditForm.stock_status = route.stock_status || 'unknown'
+  routeEditForm.pricing_mode = route.pricing_mode === 'fixed' ? 'fixed' : 'auto'
+  routeEditForm.local_price = route.local_price || ''
+  editingRouteOriginalPrice.value = routeEditForm.local_price
   routeDialogOpen.value = true
+}
+
+const handleLocalPriceInput = (value: string | number) => {
+  const next = String(value)
+  routeEditForm.local_price = next
+  if (next.trim() !== editingRouteOriginalPrice.value.trim() && routeEditForm.pricing_mode === 'auto') {
+    routeEditForm.pricing_mode = 'fixed'
+  }
 }
 
 const handleSaveRoute = async () => {
   if (!editingRouteId.value) return
+  const trimmedLocalPrice = routeEditForm.local_price.trim()
+  const localPriceChanged = trimmedLocalPrice !== editingRouteOriginalPrice.value.trim()
+  const shouldSendLocalPrice = localPriceChanged || (routeEditForm.pricing_mode === 'fixed' && trimmedLocalPrice !== '')
+  if (shouldSendLocalPrice && !isValidPositiveDecimal(trimmedLocalPrice)) {
+    notifyError(t('staticIpSupply.messages.invalidLocalPrice'))
+    return
+  }
+
   savingRoute.value = true
   try {
-    await staticIpSupplyAPI.updateRoute(editingRouteId.value, {
+    const payload: UpdateStaticIPRoutePayload = {
       priority: Number(routeEditForm.priority),
       route_status: routeEditForm.route_status,
       upstream_price: routeEditForm.upstream_price.trim(),
       upstream_currency: routeEditForm.upstream_currency.trim().toUpperCase() || 'USD',
       stock_status: routeEditForm.stock_status,
-    })
+      pricing_mode: routeEditForm.pricing_mode,
+    }
+    if (shouldSendLocalPrice) {
+      payload.local_price = trimmedLocalPrice
+    }
+    await staticIpSupplyAPI.updateRoute(editingRouteId.value, payload)
     notifySuccess(t('staticIpSupply.messages.routeUpdated'))
     routeDialogOpen.value = false
     await fetchRoutes(routePagination.page)
@@ -741,7 +775,17 @@ onMounted(async () => {
                     {{ item.upstream_price }} {{ item.upstream_currency }}
                   </TableCell>
                   <TableCell class="font-mono text-xs font-medium whitespace-nowrap">
-                    {{ item.local_price }}
+                    <div class="inline-flex items-center gap-1.5">
+                      <span>{{ item.local_price }}</span>
+                      <Badge
+                        v-if="item.pricing_mode === 'fixed'"
+                        variant="secondary"
+                        class="px-1.5 py-0 font-sans text-[10px] font-normal"
+                        :data-testid="`route-pricing-mode-badge-${item.id}`"
+                      >
+                        {{ t('staticIpSupply.routes.pricingModeFixedTag') }}
+                      </Badge>
+                    </div>
                   </TableCell>
                   <TableCell class="whitespace-nowrap">
                     <Badge variant="outline">{{ item.priority }}</Badge>
@@ -1213,6 +1257,34 @@ onMounted(async () => {
               <Label>{{ t('staticIpSupply.routes.editDialog.upstreamCurrency') }}</Label>
               <Input v-model="routeEditForm.upstream_currency" class="h-9" />
             </div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="grid grid-cols-2 gap-3">
+              <div class="space-y-1.5">
+                <Label>{{ t('staticIpSupply.routes.editDialog.pricingMode') }}</Label>
+                <Select v-model="routeEditForm.pricing_mode">
+                  <SelectTrigger class="h-9 w-full" data-testid="edit-route-pricing-mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">{{ t('staticIpSupply.routes.editDialog.pricingModeAuto') }}</SelectItem>
+                    <SelectItem value="fixed">{{ t('staticIpSupply.routes.editDialog.pricingModeFixed') }}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div class="space-y-1.5">
+                <Label>{{ t('staticIpSupply.routes.editDialog.localPrice') }}</Label>
+                <Input
+                  :model-value="routeEditForm.local_price"
+                  class="h-9"
+                  data-testid="edit-route-local-price"
+                  @update:model-value="handleLocalPriceInput"
+                />
+              </div>
+            </div>
+            <p class="text-xs text-muted-foreground">
+              {{ t('staticIpSupply.routes.editDialog.localPriceHint') }}
+            </p>
           </div>
           <div class="space-y-1.5">
             <Label>{{ t('staticIpSupply.routes.editDialog.stockStatus') }}</Label>

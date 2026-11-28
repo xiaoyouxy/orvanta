@@ -96,6 +96,11 @@ func IsValidRouteStatus(status string) bool {
 	return status == RouteStatusActive || status == RouteStatusPaused || status == RouteStatusCircuitOpen
 }
 
+// IsValidPricingMode checks whether mode is a supported SKU pricing mode.
+func IsValidPricingMode(mode string) bool {
+	return mode == PricingModeAuto || mode == PricingModeFixed
+}
+
 // NormalizeProxyCategory maps provider-specific proxy type names to canonical product line categories.
 func NormalizeProxyCategory(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {

@@ -86,6 +86,7 @@ type RouteAdminView struct {
 	LocalProductID  uint         `json:"local_product_id"`
 	SKUCode         string       `json:"sku_code,omitempty"`
 	LocalPrice      money.Amount `json:"local_price"`
+	PricingMode     string       `json:"pricing_mode"`
 	ConnectionName  string       `json:"connection_name,omitempty"`
 	ProviderName    string       `json:"provider_protocol,omitempty"`
 }
@@ -120,6 +121,8 @@ type UpdateRouteInput struct {
 	ProviderSpec     jsonmap.JSON     `json:"provider_spec,omitempty"`
 	RenewSpecKey     *string          `json:"renew_spec_key,omitempty"`
 	ResetCircuit     bool             `json:"reset_circuit,omitempty"`
+	LocalPrice       *decimal.Decimal `json:"local_price,omitempty"`
+	PricingMode      *string          `json:"pricing_mode,omitempty"`
 }
 
 // SyncOffersInput configures a supplier offer synchronization run.
