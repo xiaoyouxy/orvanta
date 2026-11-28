@@ -167,6 +167,22 @@
                 class="rounded-2xl bg-secondary/60 p-4 text-xs text-muted-foreground">
                 {{ t('payment.expiresAt') }}：{{ formatDate(paymentResult.expires_at) }}
               </div>
+              <div
+                v-if="isStaticIPOrder"
+                class="rounded-2xl border border-primary/20 bg-primary/5 p-4 space-y-2.5"
+                data-testid="payment-static-ip-banner"
+              >
+                <div class="flex items-center gap-2 text-xs font-semibold text-foreground">
+                  <Globe class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                  <span>{{ t('staticIpBuy.orderGuide.paymentHint') }}</span>
+                </div>
+                <Button as-child variant="outline" size="sm" class="w-full rounded-full font-semibold">
+                  <router-link to="/me/static-ips" data-testid="payment-static-ip-link">
+                    {{ t('staticIp.actions.manageMyStaticIps') }}
+                    <ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
+                  </router-link>
+                </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -483,6 +499,22 @@
           <Button variant="secondary" class="mt-2 h-12 w-full rounded-full font-semibold" :disabled="loading" @click="handleRefresh">
             {{ t('payment.refreshStatus') }}
           </Button>
+          <div
+            v-if="isStaticIPOrder"
+            class="mt-4 rounded-2xl border border-primary/20 bg-primary/5 p-3.5 space-y-2"
+            data-testid="payment-static-ip-banner"
+          >
+            <div class="flex items-start gap-2 text-xs text-foreground">
+              <Globe class="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span>{{ t('staticIpBuy.orderGuide.paymentHint') }}</span>
+            </div>
+            <Button as-child variant="outline" size="sm" class="w-full rounded-full font-semibold">
+              <router-link to="/me/static-ips" data-testid="payment-static-ip-link">
+                {{ t('staticIp.actions.manageMyStaticIps') }}
+                <ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
+              </router-link>
+            </Button>
+          </div>
         </div>
       </div>
     </div>
@@ -490,8 +522,9 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronRight, Copy, ExternalLink } from 'lucide-vue-next'
+import { ChevronRight, Copy, ExternalLink, Globe } from 'lucide-vue-next'
 import { pageAlertVariant, pageAlertToneClass } from '../utils/alerts'
 import PaymentAmountBreakdown from '../components/payment/PaymentAmountBreakdown.vue'
 import PaymentChannelSelector from '../components/payment/PaymentChannelSelector.vue'
@@ -502,6 +535,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { isStaticIPFulfillment } from '../utils/staticIp'
 import { usePayment } from '../composables/usePayment'
 
 const { t } = useI18n()
@@ -521,4 +555,25 @@ const {
   handleCopyPayLink, handleCopyWalletAddress, handleOpenPayLink, restoreCachedPayment, handleChangePaymentMethod,
   handlePayment, handleGuestAuthSubmit, handleRefresh,
 } = usePayment()
+
+const isStaticIPOrderItem = (item: any): boolean => {
+  const snapshot = item?.sku_snapshot
+  if (!snapshot || typeof snapshot !== 'object') return false
+  if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
+  const specValues = snapshot.spec_values
+  if (!specValues || typeof specValues !== 'object') return false
+  if (specValues.renew_spec_key) return true
+  if (specValues.proxy_type || specValues.area_code) return true
+  return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
+}
+
+const isStaticIPOrder = computed(() => {
+  const current = order.value
+  if (!current) return false
+  if (isStaticIPFulfillment(current.fulfillment)) return true
+  if (Array.isArray(current.children)) {
+    if (current.children.some((child: any) => isStaticIPFulfillment(child?.fulfillment))) return true
+  }
+  return orderItems.value.some(isStaticIPOrderItem)
+})
 </script>

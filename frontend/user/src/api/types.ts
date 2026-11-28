@@ -524,6 +524,12 @@ export interface StaticIPCapabilities {
     supports_cancel_order: boolean
     supports_webhook: boolean
     idempotent_on_req_order_no: boolean
+    supports_live_quote?: boolean
+    supports_live_stock?: boolean
+    supports_expired_renew?: boolean
+    renew_cutoff_minutes?: number
+    renew_scope?: string
+    supports_custom_password?: boolean
 }
 
 export interface StaticIPRenewPlanData {
@@ -566,6 +572,7 @@ export interface StaticIPInstanceData {
     is_special_offer: boolean
     activated_at?: string | null
     expire_at?: string | null
+    renew_cutoff_at?: string | null
     last_synced_at?: string | null
     created_at: string
     updated_at: string

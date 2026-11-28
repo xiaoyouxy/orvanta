@@ -48,6 +48,7 @@
   "nav": {
     "home": "首頁",
     "products": "商品中心",
+    "staticIpBuy": "靜態 IP",
     "blog": "部落格",
     "notice": "公告",
     "about": "關於"
@@ -1863,12 +1864,14 @@
       "clearSearch": "清空搜尋",
       "resetFilters": "重置篩選",
       "manageMyStaticIps": "管理我的靜態 IP",
+      "buyStaticIp": "選購靜態 IP",
       "viewOrder": "查看訂單",
       "browseProducts": "瀏覽商品"
     },
     "capabilities": {
       "supports_renew": "支援續費",
       "supports_change_password": "支援改密",
+      "supports_custom_password": "支援自訂密碼",
       "supports_change_bandwidth": "支援調整頻寬",
       "supports_replace_ip": "支援更換 IP",
       "supports_per_ip_whitelist": "支援白名單",
@@ -1876,6 +1879,14 @@
       "supports_catalog_sync": "支援同步",
       "supports_webhook": "支援回調",
       "idempotent_on_req_order_no": "冪等下單"
+    },
+    "renewCutoff": {
+      "warningHoursMinutes": "距離停止續費視窗僅剩 {hours} 小時 {minutes} 分鐘，請盡快續費",
+      "warningMinutes": "距離停止續費視窗僅剩 {minutes} 分鐘，請盡快續費",
+      "cutoffAt": "停續截止：{time}",
+      "cutoffLabel": "停續截止時間",
+      "closedHint": "已過上游停續截止時間，目前週期內無法線上續費",
+      "closedBadge": "已停續"
     },
     "delivery": {
       "title": "靜態 IP 交付資訊",
@@ -1919,6 +1930,80 @@
       "emptyDesc": "購買靜態 IP 商品並完成交付後，所有代理資產將集中顯示在這裡",
       "emptyFiltered": "未找到符合條件的靜態 IP 實例",
       "emptyFilteredDesc": "請嘗試調整篩選條件或清空搜尋關鍵字"
+    }
+  },
+  "staticIpBuy": {
+    "title": "靜態 IP 選購台",
+    "subtitle": "依地區、城市與週期自由選配獨享靜態代理，下單即自動交付",
+    "loadFailed": "載入靜態 IP 目錄失敗，請稍後重試",
+    "emptyTitle": "暫無可購靜態 IP 線路",
+    "emptyDesc": "目前站點尚未上架靜態 IP 產品線，請稍後再來或瀏覽其他商品",
+    "searchCountryPlaceholder": "搜尋國家或代碼",
+    "noMatchingCountries": "未找到符合條件的國家或地區",
+    "outOfStock": "目前缺貨",
+    "memberPriceBadge": "會員價",
+    "monthlyFrom": "{price}/月起",
+    "cityDelta": "+{price}/月",
+    "durationLabel": "{days} 天",
+    "monthlyAvgText": "折合 {price}/月",
+    "regions": {
+      "all": "全部地區",
+      "hot": "熱門國家"
+    },
+    "categories": {
+      "residential": "靜態住宅",
+      "datacenter": "靜態機房",
+      "mobile": "靜態行動"
+    },
+    "capabilityTags": {
+      "udp": "支援 UDP",
+      "whitelist": "IP 白名單",
+      "adjustableBandwidth": "可選頻寬",
+      "passwordReset": "支援改密"
+    },
+    "sections": {
+      "productLine": "業務線路",
+      "productLineHint": "依情境選擇能力規格，不同線路的地區覆蓋與價格即時聯動",
+      "region": "大區篩選",
+      "country": "選擇國家 / 地區",
+      "countryHint": "標價為目前線路下折合月均起步價",
+      "city": "選擇城市節點",
+      "cityHint": "溢價已依月均差價標註，缺貨節點自動置灰",
+      "bandwidth": "選擇頻寬檔位",
+      "bandwidthHint": "依需求選擇獨享頻寬規格",
+      "duration": "選擇購買週期",
+      "durationHint": "長週期方案享有更低折合月均價"
+    },
+    "infoStrip": {
+      "protocols": "協定支援：{protocols}",
+      "dedicatedLicense": "獨享靜態 IP 授權，不與他人共用出口",
+      "memberOnly": "僅限註冊會員購買，支付後自動歸入個人中心資產"
+    },
+    "summary": {
+      "title": "配置摘要",
+      "line": "業務線路",
+      "location": "目標節點",
+      "duration": "購買週期",
+      "quantity": "購買數量",
+      "decreaseQty": "減少數量",
+      "increaseQty": "增加數量",
+      "wholesaleTitle": "批次優惠階梯",
+      "wholesaleTierChip": "滿 {count} 個 {price}/個",
+      "nextWholesaleHint": "再加購至 {count} 個可享單價 {price}",
+      "unitPrice": "目前單價",
+      "totalPrice": "應付總價",
+      "savedAmount": "已省 {amount}",
+      "unavailableNotice": "目前所選節點暫時缺貨，請切換其他可用城市或週期",
+      "loginRequiredNotice": "靜態 IP 僅限註冊會員購買，點擊下方按鈕登入後即可繼續結算"
+    },
+    "actions": {
+      "buyNow": "立即購買",
+      "loginToBuy": "登入後立即購買",
+      "addToCart": "加入購物車"
+    },
+    "orderGuide": {
+      "orderDetailHint": "靜態 IP 交付完成後，可前往個人中心「我的靜態 IP」複製連線字串、同步狀態或線上續費",
+      "paymentHint": "支付完成後可在個人中心「我的靜態 IP」查看已開通的代理連線與續費管理"
     }
   }
 }

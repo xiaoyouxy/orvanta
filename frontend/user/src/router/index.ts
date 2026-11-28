@@ -153,6 +153,11 @@ const router = createRouter({
             component: templateView('ProductDetail', productDetailViewLoader),
         },
         {
+            path: '/static-ips/buy',
+            name: 'static-ip-buy',
+            component: templateView('StaticIPBuy', () => import('../views/StaticIPBuy.vue')),
+        },
+        {
             path: '/cart',
             name: 'cart',
             component: templateView('Cart', cartViewLoader),

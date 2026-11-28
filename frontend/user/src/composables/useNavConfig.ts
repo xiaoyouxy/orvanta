@@ -25,6 +25,7 @@ export interface NavItem {
     /** route 走 <router-link>，link 走原生 <a> */
     type: 'route' | 'link'
     target: string
+    testId?: string
 }
 
 interface CustomNavItemRaw {
@@ -123,7 +124,17 @@ export const useNavConfig = () => {
             .filter((item) => item.label && item.path)
     })
 
-    /** 首页 + 商品 + 内置 + 自定义，供顶栏主导航使用 */
+    const staticIpBuyItem = computed<NavItem>(() => ({
+        key: 'static-ip-buy',
+        path: '/static-ips/buy',
+        label: t('nav.staticIpBuy'),
+        icon: Globe,
+        type: 'route',
+        target: '_self',
+        testId: 'nav-static-ip-buy',
+    }))
+
+    /** 首页 + 商品 + 静态 IP + 内置 + 自定义，供顶栏主导航使用 */
     const primaryNavItems = computed<NavItem[]>(() => {
         const items: NavItem[] = [
             { key: 'home', path: '/', label: t('nav.home'), icon: Home, type: 'route', target: '_self' },
@@ -131,12 +142,16 @@ export const useNavConfig = () => {
         if (!isListMode.value) {
             items.push({ key: 'products', path: '/products', label: t('nav.products'), icon: LayoutGrid, type: 'route', target: '_self' })
         }
-        items.push(...builtinNavItems.value, ...customNavItems.value)
+        items.push(staticIpBuyItem.value, ...builtinNavItems.value, ...customNavItems.value)
         return items
     })
 
-    /** 内置 + 自定义（不含首页/商品，供移动端抽屉等已在别处露出首页入口的场景使用） */
-    const secondaryNavItems = computed<NavItem[]>(() => [...builtinNavItems.value, ...customNavItems.value])
+    /** 静态 IP + 内置 + 自定义（不含首页/商品，供移动端抽屉等已在别处露出首页入口的场景使用） */
+    const secondaryNavItems = computed<NavItem[]>(() => [
+        staticIpBuyItem.value,
+        ...builtinNavItems.value,
+        ...customNavItems.value,
+    ])
 
     return {
         navConfig,

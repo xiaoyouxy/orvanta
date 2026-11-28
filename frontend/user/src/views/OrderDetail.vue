@@ -65,10 +65,16 @@
               <div class="text-lg font-bold text-foreground">{{ formatMoney(order.total_amount,
                 order.currency) }}</div>
             </div>
-            <div class="flex items-center gap-3">
+            <div class="flex flex-wrap items-center gap-3">
               <Badge :variant="statusVariant(order.status)" size="sm">
                 {{ statusLabel(order.status) }}
               </Badge>
+              <Button v-if="isStaticIPOrder" as-child variant="outline" size="sm" class="rounded-full font-semibold">
+                <router-link to="/me/static-ips" data-testid="order-detail-static-ip-link">
+                  <Globe class="h-3.5 w-3.5" aria-hidden="true" />
+                  {{ t('staticIp.actions.manageMyStaticIps') }}
+                </router-link>
+              </Button>
               <Button v-if="order.status === 'pending_payment'" as-child size="sm" class="rounded-full bg-foreground font-semibold text-background hover:bg-foreground/85">
                 <router-link :to="`/pay?order_no=${order.order_no}`">{{ t('orderDetail.payNow') }}</router-link>
               </Button>
@@ -76,6 +82,23 @@
                 {{ t('orderDetail.cancel') }}
               </Button>
             </div>
+          </div>
+          <div
+            v-if="isStaticIPOrder"
+            class="mt-4 flex flex-col gap-3 rounded-2xl border border-primary/20 bg-primary/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+            data-testid="order-detail-static-ip-banner"
+          >
+            <div class="flex items-center gap-2.5 text-xs text-foreground">
+              <Globe class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+              <span>{{ t('staticIpBuy.orderGuide.orderDetailHint') }}</span>
+            </div>
+            <router-link
+              to="/me/static-ips"
+              class="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-primary hover:underline"
+            >
+              <span>{{ t('staticIp.actions.manageMyStaticIps') }}</span>
+              <ArrowUpRight class="h-3.5 w-3.5" aria-hidden="true" />
+            </router-link>
           </div>
         </div>
 
@@ -440,7 +463,8 @@
 </template>
 
 <script setup lang="ts">
-import { Copy, Check, Download, Info } from 'lucide-vue-next'
+import { computed } from 'vue'
+import { ArrowUpRight, Copy, Check, Download, Globe, Info } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -464,4 +488,28 @@ const {
   fulfillmentDeliveryLines, instructionBlocks, isFulfillmentTruncated,
   fulfillmentCopied, handleCopyFulfillment, fulfillmentDownloading, handleDownloadFulfillment,
 } = useOrderDetail()
+
+const isStaticIPOrderItem = (item: any): boolean => {
+  const snapshot = item?.sku_snapshot
+  if (!snapshot || typeof snapshot !== 'object') return false
+  if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
+  const specValues = snapshot.spec_values
+  if (!specValues || typeof specValues !== 'object') return false
+  if (specValues.renew_spec_key) return true
+  if (specValues.proxy_type || specValues.area_code) return true
+  return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
+}
+
+const isStaticIPOrder = computed(() => {
+  const current = order.value
+  if (!current) return false
+  if (isStaticIPFulfillment(current.fulfillment)) return true
+  if (Array.isArray(current.children)) {
+    if (current.children.some((child: any) => isStaticIPFulfillment(child?.fulfillment))) return true
+    if (current.children.some((child: any) => Array.isArray(child?.items) && child.items.some(isStaticIPOrderItem))) {
+      return true
+    }
+  }
+  return Array.isArray(current.items) && current.items.some(isStaticIPOrderItem)
+})
 </script>

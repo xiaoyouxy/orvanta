@@ -20,7 +20,7 @@
         <template v-for="item in menuItems" :key="item.key">
           <Button v-if="item.type === 'route'" as-child variant="ghost" size="sm"
             class="gap-1.5 text-muted-foreground whitespace-nowrap shrink-0">
-            <router-link :to="item.path" active-class="!bg-secondary !text-foreground">
+            <router-link :to="item.path" :data-testid="item.testId" active-class="!bg-secondary !text-foreground">
               <component :is="item.icon" class="w-4 h-4 shrink-0 opacity-70" />
               <span>{{ item.label }}</span>
             </router-link>
@@ -151,7 +151,12 @@
           <template v-for="item in mobileDrawerItems" :key="item.key">
             <Button v-if="item.type === 'route'" as-child variant="ghost"
               class="w-full justify-start gap-3 h-auto py-3 rounded-xl text-sm text-muted-foreground [&_svg]:size-5">
-              <router-link :to="item.path" @click="showMobileMenu = false" active-class="!bg-secondary !text-foreground">
+              <router-link
+                :to="item.path"
+                :data-testid="item.testId ? `${item.testId}-mobile` : undefined"
+                @click="showMobileMenu = false"
+                active-class="!bg-secondary !text-foreground"
+              >
                 <component :is="item.icon" class="shrink-0 opacity-60" />
                 {{ item.label }}
               </router-link>

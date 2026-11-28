@@ -48,6 +48,7 @@
   "nav": {
     "home": "Home",
     "products": "Products",
+    "staticIpBuy": "Static IPs",
     "blog": "Blog",
     "notice": "Notice",
     "about": "About"
@@ -1863,12 +1864,14 @@
       "clearSearch": "Clear search",
       "resetFilters": "Reset filters",
       "manageMyStaticIps": "Manage My Static IPs",
+      "buyStaticIp": "Buy Static IPs",
       "viewOrder": "View Order",
       "browseProducts": "Browse Products"
     },
     "capabilities": {
       "supports_renew": "Renew",
       "supports_change_password": "Change Password",
+      "supports_custom_password": "Custom Password",
       "supports_change_bandwidth": "Change Bandwidth",
       "supports_replace_ip": "Replace IP",
       "supports_per_ip_whitelist": "IP Whitelist",
@@ -1876,6 +1879,14 @@
       "supports_catalog_sync": "Catalog Sync",
       "supports_webhook": "Webhook",
       "idempotent_on_req_order_no": "Idempotent Order"
+    },
+    "renewCutoff": {
+      "warningHoursMinutes": "Renewal cutoff in {hours}h {minutes}m — renew soon to avoid interruption",
+      "warningMinutes": "Renewal cutoff in {minutes}m — renew soon to avoid interruption",
+      "cutoffAt": "Cutoff: {time}",
+      "cutoffLabel": "Renewal Cutoff",
+      "closedHint": "Past upstream renewal cutoff window; online renewal is closed for this cycle",
+      "closedBadge": "Renewal Closed"
     },
     "delivery": {
       "title": "Static IP Delivery",
@@ -1919,6 +1930,80 @@
       "emptyDesc": "Your delivered static IP proxy assets will appear here for management and renewal.",
       "emptyFiltered": "No matching static IP instances",
       "emptyFilteredDesc": "Try adjusting your filters or clearing the search keyword."
+    }
+  },
+  "staticIpBuy": {
+    "title": "Static IP Store",
+    "subtitle": "Configure dedicated static proxies by location, city, and billing cycle with instant delivery",
+    "loadFailed": "Failed to load static IP catalog. Please try again.",
+    "emptyTitle": "No Static IP Plans Available",
+    "emptyDesc": "No active static IP product lines are available yet. Please check back later or browse other products.",
+    "searchCountryPlaceholder": "Search country or code",
+    "noMatchingCountries": "No matching countries found",
+    "outOfStock": "Out of stock",
+    "memberPriceBadge": "Member",
+    "monthlyFrom": "From {price}/mo",
+    "cityDelta": "+{price}/mo",
+    "durationLabel": "{days} Days",
+    "monthlyAvgText": "{price}/mo avg",
+    "regions": {
+      "all": "All Regions",
+      "hot": "Popular"
+    },
+    "categories": {
+      "residential": "Residential",
+      "datacenter": "Datacenter",
+      "mobile": "Mobile"
+    },
+    "capabilityTags": {
+      "udp": "UDP",
+      "whitelist": "IP Whitelist",
+      "adjustableBandwidth": "Bandwidth Tiers",
+      "passwordReset": "Password Reset"
+    },
+    "sections": {
+      "productLine": "Product Line",
+      "productLineHint": "Choose the capability tier that matches your workload; coverage and pricing update live",
+      "region": "Region Filter",
+      "country": "Select Country / Region",
+      "countryHint": "Starting monthly average price for the selected product line",
+      "city": "Select City",
+      "cityHint": "Monthly price deltas are shown per city; unavailable nodes are disabled",
+      "bandwidth": "Select Bandwidth",
+      "bandwidthHint": "Choose your dedicated bandwidth tier",
+      "duration": "Select Billing Cycle",
+      "durationHint": "Longer durations offer a lower monthly average price"
+    },
+    "infoStrip": {
+      "protocols": "Protocols: {protocols}",
+      "dedicatedLicense": "Dedicated single-tenant static IP license",
+      "memberOnly": "Registered members only — delivered directly to your Personal Center"
+    },
+    "summary": {
+      "title": "Order Summary",
+      "line": "Product Line",
+      "location": "Location",
+      "duration": "Duration",
+      "quantity": "Quantity",
+      "decreaseQty": "Decrease quantity",
+      "increaseQty": "Increase quantity",
+      "wholesaleTitle": "Volume Discounts",
+      "wholesaleTierChip": "{count}+ at {price}/ea",
+      "nextWholesaleHint": "Add up to {count} to unlock {price} each",
+      "unitPrice": "Unit Price",
+      "totalPrice": "Total Payable",
+      "savedAmount": "Save {amount}",
+      "unavailableNotice": "The selected location is currently out of stock. Choose another available city or duration.",
+      "loginRequiredNotice": "Static IPs require a member account. Sign in below to continue to checkout."
+    },
+    "actions": {
+      "buyNow": "Buy Now",
+      "loginToBuy": "Sign In to Buy",
+      "addToCart": "Add to Cart"
+    },
+    "orderGuide": {
+      "orderDetailHint": "After delivery, manage your proxies, copy credentials, sync status, and renew in Personal Center > My Static IPs.",
+      "paymentHint": "Once paid, view your delivered proxies and manage renewals in Personal Center > My Static IPs."
     }
   }
 }

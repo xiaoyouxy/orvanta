@@ -48,6 +48,7 @@
   "nav": {
     "home": "首页",
     "products": "商品中心",
+    "staticIpBuy": "静态 IP",
     "blog": "博客",
     "notice": "公告",
     "about": "关于"
@@ -1863,12 +1864,14 @@
       "clearSearch": "清空搜索",
       "resetFilters": "重置筛选",
       "manageMyStaticIps": "管理我的静态 IP",
+      "buyStaticIp": "选购静态 IP",
       "viewOrder": "查看订单",
       "browseProducts": "浏览商品"
     },
     "capabilities": {
       "supports_renew": "支持续费",
       "supports_change_password": "支持改密",
+      "supports_custom_password": "支持自定义密码",
       "supports_change_bandwidth": "支持升降配",
       "supports_replace_ip": "支持换 IP",
       "supports_per_ip_whitelist": "支持白名单",
@@ -1876,6 +1879,14 @@
       "supports_catalog_sync": "支持同步",
       "supports_webhook": "支持回调",
       "idempotent_on_req_order_no": "幂等下单"
+    },
+    "renewCutoff": {
+      "warningHoursMinutes": "距离停止续费窗口仅剩 {hours} 小时 {minutes} 分钟，请尽快续费",
+      "warningMinutes": "距离停止续费窗口仅剩 {minutes} 分钟，请尽快续费",
+      "cutoffAt": "停续截止：{time}",
+      "cutoffLabel": "停续截止时间",
+      "closedHint": "已过上游停续截止时间，当前周期内无法在线续费",
+      "closedBadge": "已停续"
     },
     "delivery": {
       "title": "静态 IP 交付信息",
@@ -1919,6 +1930,80 @@
       "emptyDesc": "购买静态 IP 商品并完成交付后，所有代理资产将集中显示在这里",
       "emptyFiltered": "未找到匹配的静态 IP 实例",
       "emptyFilteredDesc": "请尝试调整筛选条件或清空搜索关键词"
+    }
+  },
+  "staticIpBuy": {
+    "title": "静态 IP 选购台",
+    "subtitle": "按地区、城市与周期自由选配独享静态代理，下单即自动交付",
+    "loadFailed": "加载静态 IP 目录失败，请稍后重试",
+    "emptyTitle": "暂无可购静态 IP 线路",
+    "emptyDesc": "当前站点尚未上架静态 IP 产品线，请稍后再来或浏览其他商品",
+    "searchCountryPlaceholder": "搜索国家或代码",
+    "noMatchingCountries": "未找到匹配的国家或地区",
+    "outOfStock": "当前缺货",
+    "memberPriceBadge": "会员价",
+    "monthlyFrom": "{price}/月起",
+    "cityDelta": "+{price}/月",
+    "durationLabel": "{days} 天",
+    "monthlyAvgText": "折合 {price}/月",
+    "regions": {
+      "all": "全部地区",
+      "hot": "热门国家"
+    },
+    "categories": {
+      "residential": "静态住宅",
+      "datacenter": "静态机房",
+      "mobile": "静态移动"
+    },
+    "capabilityTags": {
+      "udp": "支持 UDP",
+      "whitelist": "IP 白名单",
+      "adjustableBandwidth": "可选带宽",
+      "passwordReset": "支持改密"
+    },
+    "sections": {
+      "productLine": "业务线路",
+      "productLineHint": "按场景选择能力规格，不同线路的地区覆盖与价格实时联动",
+      "region": "大区筛选",
+      "country": "选择国家 / 地区",
+      "countryHint": "标价为当前线路下折合月均起步价",
+      "city": "选择城市节点",
+      "cityHint": "溢价已按月均差价标注，缺货节点自动置灰",
+      "bandwidth": "选择带宽档位",
+      "bandwidthHint": "按需选择独享带宽规格",
+      "duration": "选择购买周期",
+      "durationHint": "长周期套餐享有更低折合月均价"
+    },
+    "infoStrip": {
+      "protocols": "协议支持：{protocols}",
+      "dedicatedLicense": "独享静态 IP 授权，不与他人共享出口",
+      "memberOnly": "仅限注册会员购买，支付后自动归入个人中心资产"
+    },
+    "summary": {
+      "title": "配置摘要",
+      "line": "业务线路",
+      "location": "目标节点",
+      "duration": "购买周期",
+      "quantity": "购买数量",
+      "decreaseQty": "减少数量",
+      "increaseQty": "增加数量",
+      "wholesaleTitle": "批量优惠阶梯",
+      "wholesaleTierChip": "满 {count} 个 {price}/个",
+      "nextWholesaleHint": "再加购至 {count} 个可享单价 {price}",
+      "unitPrice": "当前单价",
+      "totalPrice": "应付总价",
+      "savedAmount": "已省 {amount}",
+      "unavailableNotice": "当前所选节点暂时缺货，请切换其他可用城市或周期",
+      "loginRequiredNotice": "静态 IP 仅限注册会员购买，点击下方按钮登录后即可继续结算"
+    },
+    "actions": {
+      "buyNow": "立即购买",
+      "loginToBuy": "登录后立即购买",
+      "addToCart": "加入购物车"
+    },
+    "orderGuide": {
+      "orderDetailHint": "静态 IP 交付完成后，可前往个人中心「我的静态 IP」复制连接串、同步状态或在线续费",
+      "paymentHint": "支付完成后可在个人中心「我的静态 IP」查看已开通的代理连接与续费管理"
     }
   }
 }

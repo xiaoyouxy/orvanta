@@ -9,6 +9,11 @@
         <Badge variant="neutral" size="sm" class="rounded-full font-mono tabular-nums">
           {{ headerSummaryText }}
         </Badge>
+        <Button as-child size="sm">
+          <RouterLink to="/static-ips/buy" data-testid="static-ip-panel-buy-link">
+            {{ t('staticIp.actions.buyStaticIp') }}
+          </RouterLink>
+        </Button>
         <Button
           type="button"
           variant="outline"
@@ -162,8 +167,8 @@
       icon="inbox"
       :title="hasActiveFilters ? t('staticIp.messages.emptyFiltered') : t('staticIp.messages.empty')"
       :description="hasActiveFilters ? t('staticIp.messages.emptyFilteredDesc') : t('staticIp.messages.emptyDesc')"
-      :action-label="hasActiveFilters ? t('staticIp.actions.resetFilters') : t('staticIp.actions.browseProducts')"
-      :action-to="hasActiveFilters ? undefined : '/products'"
+      :action-label="hasActiveFilters ? t('staticIp.actions.resetFilters') : t('staticIp.actions.buyStaticIp')"
+      :action-to="hasActiveFilters ? undefined : '/static-ips/buy'"
       @action="resetFilters"
     />
 
@@ -179,7 +184,7 @@
             <div class="pt-0.5">
               <Checkbox
                 :model-value="isSelected(inst.id)"
-                :disabled="!isInstanceRenewable(inst)"
+                :disabled="!canRenewPanelInstance(inst)"
                 :aria-label="inst.exit_ip || inst.host || String(inst.id)"
                 @update:model-value="toggleSelection(inst.id, $event === true)"
               />
@@ -281,6 +286,29 @@
           </p>
         </template>
 
+        <div
+          v-if="renewCutoffStatus(inst).state === 'warning' && inst.status !== 'released' && inst.status !== 'failed'"
+          class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning"
+          data-testid="static-ip-renew-cutoff-banner"
+        >
+          <span class="inline-flex items-center gap-1.5 font-medium">
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+            <span>{{ renewCutoffWarningText(inst) }}</span>
+          </span>
+          <span v-if="renewCutoffStatus(inst).cutoffAtIso" class="font-mono text-[11px] opacity-90">
+            {{ t('staticIp.renewCutoff.cutoffAt', { time: formatCompactDate(renewCutoffStatus(inst).cutoffAtIso) }) }}
+          </span>
+        </div>
+
+        <div
+          v-else-if="renewCutoffStatus(inst).state === 'closed' && inst.status !== 'released' && inst.status !== 'failed' && inst.status !== 'expired'"
+          class="mt-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+          data-testid="static-ip-renew-cutoff-closed"
+        >
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+          <span>{{ t('staticIp.renewCutoff.closedHint') }}</span>
+        </div>
+
         <div class="mt-3 pt-2.5 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-3 text-xs">
             <RouterLink
@@ -318,12 +346,13 @@
               {{ syncingIds[inst.id] ? t('staticIp.actions.syncing') : t('staticIp.actions.sync') }}
             </Button>
 
-            <template v-if="isInstanceRenewable(inst)">
+            <template v-if="canRenewPanelInstance(inst)">
               <Button
-                v-if="isRenewUrgent(inst)"
+                v-if="isRenewUrgent(inst) || renewCutoffStatus(inst).state === 'warning'"
                 type="button"
                 size="sm"
                 class="h-8 bg-warning text-white hover:bg-warning/90 font-semibold text-xs"
+                data-testid="static-ip-renew-btn"
                 @click="openSingleRenewModal(inst)"
               >
                 <RotateCw class="h-3.5 w-3.5" />
@@ -335,6 +364,7 @@
                 variant="outline"
                 size="sm"
                 class="h-8 font-medium text-xs"
+                data-testid="static-ip-renew-btn"
                 @click="openSingleRenewModal(inst)"
               >
                 <RotateCw class="h-3.5 w-3.5" />
@@ -342,8 +372,8 @@
               </Button>
             </template>
 
-            <span v-else class="text-xs text-muted-foreground">
-              {{ t('staticIp.batch.nonRenewable') }}
+            <span v-else class="text-xs text-muted-foreground" data-testid="static-ip-non-renewable">
+              {{ renewCutoffStatus(inst).state === 'closed' ? t('staticIp.renewCutoff.closedBadge') : t('staticIp.batch.nonRenewable') }}
             </span>
           </div>
         </div>
@@ -361,9 +391,17 @@
               {{ t('staticIp.fields.lastSyncedAt') }}:
               <span class="font-mono text-foreground">{{ formatDate(inst.last_synced_at) }}</span>
             </span>
+            <span v-if="renewCutoffStatus(inst).cutoffAtIso">
+              {{ t('staticIp.renewCutoff.cutoffLabel') }}:
+              <span class="font-mono text-foreground">{{ formatDate(renewCutoffStatus(inst).cutoffAtIso) }}</span>
+            </span>
           </div>
 
-          <div v-if="visibleCapabilities(inst).length > 0" class="flex flex-wrap items-center gap-1.5">
+          <div
+            v-if="visibleCapabilities(inst).length > 0"
+            class="flex flex-wrap items-center gap-1.5"
+            data-testid="static-ip-capability-badges"
+          >
             <Badge
               v-for="cap in visibleCapabilities(inst)"
               :key="cap"
@@ -585,6 +623,154 @@
   </div>
 </template>
 
+<script lang="ts">
+export interface StaticIPExtendedCapabilities {
+  supports_renew?: boolean
+  supports_change_password?: boolean
+  supports_custom_password?: boolean
+  supports_change_bandwidth?: boolean
+  supports_replace_ip?: boolean
+  supports_per_ip_whitelist?: boolean
+  supports_ip_whitelist?: boolean
+  supports_live_quote?: boolean
+  supports_live_stock?: boolean
+  supports_expired_renew?: boolean
+  renew_cutoff_minutes?: number
+  renew_scope?: string
+}
+
+export interface StaticIPPanelInstanceLike {
+  id: number
+  status?: string | null
+  can_renew?: boolean
+  expire_at?: string | null
+  renew_cutoff_at?: string | null
+  renew_plans?: Array<{ id: number }> | null
+  capabilities?: StaticIPExtendedCapabilities | null
+}
+
+export interface StaticIPRenewCutoffStatus {
+  state: 'none' | 'open' | 'warning' | 'closed'
+  cutoffAtIso: string | null
+  remainingMs: number
+  hours: number
+  minutes: number
+}
+
+export interface StaticIPInstanceActions {
+  canRenew: boolean
+  canChangePassword: boolean
+  canCustomPassword: boolean
+  canManageWhitelist: boolean
+  canChangeBandwidth: boolean
+  canReplaceIp: boolean
+  visibleCapabilityKeys: string[]
+}
+
+const RENEW_CUTOFF_WARNING_WINDOW_MS = 24 * 60 * 60 * 1000
+
+export function resolveRenewCutoffStatus(
+  inst: Pick<StaticIPPanelInstanceLike, 'expire_at' | 'renew_cutoff_at' | 'capabilities'> | null | undefined,
+  nowMs: number = Date.now(),
+): StaticIPRenewCutoffStatus {
+  if (!inst) {
+    return { state: 'none', cutoffAtIso: null, remainingMs: 0, hours: 0, minutes: 0 }
+  }
+
+  let cutoffMs: number | null = null
+  const directRaw = String(inst.renew_cutoff_at ?? '').trim()
+  if (directRaw) {
+    const parsed = Date.parse(directRaw)
+    if (!Number.isNaN(parsed)) {
+      cutoffMs = parsed
+    }
+  }
+
+  if (cutoffMs === null) {
+    const expireRaw = String(inst.expire_at ?? '').trim()
+    const cutoffMinutes = Math.trunc(Number(inst.capabilities?.renew_cutoff_minutes ?? 0))
+    if (expireRaw && cutoffMinutes > 0) {
+      const expireMs = Date.parse(expireRaw)
+      if (!Number.isNaN(expireMs)) {
+        cutoffMs = expireMs - cutoffMinutes * 60_000
+      }
+    }
+  }
+
+  if (cutoffMs === null) {
+    return { state: 'none', cutoffAtIso: null, remainingMs: 0, hours: 0, minutes: 0 }
+  }
+
+  const cutoffAtIso = new Date(cutoffMs).toISOString()
+  const remainingMs = cutoffMs - nowMs
+  if (remainingMs <= 0) {
+    return { state: 'closed', cutoffAtIso, remainingMs: 0, hours: 0, minutes: 0 }
+  }
+
+  const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000))
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  const state = remainingMs <= RENEW_CUTOFF_WARNING_WINDOW_MS ? 'warning' : 'open'
+  return { state, cutoffAtIso, remainingMs, hours, minutes }
+}
+
+export function resolveInstanceActions(
+  inst: StaticIPPanelInstanceLike | null | undefined,
+  nowMs: number = Date.now(),
+): StaticIPInstanceActions {
+  if (!inst) {
+    return {
+      canRenew: false,
+      canChangePassword: false,
+      canCustomPassword: false,
+      canManageWhitelist: false,
+      canChangeBandwidth: false,
+      canReplaceIp: false,
+      visibleCapabilityKeys: [],
+    }
+  }
+
+  const caps = inst.capabilities ?? {}
+  const cutoff = resolveRenewCutoffStatus(inst, nowMs)
+  const status = String(inst.status ?? '').trim()
+  const statusRenewable = status !== 'failed'
+    && status !== 'released'
+    && !(status === 'expired' && caps.supports_expired_renew === false)
+
+  const canRenew = Boolean(
+    inst.can_renew
+    && caps.supports_renew
+    && statusRenewable
+    && Array.isArray(inst.renew_plans)
+    && inst.renew_plans.length > 0
+    && cutoff.state !== 'closed',
+  )
+  const canChangePassword = Boolean(caps.supports_change_password)
+  const canCustomPassword = Boolean(caps.supports_custom_password)
+  const canManageWhitelist = Boolean(caps.supports_per_ip_whitelist || caps.supports_ip_whitelist)
+  const canChangeBandwidth = Boolean(caps.supports_change_bandwidth)
+  const canReplaceIp = Boolean(caps.supports_replace_ip)
+
+  const visibleCapabilityKeys: string[] = []
+  if (caps.supports_renew) visibleCapabilityKeys.push('supports_renew')
+  if (canChangePassword) visibleCapabilityKeys.push('supports_change_password')
+  if (canCustomPassword) visibleCapabilityKeys.push('supports_custom_password')
+  if (canChangeBandwidth) visibleCapabilityKeys.push('supports_change_bandwidth')
+  if (canReplaceIp) visibleCapabilityKeys.push('supports_replace_ip')
+  if (canManageWhitelist) visibleCapabilityKeys.push('supports_per_ip_whitelist')
+
+  return {
+    canRenew,
+    canChangePassword,
+    canCustomPassword,
+    canManageWhitelist,
+    canChangeBandwidth,
+    canReplaceIp,
+    visibleCapabilityKeys,
+  }
+}
+</script>
+
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -610,21 +796,17 @@ import { pageAlertToneClass, pageAlertVariant, type PageAlert } from '../utils/a
 import { copyText } from '../utils/clipboard'
 import { debounceAsync } from '../utils/debounce'
 import {
-  USER_FACING_CAPABILITY_KEYS,
   calculateRenewTotalAmount,
   formatExpiryCountdown,
   formatProxyString,
   formatStaticIPRegion,
   getStaticIPStatusVariant,
-  getSupportedOperations,
-  isInstanceRenewable,
   isProxyFormatProtocolMismatch,
   maskProxyString,
   resolveBatchRenewEligibility,
   resolveInstanceProxyFormat,
   type ProxyCopyFormatMode,
   type StaticIPBadgeVariant,
-  type StaticIPCapabilityKey,
 } from '../utils/staticIp'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -674,8 +856,10 @@ const expandedIds = ref<Record<number, boolean>>({})
 const syncingIds = ref<Record<number, boolean>>({})
 const copiedId = ref<number | null>(null)
 const selectedIds = ref<number[]>([])
+const nowMs = ref(Date.now())
 
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
+let countdownTimer: ReturnType<typeof setInterval> | null = null
 
 const showRenewModal = ref(false)
 const renewModalInstances = ref<StaticIPInstanceData[]>([])
@@ -718,7 +902,7 @@ const headerSummaryText = computed(() => {
   return t('staticIp.delivery.itemCount', { count: pagination.value.total })
 })
 
-const renewablePageInstances = computed(() => instances.value.filter((i) => isInstanceRenewable(i)))
+const renewablePageInstances = computed(() => instances.value.filter((i) => canRenewPanelInstance(i)))
 
 const selectedInstances = computed(() => {
   const idSet = new Set(selectedIds.value)
@@ -891,7 +1075,7 @@ const formatMoney = (amount?: string, currency?: string) => {
 }
 
 const countdownVariant = (expireAt?: string | null): StaticIPBadgeVariant => {
-  const cd = formatExpiryCountdown(expireAt)
+  const cd = formatExpiryCountdown(expireAt, nowMs.value)
   if (cd.state === 'expired') return 'danger'
   if (cd.state === 'expiring_soon') return 'warning'
   if (cd.state === 'active') return 'success'
@@ -899,7 +1083,7 @@ const countdownVariant = (expireAt?: string | null): StaticIPBadgeVariant => {
 }
 
 const countdownLabel = (expireAt?: string | null) => {
-  const cd = formatExpiryCountdown(expireAt)
+  const cd = formatExpiryCountdown(expireAt, nowMs.value)
   if (cd.state === 'expired') return t('staticIp.countdown.expired')
   if (cd.state === 'unknown') return t('staticIp.countdown.unknown')
   if (cd.days > 0) return t('staticIp.countdown.daysHours', { days: cd.days, hours: cd.hours })
@@ -935,10 +1119,27 @@ const displayProxyString = (inst: StaticIPInstanceData) => {
   return maskProxyString(inst, format)
 }
 
-const visibleCapabilities = (inst: StaticIPInstanceData): StaticIPCapabilityKey[] => {
-  const supported = new Set(getSupportedOperations(inst.capabilities))
-  return USER_FACING_CAPABILITY_KEYS.filter((key) => supported.has(key))
+const renewCutoffStatus = (inst: StaticIPInstanceData) =>
+  resolveRenewCutoffStatus(inst, nowMs.value)
+
+const canRenewPanelInstance = (inst: StaticIPInstanceData) =>
+  resolveInstanceActions(inst, nowMs.value).canRenew
+
+const renewCutoffWarningText = (inst: StaticIPInstanceData) => {
+  const cutoff = renewCutoffStatus(inst)
+  if (cutoff.hours > 0) {
+    return t('staticIp.renewCutoff.warningHoursMinutes', {
+      hours: cutoff.hours,
+      minutes: cutoff.minutes,
+    })
+  }
+  return t('staticIp.renewCutoff.warningMinutes', {
+    minutes: Math.max(1, cutoff.minutes),
+  })
 }
+
+const visibleCapabilities = (inst: StaticIPInstanceData): string[] =>
+  resolveInstanceActions(inst, nowMs.value).visibleCapabilityKeys
 
 const handleCopyProxy = async (inst: StaticIPInstanceData) => {
   const value = formatProxyString(inst, resolvedFormatFor(inst))
@@ -1042,12 +1243,16 @@ const handleKeydown = (event: KeyboardEvent) => {
 
 onMounted(() => {
   loadInstances(1)
+  countdownTimer = setInterval(() => {
+    nowMs.value = Date.now()
+  }, 30_000)
   window.addEventListener('keydown', handleKeydown)
 })
 
 onUnmounted(() => {
   debouncedLoadInstances.cancel()
   if (copiedTimer) clearTimeout(copiedTimer)
+  if (countdownTimer) clearInterval(countdownTimer)
   window.removeEventListener('keydown', handleKeydown)
 })
 </script>
