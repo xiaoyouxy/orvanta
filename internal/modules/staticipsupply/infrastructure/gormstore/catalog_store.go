@@ -84,9 +84,17 @@ func (s *Store) ListSKUsByIDs(skuIDs []uint) ([]productdomain.ProductSKU, error)
 	if len(skuIDs) == 0 {
 		return []productdomain.ProductSKU{}, nil
 	}
-	var skus []productdomain.ProductSKU
-	if err := s.db.Where("deleted_at IS NULL AND id IN ?", skuIDs).Find(&skus).Error; err != nil {
-		return nil, err
+	skus := make([]productdomain.ProductSKU, 0, len(skuIDs))
+	for start := 0; start < len(skuIDs); start += repriceChunkSize {
+		end := start + repriceChunkSize
+		if end > len(skuIDs) {
+			end = len(skuIDs)
+		}
+		var chunk []productdomain.ProductSKU
+		if err := s.db.Where("deleted_at IS NULL AND id IN ?", skuIDs[start:end]).Find(&chunk).Error; err != nil {
+			return nil, err
+		}
+		skus = append(skus, chunk...)
 	}
 	return skus, nil
 }

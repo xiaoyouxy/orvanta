@@ -48,6 +48,7 @@ import {
   Bell,
   ImageIcon,
   Globe,
+  Layers,
 } from 'lucide-vue-next'
 import { Menu } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
@@ -465,6 +466,12 @@ const navGroups = computed<NavGroup[]>(() => {
           to: '/static-ips',
           icon: Globe,
           permission: 'GET:/admin/static-ips',
+        },
+        {
+          label: t('admin.navItems.staticIPSupply'),
+          to: '/static-ip-supply',
+          icon: Layers,
+          permission: 'GET:/admin/static-ips/lines',
         },
       ],
     },

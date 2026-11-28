@@ -27,4 +27,6 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.PUT("/static-ips/routes/:id", handler.UpdateRoute)
 	authorized.POST("/static-ips/routes/:id/reset-circuit", handler.ResetRouteCircuit)
 	authorized.POST("/static-ips/offers/sync", handler.SyncOffers)
+	authorized.POST("/static-ips/reprice/preview", handler.PreviewReprice)
+	authorized.POST("/static-ips/reprice/apply", handler.ApplyReprice)
 }

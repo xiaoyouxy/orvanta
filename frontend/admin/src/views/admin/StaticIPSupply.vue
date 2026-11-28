@@ -1,0 +1,1341 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { AlertTriangle, Calculator, Globe, Layers, Plus, RefreshCw, RotateCcw, Route, UploadCloud } from 'lucide-vue-next'
+import type { AdminSiteConnection } from '@/api/types'
+import {
+  staticIpSupplyAPI,
+  type StaticIPProductLine,
+  type StaticIPRepriceApplyResult,
+  type StaticIPRepricePreviewResult,
+  type StaticIPRouteAdminView,
+  type SyncStaticIPOffersResult,
+} from '@/api/staticIpSupply'
+import IdCell from '@/components/IdCell.vue'
+import ListPagination from '@/components/ListPagination.vue'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogFooter, DialogHeader, DialogScrollContent, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
+import { useAdminAuthStore } from '@/stores/auth'
+import { formatDate, getLocalizedText } from '@/utils/format'
+import { notifyError, notifySuccess } from '@/utils/notify'
+import { isStaticProxyProtocol } from '@/utils/staticIp'
+
+const ALL_VALUE = '__all__'
+const PRESET_COUNTRIES = ['US', 'JP', 'SG', 'GB', 'DE', 'HK', 'TW', 'KR', 'CA', 'AU']
+const pageSizeOptions = [10, 20, 50, 100]
+
+const { t } = useI18n()
+const authStore = useAdminAuthStore()
+
+const canCreateLines = computed(() => authStore.hasPermission('POST:/admin/static-ips/lines'))
+const canEditLines = computed(() => authStore.hasPermission('PUT:/admin/static-ips/lines/:id'))
+const canViewHotCountries = computed(() => authStore.hasPermission('GET:/admin/static-ips/hot-countries'))
+const canManageHotCountries = computed(() => authStore.hasPermission('PUT:/admin/static-ips/hot-countries'))
+const canViewConnections = computed(() => authStore.hasPermission('GET:/admin/site-connections'))
+const canViewRoutes = computed(() => authStore.hasPermission('GET:/admin/static-ips/routes'))
+const canEditRoutes = computed(() => authStore.hasPermission('PUT:/admin/static-ips/routes/:id'))
+const canResetCircuit = computed(() => authStore.hasPermission('POST:/admin/static-ips/routes/:id/reset-circuit'))
+const canSyncOffers = computed(() => authStore.hasPermission('POST:/admin/static-ips/offers/sync'))
+const canPreviewReprice = computed(() => authStore.hasPermission('POST:/admin/static-ips/reprice/preview'))
+const canApplyReprice = computed(() => authStore.hasPermission('POST:/admin/static-ips/reprice/apply'))
+
+const activeTab = ref(canViewRoutes.value ? 'routes' : 'lines')
+const loadingLines = ref(false)
+const loadingRoutes = ref(false)
+const savingHotCountries = ref(false)
+const resettingRouteId = ref<number | null>(null)
+
+const lines = ref<StaticIPProductLine[]>([])
+const connections = ref<AdminSiteConnection[]>([])
+const routes = ref<StaticIPRouteAdminView[]>([])
+const hotCountriesInput = ref('')
+
+const routePagination = reactive({
+  page: 1,
+  page_size: 20,
+  total: 0,
+  total_page: 1,
+})
+
+const routeFilters = reactive({
+  product_line_id: ALL_VALUE,
+  connection_id: ALL_VALUE,
+  route_status: ALL_VALUE,
+})
+
+const repriceForm = reactive({
+  connection_id: '',
+  product_line_id: ALL_VALUE,
+})
+
+const previewingReprice = ref(false)
+const applyingReprice = ref(false)
+const repriceDialogOpen = ref(false)
+const repricePreview = ref<StaticIPRepricePreviewResult | null>(null)
+
+const syncDialogOpen = ref(false)
+const syncingOffers = ref(false)
+const syncForm = reactive({
+  connection_id: '',
+  product_line_id: ALL_VALUE,
+  default_priority: 100,
+  pricing_mode: 'auto',
+})
+
+const lineDialogOpen = ref(false)
+const savingLine = ref(false)
+const editingLineId = ref<number | null>(null)
+const lineForm = reactive({
+  code: '',
+  proxy_category: 'residential',
+  status: 'active',
+  sort_order: 0,
+  name_zh_cn: '',
+  name_zh_tw: '',
+  name_en_us: '',
+  desc_zh_cn: '',
+  desc_zh_tw: '',
+  desc_en_us: '',
+  capability_json: '{}',
+})
+
+const routeDialogOpen = ref(false)
+const savingRoute = ref(false)
+const editingRouteId = ref<number | null>(null)
+const routeEditForm = reactive({
+  priority: 100,
+  route_status: 'active',
+  upstream_price: '0.00',
+  upstream_currency: 'USD',
+  stock_status: 'unknown',
+})
+
+const sortedConnections = computed(() =>
+  [...connections.value].sort((a, b) => {
+    const aStatic = isStaticProxyProtocol(a.protocol) ? 0 : 1
+    const bStatic = isStaticProxyProtocol(b.protocol) ? 0 : 1
+    if (aStatic !== bStatic) return aStatic - bStatic
+    return a.id - b.id
+  }),
+)
+
+const hotCountryCodes = computed(() =>
+  hotCountriesInput.value
+    .split(/[\s,，]+/)
+    .map((item) => item.trim().toUpperCase())
+    .filter((item, idx, arr) => item.length === 2 && arr.indexOf(item) === idx),
+)
+
+const notifyUnhandledError = (err: any) => {
+  if (err?.__notified) return
+  notifyError(err?.response?.data?.msg || err?.response?.data?.message || err?.message)
+}
+
+const fetchConnections = async () => {
+  if (!canViewConnections.value) {
+    connections.value = []
+    return
+  }
+  try {
+    const res = await staticIpSupplyAPI.listConnections({ page: 1, page_size: 200 }, [403])
+    connections.value = (res.data?.data || []) as AdminSiteConnection[]
+    const firstConn = sortedConnections.value[0]
+    if (!repriceForm.connection_id && firstConn) {
+      repriceForm.connection_id = String(firstConn.id)
+    }
+    if (!syncForm.connection_id && firstConn) {
+      syncForm.connection_id = String(firstConn.id)
+    }
+  } catch (err: any) {
+    connections.value = []
+    if (err?.statusCode !== 403) {
+      notifyUnhandledError(err)
+    }
+  }
+}
+
+const fetchLines = async () => {
+  loadingLines.value = true
+  try {
+    const res = await staticIpSupplyAPI.listProductLines([403])
+    lines.value = (res.data?.data || []) as StaticIPProductLine[]
+  } catch (err: any) {
+    lines.value = []
+    if (err?.statusCode !== 403) {
+      notifyUnhandledError(err)
+    }
+  } finally {
+    loadingLines.value = false
+  }
+}
+
+const fetchHotCountries = async () => {
+  if (!canViewHotCountries.value) {
+    hotCountriesInput.value = ''
+    return
+  }
+  try {
+    const res = await staticIpSupplyAPI.getHotCountries([403])
+    const countries = (res.data?.data?.countries || []) as string[]
+    hotCountriesInput.value = countries.join(', ')
+  } catch (err: any) {
+    if (err?.statusCode !== 403) {
+      notifyUnhandledError(err)
+    }
+  }
+}
+
+const fetchRoutes = async (page = 1) => {
+  if (!canViewRoutes.value) {
+    routes.value = []
+    return
+  }
+  loadingRoutes.value = true
+  try {
+    const params: Record<string, unknown> = {
+      page,
+      page_size: routePagination.page_size,
+    }
+    if (routeFilters.product_line_id !== ALL_VALUE) {
+      params.product_line_id = Number(routeFilters.product_line_id)
+    }
+    if (routeFilters.connection_id !== ALL_VALUE) {
+      params.connection_id = Number(routeFilters.connection_id)
+    }
+    if (routeFilters.route_status !== ALL_VALUE) {
+      params.route_status = routeFilters.route_status
+    }
+    const res = await staticIpSupplyAPI.listRoutes(params, [403])
+    routes.value = (res.data?.data || []) as StaticIPRouteAdminView[]
+    const p = res.data?.pagination
+    if (p) {
+      routePagination.page = p.page
+      routePagination.page_size = p.page_size
+      routePagination.total = p.total
+      routePagination.total_page = p.total_page
+    }
+  } catch (err: any) {
+    routes.value = []
+    if (err?.statusCode !== 403) {
+      notifyUnhandledError(err)
+    }
+  } finally {
+    loadingRoutes.value = false
+  }
+}
+
+const refreshAll = async () => {
+  await Promise.all([fetchConnections(), fetchLines(), fetchHotCountries(), fetchRoutes(routePagination.page)])
+}
+
+const handleRouteFilterReset = () => {
+  routeFilters.product_line_id = ALL_VALUE
+  routeFilters.connection_id = ALL_VALUE
+  routeFilters.route_status = ALL_VALUE
+  fetchRoutes(1)
+}
+
+const changeRoutePage = (page: number) => {
+  if (page < 1 || page > routePagination.total_page) return
+  fetchRoutes(page)
+}
+
+const changeRoutePageSize = (size: number) => {
+  if (size === routePagination.page_size) return
+  routePagination.page_size = size
+  fetchRoutes(1)
+}
+
+const openCreateLineDialog = () => {
+  editingLineId.value = null
+  lineForm.code = ''
+  lineForm.proxy_category = 'residential'
+  lineForm.status = 'active'
+  lineForm.sort_order = 0
+  lineForm.name_zh_cn = ''
+  lineForm.name_zh_tw = ''
+  lineForm.name_en_us = ''
+  lineForm.desc_zh_cn = ''
+  lineForm.desc_zh_tw = ''
+  lineForm.desc_en_us = ''
+  lineForm.capability_json = '{}'
+  lineDialogOpen.value = true
+}
+
+const openEditLineDialog = (line: StaticIPProductLine) => {
+  editingLineId.value = line.id
+  lineForm.code = line.code
+  lineForm.proxy_category = line.proxy_category || 'residential'
+  lineForm.status = line.status || 'active'
+  lineForm.sort_order = line.sort_order ?? 0
+  lineForm.name_zh_cn = line.name?.['zh-CN'] || ''
+  lineForm.name_zh_tw = line.name?.['zh-TW'] || ''
+  lineForm.name_en_us = line.name?.['en-US'] || ''
+  lineForm.desc_zh_cn = line.description?.['zh-CN'] || ''
+  lineForm.desc_zh_tw = line.description?.['zh-TW'] || ''
+  lineForm.desc_en_us = line.description?.['en-US'] || ''
+  lineForm.capability_json = JSON.stringify(line.capability_contract || {}, null, 2)
+  lineDialogOpen.value = true
+}
+
+const handleSaveLine = async () => {
+  const code = lineForm.code.trim()
+  const zhCN = lineForm.name_zh_cn.trim()
+  const zhTW = lineForm.name_zh_tw.trim() || zhCN
+  const enUS = lineForm.name_en_us.trim() || zhCN
+  if ((!editingLineId.value && !code) || !zhCN) {
+    notifyError(t('staticIpSupply.messages.lineCodeRequired'))
+    return
+  }
+
+  let capabilityContract: Record<string, unknown> = {}
+  const rawJson = lineForm.capability_json.trim()
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        notifyError(t('staticIpSupply.messages.invalidCapabilityJson'))
+        return
+      }
+      capabilityContract = parsed as Record<string, unknown>
+    } catch (err: any) {
+      notifyError(err?.message ? `${t('staticIpSupply.messages.invalidCapabilityJson')}: ${err.message}` : t('staticIpSupply.messages.invalidCapabilityJson'))
+      return
+    }
+  }
+
+  savingLine.value = true
+  try {
+    const name: Record<string, string> = { 'zh-CN': zhCN, 'zh-TW': zhTW, 'en-US': enUS }
+    const description: Record<string, string> = {}
+    if (lineForm.desc_zh_cn.trim()) description['zh-CN'] = lineForm.desc_zh_cn.trim()
+    if (lineForm.desc_zh_tw.trim()) description['zh-TW'] = lineForm.desc_zh_tw.trim()
+    if (lineForm.desc_en_us.trim()) description['en-US'] = lineForm.desc_en_us.trim()
+
+    if (editingLineId.value) {
+      await staticIpSupplyAPI.updateProductLine(editingLineId.value, {
+        proxy_category: lineForm.proxy_category,
+        status: lineForm.status,
+        sort_order: Number(lineForm.sort_order) || 0,
+        name,
+        description,
+        capability_contract: capabilityContract,
+      })
+    } else {
+      await staticIpSupplyAPI.createProductLine({
+        code,
+        proxy_category: lineForm.proxy_category,
+        status: lineForm.status,
+        sort_order: Number(lineForm.sort_order) || 0,
+        name,
+        description,
+        capability_contract: capabilityContract,
+      })
+    }
+    notifySuccess(t('staticIpSupply.messages.lineSaved'))
+    lineDialogOpen.value = false
+    await fetchLines()
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    savingLine.value = false
+  }
+}
+
+const togglePresetCountry = (code: string) => {
+  const current = [...hotCountryCodes.value]
+  const idx = current.indexOf(code)
+  if (idx >= 0) {
+    current.splice(idx, 1)
+  } else {
+    current.push(code)
+  }
+  hotCountriesInput.value = current.join(', ')
+}
+
+const handleSaveHotCountries = async () => {
+  savingHotCountries.value = true
+  try {
+    const res = await staticIpSupplyAPI.saveHotCountries(hotCountryCodes.value)
+    const saved = (res.data?.data?.countries || []) as string[]
+    hotCountriesInput.value = saved.join(', ')
+    notifySuccess(t('staticIpSupply.messages.hotCountriesSaved'))
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    savingHotCountries.value = false
+  }
+}
+
+const openEditRouteDialog = (route: StaticIPRouteAdminView) => {
+  editingRouteId.value = route.id
+  routeEditForm.priority = route.priority
+  routeEditForm.route_status = route.route_status
+  routeEditForm.upstream_price = route.upstream_price
+  routeEditForm.upstream_currency = route.upstream_currency || 'USD'
+  routeEditForm.stock_status = route.stock_status || 'unknown'
+  routeDialogOpen.value = true
+}
+
+const handleSaveRoute = async () => {
+  if (!editingRouteId.value) return
+  savingRoute.value = true
+  try {
+    await staticIpSupplyAPI.updateRoute(editingRouteId.value, {
+      priority: Number(routeEditForm.priority),
+      route_status: routeEditForm.route_status,
+      upstream_price: routeEditForm.upstream_price.trim(),
+      upstream_currency: routeEditForm.upstream_currency.trim().toUpperCase() || 'USD',
+      stock_status: routeEditForm.stock_status,
+    })
+    notifySuccess(t('staticIpSupply.messages.routeUpdated'))
+    routeDialogOpen.value = false
+    await fetchRoutes(routePagination.page)
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    savingRoute.value = false
+  }
+}
+
+const handleResetCircuit = async (route: StaticIPRouteAdminView) => {
+  resettingRouteId.value = route.id
+  try {
+    await staticIpSupplyAPI.resetRouteCircuit(route.id)
+    notifySuccess(t('staticIpSupply.messages.circuitResetSuccess'))
+    await fetchRoutes(routePagination.page)
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    resettingRouteId.value = null
+  }
+}
+
+const handleSyncOffers = async () => {
+  const connectionId = Number(syncForm.connection_id)
+  if (!connectionId) {
+    notifyError(t('staticIpSupply.messages.selectConnectionFirst'))
+    return
+  }
+  syncingOffers.value = true
+  try {
+    const payload = {
+      connection_id: connectionId,
+      product_line_id: syncForm.product_line_id !== ALL_VALUE ? Number(syncForm.product_line_id) : undefined,
+      default_priority: Number(syncForm.default_priority) || 100,
+      pricing_mode: syncForm.pricing_mode,
+    }
+    const res = await staticIpSupplyAPI.syncOffers(payload)
+    const result = res.data?.data as SyncStaticIPOffersResult | undefined
+    notifySuccess(
+      t('staticIpSupply.messages.syncSuccess', {
+        matched: result?.matched_offers ?? 0,
+        createdSkus: result?.created_skus ?? 0,
+        createdRoutes: result?.created_routes ?? 0,
+        paused: result?.paused_negative_margin ?? 0,
+      }),
+    )
+    syncDialogOpen.value = false
+    await fetchRoutes(1)
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    syncingOffers.value = false
+  }
+}
+
+const handlePreviewReprice = async () => {
+  const connectionId = Number(repriceForm.connection_id)
+  if (!connectionId) {
+    notifyError(t('staticIpSupply.messages.selectConnectionFirst'))
+    return
+  }
+  previewingReprice.value = true
+  try {
+    const res = await staticIpSupplyAPI.previewReprice({
+      connection_id: connectionId,
+      product_line_id: repriceForm.product_line_id !== ALL_VALUE ? Number(repriceForm.product_line_id) : undefined,
+    })
+    repricePreview.value = (res.data?.data || null) as StaticIPRepricePreviewResult | null
+    repriceDialogOpen.value = true
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    previewingReprice.value = false
+  }
+}
+
+const handleApplyReprice = async () => {
+  const connectionId = repricePreview.value?.connection_id || Number(repriceForm.connection_id)
+  if (!connectionId) return
+  applyingReprice.value = true
+  try {
+    const res = await staticIpSupplyAPI.applyReprice({
+      connection_id: connectionId,
+      product_line_id: repriceForm.product_line_id !== ALL_VALUE ? Number(repriceForm.product_line_id) : undefined,
+    })
+    const result = res.data?.data as StaticIPRepriceApplyResult | undefined
+    notifySuccess(
+      t('staticIpSupply.messages.repriceApplied', {
+        skus: result?.updated_skus ?? 0,
+        plans: result?.updated_renew_plans ?? 0,
+        paused: result?.paused_routes ?? 0,
+      }),
+    )
+    repriceDialogOpen.value = false
+    await fetchRoutes(routePagination.page)
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    applyingReprice.value = false
+  }
+}
+
+const routeStatusVariant = (status: string): 'default' | 'secondary' | 'destructive' | 'outline' => {
+  switch (status) {
+    case 'active':
+      return 'default'
+    case 'circuit_open':
+      return 'destructive'
+    default:
+      return 'secondary'
+  }
+}
+
+const routeStatusLabel = (status: string) => {
+  const key = `staticIpSupply.routes.status.${status}`
+  return t(key)
+}
+
+const lineDisplayName = (line: StaticIPProductLine) =>
+  getLocalizedText(line.name) || line.code
+
+onMounted(async () => {
+  await refreshAll()
+})
+</script>
+
+<template>
+  <div class="space-y-6" data-testid="static-ip-supply-page">
+    <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+      <div>
+        <h1 class="text-2xl font-semibold">{{ t('staticIpSupply.title') }}</h1>
+        <p class="mt-1 text-sm text-muted-foreground">{{ t('staticIpSupply.subtitle') }}</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <Button
+          v-if="canSyncOffers"
+          variant="outline"
+          data-testid="open-sync-offers-btn"
+          @click="syncDialogOpen = true"
+        >
+          <UploadCloud class="mr-1.5 h-4 w-4" />
+          {{ t('staticIpSupply.syncOffersBtn') }}
+        </Button>
+        <Button
+          variant="outline"
+          data-testid="refresh-supply-btn"
+          :disabled="loadingRoutes || loadingLines"
+          @click="refreshAll"
+        >
+          <RefreshCw class="mr-1.5 h-4 w-4" :class="loadingRoutes || loadingLines ? 'animate-spin' : ''" />
+          {{ t('staticIpSupply.refresh') }}
+        </Button>
+      </div>
+    </div>
+
+    <Card v-if="canPreviewReprice" data-testid="reprice-bar-card">
+      <CardHeader class="pb-3">
+        <CardTitle class="flex items-center gap-2 text-base">
+          <Calculator class="h-4 w-4 text-primary" />
+          {{ t('staticIpSupply.repriceBar.title') }}
+        </CardTitle>
+        <CardDescription>{{ t('staticIpSupply.repriceBar.description') }}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-4">
+          <div class="space-y-1.5 md:col-span-2">
+            <Label>{{ t('staticIpSupply.repriceBar.connectionLabel') }}</Label>
+            <Select v-if="canViewConnections" v-model="repriceForm.connection_id">
+              <SelectTrigger class="h-9 w-full" data-testid="reprice-connection-select">
+                <SelectValue :placeholder="t('staticIpSupply.repriceBar.connectionPlaceholder')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-for="conn in sortedConnections"
+                  :key="conn.id"
+                  :value="String(conn.id)"
+                >
+                  #{{ conn.id }} {{ conn.name }} ({{ conn.protocol || 'dujiao-next' }})
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              v-else
+              v-model="repriceForm.connection_id"
+              type="number"
+              min="1"
+              class="h-9"
+              data-testid="reprice-connection-input"
+              :placeholder="t('staticIpSupply.repriceBar.connectionPlaceholder')"
+            />
+          </div>
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.repriceBar.lineLabel') }}</Label>
+            <Select v-model="repriceForm.product_line_id">
+              <SelectTrigger class="h-9 w-full" data-testid="reprice-line-select">
+                <SelectValue :placeholder="t('staticIpSupply.repriceBar.allLines')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.repriceBar.allLines') }}</SelectItem>
+                <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
+                  {{ lineDisplayName(line) }} ({{ line.code }})
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="flex items-end">
+            <Button
+              class="h-9 w-full"
+              data-testid="preview-reprice-btn"
+              :disabled="previewingReprice || !Number(repriceForm.connection_id)"
+              @click="handlePreviewReprice"
+            >
+              <Calculator class="mr-1.5 h-4 w-4" />
+              {{ previewingReprice ? t('staticIpSupply.previewing') : t('staticIpSupply.previewRepriceBtn') }}
+            </Button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+
+    <Tabs v-model="activeTab" class="space-y-4">
+      <TabsList>
+        <TabsTrigger v-if="canViewRoutes" value="routes" data-testid="tab-routes" class="gap-1.5">
+          <Route class="h-4 w-4" />
+          {{ t('staticIpSupply.tabs.routes') }}
+        </TabsTrigger>
+        <TabsTrigger value="lines" data-testid="tab-lines" class="gap-1.5">
+          <Layers class="h-4 w-4" />
+          {{ t('staticIpSupply.tabs.lines') }}
+        </TabsTrigger>
+        <TabsTrigger v-if="canViewHotCountries" value="hot-countries" data-testid="tab-hot-countries" class="gap-1.5">
+          <Globe class="h-4 w-4" />
+          {{ t('staticIpSupply.tabs.hotCountries') }}
+        </TabsTrigger>
+      </TabsList>
+
+      <TabsContent v-if="canViewRoutes" value="routes" class="space-y-4">
+        <div class="rounded-xl border border-border bg-card p-4">
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-5">
+            <Select v-model="routeFilters.product_line_id">
+              <SelectTrigger class="h-9 w-full" data-testid="route-filter-line">
+                <SelectValue :placeholder="t('staticIpSupply.routes.filters.productLine')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.routes.filters.allLines') }}</SelectItem>
+                <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
+                  {{ lineDisplayName(line) }} ({{ line.code }})
+                </SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select v-model="routeFilters.connection_id">
+              <SelectTrigger class="h-9 w-full" data-testid="route-filter-connection">
+                <SelectValue :placeholder="t('staticIpSupply.routes.filters.connection')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.routes.filters.allConnections') }}</SelectItem>
+                <SelectItem v-for="conn in sortedConnections" :key="conn.id" :value="String(conn.id)">
+                  #{{ conn.id }} {{ conn.name }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select v-model="routeFilters.route_status">
+              <SelectTrigger class="h-9 w-full" data-testid="route-filter-status">
+                <SelectValue :placeholder="t('staticIpSupply.routes.filters.status')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.routes.filters.allStatuses') }}</SelectItem>
+                <SelectItem value="active">{{ t('staticIpSupply.routes.status.active') }}</SelectItem>
+                <SelectItem value="paused">{{ t('staticIpSupply.routes.status.paused') }}</SelectItem>
+                <SelectItem value="circuit_open">{{ t('staticIpSupply.routes.status.circuit_open') }}</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <div class="flex items-center gap-2 lg:col-span-2">
+              <Button class="h-9" data-testid="route-filter-search-btn" @click="fetchRoutes(1)">
+                {{ t('staticIpSupply.routes.filters.search') }}
+              </Button>
+              <Button class="h-9" variant="outline" @click="handleRouteFilterReset">
+                {{ t('staticIpSupply.routes.filters.reset') }}
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-border bg-card">
+          <TableSkeleton v-if="loadingRoutes" :rows="6" :columns="8" />
+          <div v-else class="overflow-x-auto">
+            <Table data-testid="routes-table" class="text-xs [&_th]:px-1.5 [&_td]:px-1.5">
+              <TableHeader>
+                <TableRow>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.id') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.sku') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.connection') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.upstreamPrice') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.localPrice') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.priority') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.status') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.circuit') }}</TableHead>
+                  <TableHead class="text-right whitespace-nowrap">{{ t('staticIpSupply.routes.columns.actions') }}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow v-if="routes.length === 0">
+                  <TableCell colspan="9" class="py-10 text-center text-muted-foreground">
+                    {{ t('staticIpSupply.routes.empty') }}
+                  </TableCell>
+                </TableRow>
+                <TableRow
+                  v-for="item in routes"
+                  :key="item.id"
+                  :data-testid="`route-row-${item.id}`"
+                >
+                  <TableCell class="whitespace-nowrap">
+                    <IdCell :value="item.id" />
+                  </TableCell>
+                  <TableCell>
+                    <div class="max-w-[165px] truncate font-medium" :title="item.sku_code || `SKU #${item.local_sku_id}`">
+                      {{ item.sku_code || `SKU #${item.local_sku_id}` }}
+                    </div>
+                    <div
+                      class="max-w-[165px] truncate text-xs text-muted-foreground"
+                      :title="`${item.product_line_code || '-'} · ${item.renew_spec_key}`"
+                    >
+                      {{ item.product_line_code || '-' }} · {{ item.renew_spec_key }}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <div
+                      class="max-w-[155px] truncate font-medium"
+                      :title="`#${item.connection_id} ${item.connection_name || '-'}`"
+                    >
+                      #{{ item.connection_id }} {{ item.connection_name || '-' }}
+                    </div>
+                    <div class="max-w-[155px] truncate text-xs text-muted-foreground" :title="item.provider_offer_key">
+                      {{ item.provider_offer_key }}
+                    </div>
+                  </TableCell>
+                  <TableCell class="font-mono text-xs whitespace-nowrap">
+                    {{ item.upstream_price }} {{ item.upstream_currency }}
+                  </TableCell>
+                  <TableCell class="font-mono text-xs font-medium whitespace-nowrap">
+                    {{ item.local_price }}
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <Badge variant="outline">{{ item.priority }}</Badge>
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <Badge
+                      :variant="routeStatusVariant(item.route_status)"
+                      :data-testid="`route-status-badge-${item.id}`"
+                    >
+                      {{ routeStatusLabel(item.route_status) }}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>
+                    <div class="max-w-[125px] text-xs">
+                      <span :class="item.consecutive_failures > 0 ? 'font-medium text-destructive' : 'text-muted-foreground'">
+                        {{ t('staticIpSupply.routes.failures', { count: item.consecutive_failures }) }}
+                      </span>
+                      <div v-if="item.last_failure_code" class="truncate text-muted-foreground" :title="item.last_failure_code">
+                        {{ item.last_failure_code }}
+                      </div>
+                      <div v-if="item.circuit_open_until" class="text-destructive">
+                        {{ t('staticIpSupply.routes.circuitUntil', { time: formatDate(item.circuit_open_until) }) }}
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell class="text-right whitespace-nowrap">
+                    <div class="flex items-center justify-end gap-1">
+                      <Button
+                        v-if="canEditRoutes"
+                        size="sm"
+                        variant="outline"
+                        class="h-7 px-2 text-xs"
+                        :data-testid="`edit-route-btn-${item.id}`"
+                        @click="openEditRouteDialog(item)"
+                      >
+                        {{ t('staticIpSupply.routes.edit') }}
+                      </Button>
+                      <Button
+                        v-if="canResetCircuit && (item.route_status !== 'active' || item.consecutive_failures > 0)"
+                        size="sm"
+                        variant="secondary"
+                        class="h-7 px-2 text-xs"
+                        :data-testid="`reset-circuit-btn-${item.id}`"
+                        :disabled="resettingRouteId === item.id"
+                        @click="handleResetCircuit(item)"
+                      >
+                        <RotateCcw class="mr-1 h-3 w-3" />
+                        {{ resettingRouteId === item.id ? t('staticIpSupply.routes.resetting') : t('staticIpSupply.routes.resetCircuit') }}
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+          </div>
+          <div class="border-t border-border p-3">
+            <ListPagination
+              :page="routePagination.page"
+              :total-page="routePagination.total_page"
+              :total="routePagination.total"
+              :page-size="routePagination.page_size"
+              :page-size-options="pageSizeOptions"
+              @change-page="changeRoutePage"
+              @change-page-size="changeRoutePageSize"
+            />
+          </div>
+        </div>
+      </TabsContent>
+
+      <TabsContent value="lines" class="space-y-4">
+        <div v-if="canCreateLines" class="flex justify-end">
+          <Button data-testid="create-line-btn" @click="openCreateLineDialog">
+            <Plus class="mr-1.5 h-4 w-4" />
+            {{ t('staticIpSupply.lines.createBtn') }}
+          </Button>
+        </div>
+
+        <div class="rounded-xl border border-border bg-card">
+          <TableSkeleton v-if="loadingLines" :rows="4" :columns="7" />
+          <div v-else class="overflow-x-auto">
+            <Table data-testid="product-lines-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{{ t('staticIpSupply.lines.columns.id') }}</TableHead>
+                  <TableHead>{{ t('staticIpSupply.lines.columns.code') }}</TableHead>
+                  <TableHead>{{ t('staticIpSupply.lines.columns.name') }}</TableHead>
+                  <TableHead>{{ t('staticIpSupply.lines.columns.category') }}</TableHead>
+                  <TableHead>{{ t('staticIpSupply.lines.columns.productId') }}</TableHead>
+                  <TableHead>{{ t('staticIpSupply.lines.columns.sortOrder') }}</TableHead>
+                  <TableHead>{{ t('staticIpSupply.lines.columns.status') }}</TableHead>
+                  <TableHead class="text-right">{{ t('staticIpSupply.lines.columns.actions') }}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow v-if="lines.length === 0">
+                  <TableCell colspan="8" class="py-10 text-center text-muted-foreground">
+                    {{ t('staticIpSupply.lines.empty') }}
+                  </TableCell>
+                </TableRow>
+                <TableRow v-for="line in lines" :key="line.id">
+                  <TableCell><IdCell :value="line.id" /></TableCell>
+                  <TableCell class="font-mono text-sm">{{ line.code }}</TableCell>
+                  <TableCell class="font-medium">{{ lineDisplayName(line) }}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline">
+                      {{ t(`staticIpSupply.lines.categories.${line.proxy_category}`) }}
+                    </Badge>
+                  </TableCell>
+                  <TableCell class="font-mono text-sm">#{{ line.local_product_id }}</TableCell>
+                  <TableCell>{{ line.sort_order }}</TableCell>
+                  <TableCell>
+                    <Badge :variant="line.status === 'active' ? 'default' : 'secondary'">
+                      {{ t(`staticIpSupply.lines.status.${line.status}`) }}
+                    </Badge>
+                  </TableCell>
+                  <TableCell class="text-right">
+                    <Button
+                      v-if="canEditLines"
+                      size="sm"
+                      variant="outline"
+                      @click="openEditLineDialog(line)"
+                    >
+                      {{ t('staticIpSupply.lines.editBtn') }}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      </TabsContent>
+
+      <TabsContent v-if="canViewHotCountries" value="hot-countries">
+        <Card>
+          <CardHeader>
+            <CardTitle>{{ t('staticIpSupply.hotCountries.title') }}</CardTitle>
+            <CardDescription>{{ t('staticIpSupply.hotCountries.description') }}</CardDescription>
+          </CardHeader>
+          <CardContent class="space-y-4">
+            <div class="space-y-2">
+              <Label>{{ t('staticIpSupply.hotCountries.inputLabel') }}</Label>
+              <Input
+                v-model="hotCountriesInput"
+                data-testid="hot-countries-input"
+                :placeholder="t('staticIpSupply.hotCountries.inputPlaceholder')"
+              />
+            </div>
+
+            <div class="space-y-2">
+              <Label class="text-xs text-muted-foreground">{{ t('staticIpSupply.hotCountries.quickAdd') }}</Label>
+              <div class="flex flex-wrap gap-2">
+                <Button
+                  v-for="code in PRESET_COUNTRIES"
+                  :key="code"
+                  size="sm"
+                  :variant="hotCountryCodes.includes(code) ? 'default' : 'outline'"
+                  @click="togglePresetCountry(code)"
+                >
+                  {{ code }}
+                </Button>
+              </div>
+            </div>
+
+            <div>
+              <Button
+                v-if="canManageHotCountries"
+                data-testid="save-hot-countries-btn"
+                :disabled="savingHotCountries"
+                @click="handleSaveHotCountries"
+              >
+                {{ savingHotCountries ? t('staticIpSupply.hotCountries.saving') : t('staticIpSupply.hotCountries.save') }}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </TabsContent>
+    </Tabs>
+
+    <Dialog v-model:open="repriceDialogOpen">
+      <DialogScrollContent class="max-w-5xl" data-testid="reprice-preview-dialog">
+        <DialogHeader>
+          <DialogTitle>
+            {{ t('staticIpSupply.repriceDialog.title', { name: repricePreview?.connection_name || `#${repricePreview?.connection_id ?? ''}` }) }}
+          </DialogTitle>
+          <p v-if="repricePreview" class="text-xs text-muted-foreground">
+            {{
+              t('staticIpSupply.repriceDialog.meta', {
+                rate: repricePreview.exchange_rate,
+                markup: repricePreview.price_markup_percent,
+                rounding: repricePreview.price_rounding_mode || 'none',
+                minMargin: repricePreview.min_margin_percent,
+              })
+            }}
+          </p>
+        </DialogHeader>
+
+        <div v-if="repricePreview" class="space-y-5">
+          <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <div class="rounded-lg border border-border bg-muted/30 p-3">
+              <div class="text-xs text-muted-foreground">{{ t('staticIpSupply.repriceDialog.summary.primaryCount') }}</div>
+              <div class="mt-1 text-xl font-semibold">{{ repricePreview.summary.primary_item_count }}</div>
+              <div class="text-xs text-muted-foreground">
+                {{ t('staticIpSupply.repriceDialog.summary.primaryChanged', { count: repricePreview.summary.primary_price_changed }) }}
+              </div>
+            </div>
+            <div class="rounded-lg border border-border bg-muted/30 p-3">
+              <div class="text-xs text-muted-foreground">{{ t('staticIpSupply.repriceDialog.summary.renewPlanCount') }}</div>
+              <div class="mt-1 text-xl font-semibold">{{ repricePreview.summary.renew_plan_count }}</div>
+              <div class="text-xs text-muted-foreground">
+                {{ t('staticIpSupply.repriceDialog.summary.renewPlanChanged', { count: repricePreview.summary.renew_plan_price_changed }) }}
+              </div>
+            </div>
+            <div class="rounded-lg border border-border bg-muted/30 p-3">
+              <div class="text-xs text-muted-foreground">{{ t('staticIpSupply.repriceDialog.summary.backupCount') }}</div>
+              <div class="mt-1 text-xl font-semibold">{{ repricePreview.summary.backup_margin_item_count }}</div>
+              <div class="text-xs text-muted-foreground">
+                {{ t('staticIpSupply.repriceDialog.summary.marginWarnings', { count: repricePreview.summary.margin_warning_count }) }}
+              </div>
+            </div>
+            <div
+              class="rounded-lg border p-3"
+              :class="repricePreview.summary.will_pause_count > 0 ? 'border-destructive/50 bg-destructive/10' : 'border-border bg-muted/30'"
+            >
+              <div class="text-xs text-muted-foreground">{{ t('staticIpSupply.repriceDialog.summary.willPauseCount') }}</div>
+              <div
+                class="mt-1 text-xl font-semibold"
+                :class="repricePreview.summary.will_pause_count > 0 ? 'text-destructive' : ''"
+              >
+                {{ repricePreview.summary.will_pause_count }}
+              </div>
+              <div class="text-xs text-muted-foreground">
+                {{ repricePreview.summary.will_pause_count > 0 ? t('staticIpSupply.repriceDialog.actions.willPause') : t('staticIpSupply.repriceDialog.summary.noPauseHint') }}
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 rounded-lg border border-border p-3" data-testid="reprice-primary-section">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold">
+                {{ t('staticIpSupply.repriceDialog.primarySectionTitle') }}
+              </h3>
+              <Badge variant="default">{{ repricePreview.primary_items.length }}</Badge>
+            </div>
+            <div v-if="repricePreview.primary_items.length === 0" class="py-4 text-center text-xs text-muted-foreground">
+              {{ t('staticIpSupply.repriceDialog.primaryEmpty') }}
+            </div>
+            <div v-else class="max-h-64 overflow-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.sku') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.priority') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.upstreamCost') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.priceDelta') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.margin') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.renewPlans') }}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  <TableRow v-for="item in repricePreview.primary_items" :key="item.route_id">
+                    <TableCell>
+                      <div class="font-medium">{{ item.sku_code }}</div>
+                      <div class="text-xs text-muted-foreground">{{ item.product_line_code }}</div>
+                    </TableCell>
+                    <TableCell><Badge variant="outline">{{ item.priority }}</Badge></TableCell>
+                    <TableCell class="font-mono text-xs">
+                      {{ item.upstream_price }} {{ item.upstream_currency }} / {{ item.local_cost }}
+                    </TableCell>
+                    <TableCell class="font-mono text-xs">
+                      <span class="text-muted-foreground">{{ item.old_local_price }}</span>
+                      <span class="mx-1">→</span>
+                      <span :class="item.price_changed ? 'font-semibold text-primary' : ''">
+                        {{ item.new_local_price }}
+                      </span>
+                    </TableCell>
+                    <TableCell class="font-mono text-xs">
+                      {{ item.margin_amount }} ({{ item.margin_percent }}%)
+                    </TableCell>
+                    <TableCell class="text-xs">
+                      <div v-if="item.renew_plans.length === 0" class="text-muted-foreground">-</div>
+                      <div v-for="plan in item.renew_plans" :key="plan.renew_plan_id" class="font-mono">
+                        {{ plan.duration_days }}d: {{ plan.old_price }} → {{ plan.new_price }}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+
+          <div class="space-y-2 rounded-lg border border-border p-3" data-testid="reprice-backup-section">
+            <div class="flex items-center justify-between">
+              <h3 class="flex items-center gap-1.5 text-sm font-semibold">
+                <AlertTriangle v-if="repricePreview.summary.will_pause_count > 0" class="h-4 w-4 text-destructive" />
+                {{ t('staticIpSupply.repriceDialog.backupSectionTitle') }}
+              </h3>
+              <Badge :variant="repricePreview.summary.will_pause_count > 0 ? 'destructive' : 'secondary'">
+                {{ repricePreview.backup_margin_items.length }}
+              </Badge>
+            </div>
+            <div v-if="repricePreview.backup_margin_items.length === 0" class="py-4 text-center text-xs text-muted-foreground">
+              {{ t('staticIpSupply.repriceDialog.backupEmpty') }}
+            </div>
+            <div v-else class="max-h-64 overflow-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.sku') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.impactType') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.upstreamCost') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.retailPreserved') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.margin') }}</TableHead>
+                    <TableHead>{{ t('staticIpSupply.repriceDialog.columns.action') }}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  <TableRow
+                    v-for="item in repricePreview.backup_margin_items"
+                    :key="item.route_id"
+                    :class="item.will_pause ? 'bg-destructive/5' : ''"
+                  >
+                    <TableCell>
+                      <div class="font-medium">{{ item.sku_code }}</div>
+                      <div class="text-xs text-muted-foreground">{{ item.product_line_code }} · P{{ item.priority }}</div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline">
+                        {{ t(`staticIpSupply.repriceDialog.impactTypes.${item.impact_type}`) }}
+                      </Badge>
+                    </TableCell>
+                    <TableCell class="font-mono text-xs">
+                      {{ item.upstream_price }} {{ item.upstream_currency }} / {{ item.local_cost }}
+                    </TableCell>
+                    <TableCell class="font-mono text-xs font-medium">
+                      {{ item.local_retail_price }}
+                    </TableCell>
+                    <TableCell class="font-mono text-xs" :class="item.negative_margin ? 'font-semibold text-destructive' : ''">
+                      {{ item.margin_amount }} ({{ item.margin_percent }}%)
+                    </TableCell>
+                    <TableCell>
+                      <Badge v-if="item.will_pause" variant="destructive">
+                        {{ t('staticIpSupply.repriceDialog.actions.willPause') }}
+                      </Badge>
+                      <Badge v-else-if="item.negative_margin" variant="secondary">
+                        {{ t('staticIpSupply.repriceDialog.actions.alreadyPaused') }}
+                      </Badge>
+                      <Badge v-else-if="item.margin_warning" variant="secondary">
+                        {{ t('staticIpSupply.repriceDialog.actions.marginWarning') }}
+                      </Badge>
+                      <Badge v-else variant="outline">
+                        {{ t('staticIpSupply.repriceDialog.actions.healthy') }}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+        </div>
+
+        <DialogFooter class="gap-2">
+          <Button variant="outline" @click="repriceDialogOpen = false">
+            {{ t('staticIpSupply.repriceDialog.cancel') }}
+          </Button>
+          <Button
+            v-if="canApplyReprice"
+            data-testid="confirm-apply-reprice-btn"
+            :disabled="applyingReprice"
+            @click="handleApplyReprice"
+          >
+            {{ applyingReprice ? t('staticIpSupply.repriceDialog.applying') : t('staticIpSupply.repriceDialog.confirmApply') }}
+          </Button>
+        </DialogFooter>
+      </DialogScrollContent>
+    </Dialog>
+
+    <Dialog v-model:open="syncDialogOpen">
+      <DialogScrollContent class="max-w-lg" data-testid="sync-offers-dialog">
+        <DialogHeader>
+          <DialogTitle>{{ t('staticIpSupply.syncDialog.title') }}</DialogTitle>
+        </DialogHeader>
+        <div class="space-y-4">
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.syncDialog.connection') }}</Label>
+            <Select v-model="syncForm.connection_id">
+              <SelectTrigger class="h-9 w-full">
+                <SelectValue :placeholder="t('staticIpSupply.syncDialog.connectionPlaceholder')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="conn in sortedConnections" :key="conn.id" :value="String(conn.id)">
+                  #{{ conn.id }} {{ conn.name }} ({{ conn.protocol || 'dujiao-next' }})
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.syncDialog.productLine') }}</Label>
+            <Select v-model="syncForm.product_line_id">
+              <SelectTrigger class="h-9 w-full">
+                <SelectValue :placeholder="t('staticIpSupply.syncDialog.allActiveLines')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.syncDialog.allActiveLines') }}</SelectItem>
+                <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
+                  {{ lineDisplayName(line) }} ({{ line.code }})
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.syncDialog.defaultPriority') }}</Label>
+              <Input v-model.number="syncForm.default_priority" type="number" class="h-9" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.syncDialog.pricingMode') }}</Label>
+              <Select v-model="syncForm.pricing_mode">
+                <SelectTrigger class="h-9 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{{ t('staticIpSupply.syncDialog.pricingModeAuto') }}</SelectItem>
+                  <SelectItem value="fixed">{{ t('staticIpSupply.syncDialog.pricingModeFixed') }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
+        <DialogFooter class="gap-2">
+          <Button variant="outline" @click="syncDialogOpen = false">
+            {{ t('staticIpSupply.syncDialog.cancel') }}
+          </Button>
+          <Button data-testid="confirm-sync-offers-btn" :disabled="syncingOffers" @click="handleSyncOffers">
+            {{ syncingOffers ? t('staticIpSupply.syncDialog.syncing') : t('staticIpSupply.syncDialog.confirm') }}
+          </Button>
+        </DialogFooter>
+      </DialogScrollContent>
+    </Dialog>
+
+    <Dialog v-model:open="routeDialogOpen">
+      <DialogScrollContent class="max-w-md" data-testid="edit-route-dialog">
+        <DialogHeader>
+          <DialogTitle>{{ t('staticIpSupply.routes.editDialog.title', { id: editingRouteId ?? '' }) }}</DialogTitle>
+        </DialogHeader>
+        <div class="space-y-4">
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.routes.editDialog.priority') }}</Label>
+            <Input v-model.number="routeEditForm.priority" type="number" class="h-9" />
+          </div>
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.routes.editDialog.status') }}</Label>
+            <Select v-model="routeEditForm.route_status">
+              <SelectTrigger class="h-9 w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active">{{ t('staticIpSupply.routes.status.active') }}</SelectItem>
+                <SelectItem value="paused">{{ t('staticIpSupply.routes.status.paused') }}</SelectItem>
+                <SelectItem value="circuit_open">{{ t('staticIpSupply.routes.status.circuit_open') }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.routes.editDialog.upstreamPrice') }}</Label>
+              <Input v-model="routeEditForm.upstream_price" class="h-9" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.routes.editDialog.upstreamCurrency') }}</Label>
+              <Input v-model="routeEditForm.upstream_currency" class="h-9" />
+            </div>
+          </div>
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.routes.editDialog.stockStatus') }}</Label>
+            <Select v-model="routeEditForm.stock_status">
+              <SelectTrigger class="h-9 w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="in_stock">{{ t('staticIpSupply.routes.stockStatus.in_stock') }}</SelectItem>
+                <SelectItem value="low_stock">{{ t('staticIpSupply.routes.stockStatus.low_stock') }}</SelectItem>
+                <SelectItem value="out_of_stock">{{ t('staticIpSupply.routes.stockStatus.out_of_stock') }}</SelectItem>
+                <SelectItem value="unknown">{{ t('staticIpSupply.routes.stockStatus.unknown') }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <DialogFooter class="gap-2">
+          <Button variant="outline" @click="routeDialogOpen = false">
+            {{ t('staticIpSupply.routes.editDialog.cancel') }}
+          </Button>
+          <Button data-testid="save-route-btn" :disabled="savingRoute" @click="handleSaveRoute">
+            {{ savingRoute ? t('staticIpSupply.routes.editDialog.saving') : t('staticIpSupply.routes.editDialog.save') }}
+          </Button>
+        </DialogFooter>
+      </DialogScrollContent>
+    </Dialog>
+
+    <Dialog v-model:open="lineDialogOpen">
+      <DialogScrollContent class="max-w-xl" data-testid="product-line-dialog">
+        <DialogHeader>
+          <DialogTitle>
+            {{ editingLineId ? t('staticIpSupply.lines.dialog.editTitle', { id: editingLineId }) : t('staticIpSupply.lines.dialog.createTitle') }}
+          </DialogTitle>
+        </DialogHeader>
+        <div class="space-y-4">
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.code') }}</Label>
+              <Input
+                v-model="lineForm.code"
+                :disabled="Boolean(editingLineId)"
+                :placeholder="t('staticIpSupply.lines.dialog.codePlaceholder')"
+                class="h-9"
+              />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.category') }}</Label>
+              <Select v-model="lineForm.proxy_category">
+                <SelectTrigger class="h-9 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="residential">{{ t('staticIpSupply.lines.categories.residential') }}</SelectItem>
+                  <SelectItem value="datacenter">{{ t('staticIpSupply.lines.categories.datacenter') }}</SelectItem>
+                  <SelectItem value="mobile">{{ t('staticIpSupply.lines.categories.mobile') }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.status') }}</Label>
+              <Select v-model="lineForm.status">
+                <SelectTrigger class="h-9 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="active">{{ t('staticIpSupply.lines.status.active') }}</SelectItem>
+                  <SelectItem value="disabled">{{ t('staticIpSupply.lines.status.disabled') }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.sortOrder') }}</Label>
+              <Input v-model.number="lineForm.sort_order" type="number" class="h-9" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.nameZhCN') }}</Label>
+              <Input v-model="lineForm.name_zh_cn" class="h-9" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.nameZhTW') }}</Label>
+              <Input v-model="lineForm.name_zh_tw" class="h-9" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.nameEnUS') }}</Label>
+              <Input v-model="lineForm.name_en_us" class="h-9" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.descZhCN') }}</Label>
+              <Input v-model="lineForm.desc_zh_cn" class="h-9" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.descZhTW') }}</Label>
+              <Input v-model="lineForm.desc_zh_tw" class="h-9" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.lines.dialog.descEnUS') }}</Label>
+              <Input v-model="lineForm.desc_en_us" class="h-9" />
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.lines.dialog.capabilityContract') }}</Label>
+            <Textarea v-model="lineForm.capability_json" rows="4" class="font-mono text-xs" />
+          </div>
+        </div>
+        <DialogFooter class="gap-2">
+          <Button variant="outline" @click="lineDialogOpen = false">
+            {{ t('staticIpSupply.lines.dialog.cancel') }}
+          </Button>
+          <Button data-testid="save-line-btn" :disabled="savingLine" @click="handleSaveLine">
+            {{ savingLine ? t('staticIpSupply.lines.dialog.saving') : t('staticIpSupply.lines.dialog.save') }}
+          </Button>
+        </DialogFooter>
+      </DialogScrollContent>
+    </Dialog>
+  </div>
+</template>

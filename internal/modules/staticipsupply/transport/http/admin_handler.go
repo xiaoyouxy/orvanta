@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/modules/staticipsupply/application"
 	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
@@ -29,6 +30,8 @@ type AdminService interface {
 	UpdateRoute(input contract.UpdateRouteInput) (*domain.SKURoute, error)
 	ResetRouteCircuit(routeID uint) (*domain.SKURoute, error)
 	SyncOffers(ctx context.Context, input contract.SyncOffersInput) (*contract.SyncOffersResult, error)
+	PreviewReprice(input application.RepriceInput) (*application.RepricePreviewResult, error)
+	ApplyReprice(input application.RepriceInput) (*application.RepriceApplyResult, error)
 }
 
 // AdminHandler serves admin static IP product line, hot-country, route, and offer sync endpoints.
@@ -214,6 +217,34 @@ func (h *AdminHandler) SyncOffers(c *gin.Context) {
 	result, err := h.service.SyncOffers(ctx, req)
 	if err != nil {
 		respondSupplyError(c, err, "error.static_ip_offers_sync_failed")
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *AdminHandler) PreviewReprice(c *gin.Context) {
+	var req application.RepriceInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	result, err := h.service.PreviewReprice(req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_fetch_failed")
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *AdminHandler) ApplyReprice(c *gin.Context) {
+	var req application.RepriceInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	result, err := h.service.ApplyReprice(req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_route_save_failed")
 		return
 	}
 	response.Success(c, result)

@@ -334,6 +334,12 @@ const routes = [
         meta: { permission: 'GET:/admin/static-ips' },
       },
       {
+        path: 'static-ip-supply',
+        name: 'static-ip-supply',
+        component: () => import('@/views/admin/StaticIPSupply.vue'),
+        meta: { permission: 'GET:/admin/static-ips/lines' },
+      },
+      {
         path: 'telegram-bot',
         name: 'telegram-bot',
         component: () => import('@/views/admin/TelegramBot.vue'),
