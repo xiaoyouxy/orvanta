@@ -2,6 +2,7 @@ package procurement_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,19 +10,34 @@ import (
 	"testing"
 	"time"
 
-	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
-
+	orderwiring "github.com/dujiao-next/internal/bootstrap/order"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
+	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
+	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
+	affiliategormstore "github.com/dujiao-next/internal/modules/affiliate/infrastructure/gormstore"
 	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
+	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
+	usergormstore "github.com/dujiao-next/internal/modules/identity/user/infrastructure/gormstore"
+	orderrefund "github.com/dujiao-next/internal/modules/order/application/refund"
+	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
+	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
+	paymentgormstore "github.com/dujiao-next/internal/modules/payment/infrastructure/gormstore"
 	procurementapp "github.com/dujiao-next/internal/modules/procurement/application"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	procurementgormstore "github.com/dujiao-next/internal/modules/procurement/infrastructure/gormstore"
 	procurementorder "github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
 	procurementupstream "github.com/dujiao-next/internal/modules/procurement/infrastructure/upstreamgateway"
+	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
+	settingsgormstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
+	walletapp "github.com/dujiao-next/internal/modules/wallet/application"
+	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
+	walletgormstore "github.com/dujiao-next/internal/modules/wallet/infrastructure/gormstore"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/shopspring/decimal"
 )
 
 // ── PollUpstreamStatus test ──
@@ -373,4 +389,354 @@ func TestSyncAcceptedOrders_SweepsSubmittedTimeoutAndStringOrderNo(t *testing.T)
 	if polled.Load() != 1 {
 		t.Fatalf("expected string-order-no accepted procurement polled once, got %d", polled.Load())
 	}
+}
+
+type flakyAutoRefundPort struct {
+	refunder     *orderwiring.AutoRefunder
+	failNext     int
+	totalCalls   int
+	refundedIDs  map[uint]struct{}
+	redundantCnt int
+}
+
+func (p *flakyAutoRefundPort) RefundProcurementFailure(input procurementcontract.AutoRefundInput) error {
+	p.totalCalls++
+	if _, already := p.refundedIDs[input.OrderID]; already {
+		p.redundantCnt++
+	}
+	if p.failNext > 0 {
+		p.failNext--
+		return errors.New("transient wallet db error")
+	}
+	_, err := p.refunder.RefundProcurementFailure(orderwiring.AutoRefundInput{
+		OrderID:     input.OrderID,
+		FailedCount: input.FailedCount,
+		TotalCount:  input.TotalCount,
+		Reference:   input.Reference,
+		Remark:      input.Remark,
+	})
+	return err
+}
+
+func TestProcurementFailedDefinitiveRefundRecovery(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&walletdomain.Account{},
+		&walletdomain.Transaction{},
+		&paymentdomain.Payment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+		&settingsgormstore.SettingRecord{},
+	); err != nil {
+		t.Fatalf("automigrate extra tables: %v", err)
+	}
+
+	buyer := &userdomain.User{
+		Email:        "r3-buyer@example.com",
+		PasswordHash: "hash",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	if err := db.Create(buyer).Error; err != nil {
+		t.Fatalf("create buyer: %v", err)
+	}
+
+	now := time.Now()
+	paidAt := now.Add(-15 * time.Minute)
+	amount := money.FromDecimal(decimal.RequireFromString("75.00"))
+
+	createOrder := func(orderNo, status string, refunded money.Amount) *orderdomain.Order {
+		t.Helper()
+		ord := &orderdomain.Order{
+			OrderNo:        orderNo,
+			UserID:         buyer.ID,
+			Status:         status,
+			Currency:       "CNY",
+			OriginalAmount: amount,
+			TotalAmount:    amount,
+			RefundedAmount: refunded,
+			PaidAt:         &paidAt,
+		}
+		if err := db.Create(ord).Error; err != nil {
+			t.Fatalf("create order %s: %v", orderNo, err)
+		}
+		return ord
+	}
+
+	pendingOrder := createOrder("DJ-R3-RECOVER-1", constants.OrderStatusPaid, money.FromDecimal(decimal.Zero))
+	alreadyRefundedOrder := createOrder("DJ-R3-REFUNDED-2", constants.OrderStatusRefunded, amount)
+	freshOrder := createOrder("DJ-R3-FRESH-3", constants.OrderStatusPaid, money.FromDecimal(decimal.Zero))
+
+	pendingProc := createTestProcurementOrder(t, db, 1, pendingOrder.ID, pendingOrder.OrderNo, constants.ProcurementStatusFailedDefinitive)
+	db.Model(pendingProc).UpdateColumns(map[string]any{
+		"expected_quantity": 1,
+		"error_message":     "product_out_of_stock",
+		"updated_at":        now.Add(-5 * time.Minute),
+	})
+
+	alreadyProc := createTestProcurementOrder(t, db, 1, alreadyRefundedOrder.ID, alreadyRefundedOrder.OrderNo, constants.ProcurementStatusFailedDefinitive)
+	db.Model(alreadyProc).UpdateColumns(map[string]any{
+		"expected_quantity": 1,
+		"error_message":     "product_out_of_stock",
+		"updated_at":        now.Add(-10 * time.Minute),
+	})
+
+	freshProc := createTestProcurementOrder(t, db, 1, freshOrder.ID, freshOrder.OrderNo, constants.ProcurementStatusFailedDefinitive)
+	db.Model(freshProc).UpdateColumns(map[string]any{
+		"expected_quantity": 1,
+		"error_message":     "product_out_of_stock",
+		"updated_at":        now.Add(-30 * time.Second),
+	})
+
+	walletStore := walletgormstore.New(db)
+	walletSvc := walletapp.NewService(walletapp.Options{
+		Repository:   walletStore,
+		Transactions: walletStore,
+	})
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	refundSvc := orderrefund.New(
+		orderStore,
+		usergormstore.New(db),
+		affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil),
+		settingsapp.NewService(settingsgormstore.New(db)),
+		walletSvc,
+		paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+	)
+	refundSpy := &flakyAutoRefundPort{
+		refunder:    orderwiring.NewAutoRefunder(orderStore, refundSvc),
+		failNext:    1,
+		refundedIDs: map[uint]struct{}{alreadyRefundedOrder.ID: {}},
+	}
+
+	svc := procurementapp.NewService(procurementapp.Options{
+		Repository:  procurementgormstore.New(db),
+		Orders:      procurementorder.New(orderStore),
+		Connections: procurementupstream.New(newTestSiteConnectionService(db, "test-key", t.TempDir())),
+		Queue:       &recordingEnqueuer{},
+		OrderRefund: refundSpy,
+	})
+
+	if err := refundSpy.RefundProcurementFailure(procurementcontract.AutoRefundInput{
+		OrderID:     pendingOrder.ID,
+		FailedCount: 1,
+		TotalCount:  1,
+		Reference:   fmt.Sprintf("proc_order_refund:%d", pendingProc.ID),
+		Remark:      "product_out_of_stock",
+	}); err == nil {
+		t.Fatalf("expected initial refund attempt to fail transiently")
+	}
+	refundSpy.totalCalls = 0
+
+	svc.SyncAcceptedOrders()
+
+	if refundSpy.totalCalls != 1 {
+		t.Fatalf("expected exactly 1 recovery refund call on first poll, got %d", refundSpy.totalCalls)
+	}
+	if refundSpy.redundantCnt != 0 {
+		t.Fatalf("expected 0 redundant refund calls on already-refunded order, got %d", refundSpy.redundantCnt)
+	}
+
+	var reloadedPending orderdomain.Order
+	if err := db.First(&reloadedPending, pendingOrder.ID).Error; err != nil {
+		t.Fatalf("reload pending order: %v", err)
+	}
+	if reloadedPending.Status != constants.OrderStatusRefunded || !reloadedPending.RefundedAmount.Decimal.Equal(amount.Decimal) {
+		t.Fatalf("expected pending order refunded 75.00, got status=%q refunded=%s", reloadedPending.Status, reloadedPending.RefundedAmount.String())
+	}
+
+	var reloadedFresh orderdomain.Order
+	if err := db.First(&reloadedFresh, freshOrder.ID).Error; err != nil {
+		t.Fatalf("reload fresh order: %v", err)
+	}
+	if reloadedFresh.Status != constants.OrderStatusPaid {
+		t.Fatalf("expected fresh (<2min) failed_definitive order untouched, got status=%q", reloadedFresh.Status)
+	}
+
+	acct, err := walletStore.GetAccountByUserID(buyer.ID)
+	if err != nil || acct == nil || !acct.Balance.Decimal.Equal(amount.Decimal) {
+		t.Fatalf("expected buyer wallet balance 75.00, got acct=%+v err=%v", acct, err)
+	}
+
+	var txnCount int64
+	wantRef := fmt.Sprintf("proc_order_refund:%d", pendingProc.ID)
+	if err := db.Model(&walletdomain.Transaction{}).Where("reference = ?", wantRef).Count(&txnCount).Error; err != nil || txnCount != 1 {
+		t.Fatalf("expected 1 wallet txn with ref %s, got count=%d err=%v", wantRef, txnCount, err)
+	}
+
+	svc.SyncAcceptedOrders()
+	if refundSpy.totalCalls != 1 {
+		t.Fatalf("expected second poll to skip already-recovered order, totalCalls=%d", refundSpy.totalCalls)
+	}
+	acctAfterSecond, err := walletStore.GetAccountByUserID(buyer.ID)
+	if err != nil || !acctAfterSecond.Balance.Decimal.Equal(amount.Decimal) {
+		t.Fatalf("expected buyer wallet unchanged at 75.00 after second poll, got %+v err=%v", acctAfterSecond, err)
+	}
+}
+
+func BenchmarkRequeueStalledSubmissions(b *testing.B) {
+	db := setupProcurementBenchDB(b)
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&walletdomain.Account{},
+		&walletdomain.Transaction{},
+		&paymentdomain.Payment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+		&settingsgormstore.SettingRecord{},
+	); err != nil {
+		b.Fatalf("automigrate extra bench tables: %v", err)
+	}
+
+	buyer := &userdomain.User{
+		Email:        "bench-r3@example.com",
+		PasswordHash: "hash",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	if err := db.Create(buyer).Error; err != nil {
+		b.Fatalf("create buyer: %v", err)
+	}
+
+	now := time.Now()
+	histUpdated := now.Add(-1 * time.Hour)
+	pendingUpdated := now.Add(-10 * time.Minute)
+	paidAt := now.Add(-2 * time.Hour)
+	amount := money.FromDecimal(decimal.RequireFromString("50.00"))
+
+	refundedIDs := make(map[uint]struct{}, 500)
+	for i := 0; i < 500; i++ {
+		ord := &orderdomain.Order{
+			OrderNo:        fmt.Sprintf("BENCH-R3-HIST-%04d", i),
+			UserID:         buyer.ID,
+			Status:         constants.OrderStatusRefunded,
+			Currency:       "CNY",
+			OriginalAmount: amount,
+			TotalAmount:    amount,
+			RefundedAmount: amount,
+			PaidAt:         &paidAt,
+		}
+		if err := db.Create(ord).Error; err != nil {
+			b.Fatalf("create hist order %d: %v", i, err)
+		}
+		refundedIDs[ord.ID] = struct{}{}
+		proc := &ProcurementOrder{
+			ConnectionID:     1,
+			LocalOrderID:     ord.ID,
+			LocalOrderNo:     ord.OrderNo,
+			ExternalReqNo:    ord.OrderNo,
+			ExpectedQuantity: 1,
+			Status:           constants.ProcurementStatusFailedDefinitive,
+			LocalSellAmount:  amount,
+			Currency:         "CNY",
+			ErrorMessage:     "product_out_of_stock",
+			TraceID:          fmt.Sprintf("bench-hist-%d", i),
+		}
+		if err := db.Create(proc).Error; err != nil {
+			b.Fatalf("create hist proc %d: %v", i, err)
+		}
+		if err := db.Model(proc).UpdateColumn("updated_at", histUpdated).Error; err != nil {
+			b.Fatalf("backdate hist proc %d: %v", i, err)
+		}
+	}
+
+	pendingOrderIDs := make([]uint, 0, 10)
+	pendingRefs := make([]string, 0, 10)
+	for i := 0; i < 10; i++ {
+		ord := &orderdomain.Order{
+			OrderNo:        fmt.Sprintf("BENCH-R3-PEND-%02d", i),
+			UserID:         buyer.ID,
+			Status:         constants.OrderStatusPaid,
+			Currency:       "CNY",
+			OriginalAmount: amount,
+			TotalAmount:    amount,
+			PaidAt:         &paidAt,
+		}
+		if err := db.Create(ord).Error; err != nil {
+			b.Fatalf("create pending order %d: %v", i, err)
+		}
+		pendingOrderIDs = append(pendingOrderIDs, ord.ID)
+		proc := &ProcurementOrder{
+			ConnectionID:     1,
+			LocalOrderID:     ord.ID,
+			LocalOrderNo:     ord.OrderNo,
+			ExternalReqNo:    ord.OrderNo,
+			ExpectedQuantity: 1,
+			Status:           constants.ProcurementStatusFailedDefinitive,
+			LocalSellAmount:  amount,
+			Currency:         "CNY",
+			ErrorMessage:     "product_out_of_stock",
+			TraceID:          fmt.Sprintf("bench-pend-%d", i),
+		}
+		if err := db.Create(proc).Error; err != nil {
+			b.Fatalf("create pending proc %d: %v", i, err)
+		}
+		if err := db.Model(proc).UpdateColumn("updated_at", pendingUpdated).Error; err != nil {
+			b.Fatalf("backdate pending proc %d: %v", i, err)
+		}
+		pendingRefs = append(pendingRefs, fmt.Sprintf("proc_order_refund:%d", proc.ID))
+	}
+
+	walletStore := walletgormstore.New(db)
+	walletSvc := walletapp.NewService(walletapp.Options{
+		Repository:   walletStore,
+		Transactions: walletStore,
+	})
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	refundSvc := orderrefund.New(
+		orderStore,
+		usergormstore.New(db),
+		affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil),
+		settingsapp.NewService(settingsgormstore.New(db)),
+		walletSvc,
+		paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+	)
+	refundSpy := &flakyAutoRefundPort{
+		refunder:    orderwiring.NewAutoRefunder(orderStore, refundSvc),
+		refundedIDs: refundedIDs,
+	}
+
+	svc := procurementapp.NewService(procurementapp.Options{
+		Repository:  procurementgormstore.New(db),
+		Orders:      procurementorder.New(orderStore),
+		Connections: procurementupstream.New(newTestSiteConnectionService(db, "bench-key", b.TempDir())),
+		Queue:       &recordingEnqueuer{},
+		OrderRefund: refundSpy,
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i > 0 {
+			b.StopTimer()
+			if err := db.Model(&orderdomain.Order{}).
+				Where("id IN ?", pendingOrderIDs).
+				Updates(map[string]any{"status": constants.OrderStatusPaid, "refunded_amount": money.FromDecimal(decimal.Zero)}).Error; err != nil {
+				b.Fatalf("reset pending orders: %v", err)
+			}
+			if err := db.Where("reference IN ?", pendingRefs).Delete(&walletdomain.Transaction{}).Error; err != nil {
+				b.Fatalf("reset wallet txns: %v", err)
+			}
+			if err := db.Where("order_id IN ?", pendingOrderIDs).Delete(&orderdomain.OrderRefundRecord{}).Error; err != nil {
+				b.Fatalf("reset refund records: %v", err)
+			}
+			refundSpy.totalCalls = 0
+			refundSpy.redundantCnt = 0
+			b.StartTimer()
+		}
+		svc.SyncAcceptedOrders()
+		b.StopTimer()
+		if refundSpy.totalCalls != 10 {
+			b.Fatalf("expected 10 recovery refund calls per scan, got %d", refundSpy.totalCalls)
+		}
+		if refundSpy.redundantCnt != 0 {
+			b.Fatalf("redundant refund calls on already-refunded orders: %d", refundSpy.redundantCnt)
+		}
+		b.StartTimer()
+	}
+	b.StopTimer()
 }

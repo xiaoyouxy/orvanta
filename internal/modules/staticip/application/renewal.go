@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dujiao-next/internal/constants"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
@@ -69,11 +70,29 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 	if conn == nil {
 		return nil, staticipcontract.ErrConnectionNotFound
 	}
-	if !upstream.ProtocolCapabilities(conn.Protocol).SupportsRenew {
+	caps := upstream.ProtocolCapabilities(conn.Protocol)
+	if !caps.SupportsRenew {
 		return nil, staticipcontract.ErrConnectionUnsupported
 	}
 	if conn.Status == constants.ConnectionStatusDisabled || !conn.AllowRenew {
 		return nil, staticipcontract.ErrRenewNotAllowed
+	}
+
+	now := time.Now().UTC()
+	cutoff := time.Duration(caps.RenewCutoffMinutes) * time.Minute
+	for _, inst := range ordered {
+		if !caps.SupportsExpiredRenew && inst.Status == constants.StaticIPStatusExpired {
+			return nil, fmt.Errorf("%w: expired instance cannot be renewed", staticipcontract.ErrInstanceNotRenewable)
+		}
+		if inst.ExpireAt != nil && !inst.ExpireAt.IsZero() {
+			expireAt := inst.ExpireAt.UTC()
+			if !caps.SupportsExpiredRenew && !now.Before(expireAt) {
+				return nil, fmt.Errorf("%w: expired instance cannot be renewed", staticipcontract.ErrInstanceNotRenewable)
+			}
+			if caps.RenewCutoffMinutes > 0 && !now.Add(cutoff).Before(expireAt) {
+				return nil, fmt.Errorf("%w: renew cutoff window closed", staticipcontract.ErrInstanceNotRenewable)
+			}
+		}
 	}
 
 	plan, err := s.renewPlans.GetByID(input.RenewPlanID)
@@ -195,17 +214,60 @@ func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationS
 	extIDs := make([]string, len(op.ExternalInstanceIDs))
 	copy(extIDs, op.ExternalInstanceIDs)
 
+	targetSpec := jsonmap.JSON{
+		"external_instance_ids": extIDs,
+		"provider_plan_id":      op.ProviderPlanID,
+		"duration_days":         op.DurationDays,
+		"operation_id":          op.ID,
+		"renew_plan_id":         op.RenewPlanID,
+	}
+
+	var (
+		earliestExpireAt *time.Time
+		protocol         string
+	)
+	if s.instances != nil && len(op.TargetInstanceIDs) > 0 {
+		instances, loadErr := s.instances.ListByIDs([]uint(op.TargetInstanceIDs))
+		if loadErr != nil {
+			return nil, false, loadErr
+		}
+		for _, inst := range instances {
+			if protocol == "" {
+				protocol = strings.TrimSpace(inst.ProviderProtocol)
+			}
+			if inst.ExpireAt == nil || inst.ExpireAt.IsZero() {
+				continue
+			}
+			exp := inst.ExpireAt.UTC()
+			if earliestExpireAt == nil || exp.Before(*earliestExpireAt) {
+				expCopy := exp
+				earliestExpireAt = &expCopy
+			}
+		}
+	}
+	if s.bindings != nil && op.ConnectionID > 0 {
+		conn, connErr := s.bindings.GetConnectionSummary(op.ConnectionID)
+		if connErr != nil {
+			return nil, false, connErr
+		}
+		if conn != nil && strings.TrimSpace(conn.Protocol) != "" {
+			protocol = strings.TrimSpace(conn.Protocol)
+		}
+	}
+	if earliestExpireAt != nil {
+		targetSpec["earliest_expire_at"] = earliestExpireAt.Format(time.RFC3339)
+	}
+	if protocol != "" {
+		caps := upstream.ProtocolCapabilities(protocol)
+		targetSpec["renew_cutoff_minutes"] = caps.RenewCutoffMinutes
+		targetSpec["supports_expired_renew"] = caps.SupportsExpiredRenew
+	}
+
 	return &procurementcontract.OperationSpec{
 		ConnectionID:     op.ConnectionID,
 		ActionType:       actionType,
 		ExpectedQuantity: expectedQty,
-		TargetSpec: jsonmap.JSON{
-			"external_instance_ids": extIDs,
-			"provider_plan_id":      op.ProviderPlanID,
-			"duration_days":         op.DurationDays,
-			"operation_id":          op.ID,
-			"renew_plan_id":         op.RenewPlanID,
-		},
+		TargetSpec:       targetSpec,
 	}, true, nil
 }
 

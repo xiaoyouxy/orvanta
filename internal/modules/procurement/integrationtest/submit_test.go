@@ -1,8 +1,10 @@
 package procurement_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -10,13 +12,24 @@ import (
 	"testing"
 	"time"
 
-	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
-
+	orderwiring "github.com/dujiao-next/internal/bootstrap/order"
+	staticipsupplybootstrap "github.com/dujiao-next/internal/bootstrap/staticipsupply"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
+	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
+	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
+	affiliategormstore "github.com/dujiao-next/internal/modules/affiliate/infrastructure/gormstore"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 	mappinggormstore "github.com/dujiao-next/internal/modules/catalog/mapping/infrastructure/gormstore"
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
+	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
+	usergormstore "github.com/dujiao-next/internal/modules/identity/user/infrastructure/gormstore"
+	orderrefund "github.com/dujiao-next/internal/modules/order/application/refund"
+	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
+	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
+	paymentgormstore "github.com/dujiao-next/internal/modules/payment/infrastructure/gormstore"
 	procurementapp "github.com/dujiao-next/internal/modules/procurement/application"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
@@ -24,8 +37,26 @@ import (
 	procurementmapping "github.com/dujiao-next/internal/modules/procurement/infrastructure/mappingreader"
 	procurementorder "github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
 	procurementupstream "github.com/dujiao-next/internal/modules/procurement/infrastructure/upstreamgateway"
+	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
+	settingsgormstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
+	siteconnectiongormstore "github.com/dujiao-next/internal/modules/siteconnection/infrastructure/gormstore"
+	staticipapp "github.com/dujiao-next/internal/modules/staticip/application"
+	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
+	staticipdomain "github.com/dujiao-next/internal/modules/staticip/domain"
+	staticipgormstore "github.com/dujiao-next/internal/modules/staticip/infrastructure/gormstore"
+	staticiporderadapter "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderadapter"
+	staticiporderreader "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderreader"
+	staticipprovider "github.com/dujiao-next/internal/modules/staticip/infrastructure/providergateway"
+	staticipsupplycontract "github.com/dujiao-next/internal/modules/staticipsupply/contract"
+	staticipsupplydomain "github.com/dujiao-next/internal/modules/staticipsupply/domain"
+	staticipsupplygormstore "github.com/dujiao-next/internal/modules/staticipsupply/infrastructure/gormstore"
+	walletapp "github.com/dujiao-next/internal/modules/wallet/application"
+	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
+	walletgormstore "github.com/dujiao-next/internal/modules/wallet/infrastructure/gormstore"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/shopspring/decimal"
 )
 
 // ── SubmitToUpstream tests ──
@@ -115,8 +146,8 @@ func TestSubmitToUpstream_NonRetryableError_Rejects(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"ok":            false,
-			"error_code":    "product_out_of_stock",
-			"error_message": "product out of stock",
+			"error_code":    "unauthorized",
+			"error_message": "invalid upstream credentials",
 		})
 	}))
 	defer server.Close()
@@ -667,5 +698,765 @@ func TestSubmitToUpstream_LifecycleSwitchesAndRenewRouting(t *testing.T) {
 	db.First(&renewProc, renewProc.ID)
 	if renewCalls.Load() != 1 || renewProc.Status != constants.ProcurementStatusAccepted || renewProc.UpstreamOrderNo != "IPD-RENEW-9" {
 		t.Fatalf("expected renew accepted, calls=%d proc=%+v", renewCalls.Load(), renewProc)
+	}
+}
+
+type stubRenewExpireMinutes struct{}
+
+func (stubRenewExpireMinutes) GetOrderPaymentExpireMinutes(defaultValue int) (int, error) {
+	return defaultValue, nil
+}
+
+func TestRenewSubmitPrecheckBlocksPastCutoffAndRefunds(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&staticipdomain.Instance{},
+		&staticipdomain.RenewPlan{},
+		&staticipdomain.Operation{},
+		&walletdomain.Account{},
+		&walletdomain.Transaction{},
+		&paymentdomain.Payment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+		&settingsgormstore.SettingRecord{},
+	); err != nil {
+		t.Fatalf("automigrate r4 tables: %v", err)
+	}
+
+	var renewCalls atomic.Int32
+	mockIPDeep := newMockIPDeepProcurementServer(t, "k-r4", "s-r4", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyRenewStaticIp" {
+			renewCalls.Add(1)
+			return true, "0", "Success", map[string]any{"OrderNo": "IPD-UNEXPECTED-RENEW", "Status": 0}
+		}
+		return false, "60001", "not found", nil
+	})
+	defer mockIPDeep.Close()
+
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-r4", BaseURL: mockIPDeep.URL, ApiKey: "k-r4", ApiSecret: "s-r4",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+
+	buyer := &userdomain.User{
+		Email:        "r4-buyer@example.com",
+		PasswordHash: "hash",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	if err := db.Create(buyer).Error; err != nil {
+		t.Fatalf("create buyer: %v", err)
+	}
+	prod := &productdomain.Product{
+		Slug:            "r4-static-ip",
+		TitleJSON:       jsonmap.JSON{"zh-CN": "R4 Static IP"},
+		PurchaseType:    constants.ProductPurchaseMember,
+		FulfillmentType: constants.FulfillmentTypeUpstream,
+		IsActive:        true,
+	}
+	if err := db.Create(prod).Error; err != nil {
+		t.Fatalf("create product: %v", err)
+	}
+	sku := &productdomain.ProductSKU{
+		ProductID:        prod.ID,
+		SKUCode:          "R4-SKU-30D",
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("58.00")),
+		ManualStockTotal: constants.ManualStockUnlimited,
+		IsActive:         true,
+	}
+	if err := db.Create(sku).Error; err != nil {
+		t.Fatalf("create sku: %v", err)
+	}
+
+	staticIPStore := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	staticIPSvc := staticipapp.NewService(staticipapp.Options{
+		Instances:        staticIPStore,
+		RenewPlans:       staticIPStore.RenewPlans(),
+		Bindings:         staticIPStore,
+		ProviderGateway:  staticipprovider.New(connSvc),
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubSupplyCurrencyProvider{currency: "CNY"},
+		Operations:       staticIPStore,
+		OrderCreator:     staticiporderadapter.New(staticIPStore, stubRenewExpireMinutes{}, 15, nil),
+	})
+
+	planPrice := decimal.RequireFromString("58.00")
+	plans, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID:   conn.ID,
+		LocalProductID: prod.ID,
+		LocalSKUID:     sku.ID,
+		SpecKey:        "r4_line:US:LAX:10m",
+		RenewPlans:     []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "30天", DurationDays: 30, PriceAmount: &planPrice}},
+	})
+	if err != nil || len(plans) != 1 {
+		t.Fatalf("save renew plans: %v", err)
+	}
+
+	expireJustOutsideCutoff := time.Now().UTC().Add(12*time.Hour + 1*time.Minute).Truncate(time.Second)
+	inst := &staticipdomain.Instance{
+		UserID:             buyer.ID,
+		OrderID:            100,
+		OrderNo:            "INIT-R4",
+		ProcurementOrderID: 100,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		SpecKey:            "r4_line:US:LAX:10m",
+		ExternalInstanceID: "88001",
+		Status:             constants.StaticIPStatusExpiringSoon,
+		ExpireAt:           &expireJustOutsideCutoff,
+	}
+	if err := staticIPStore.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+		t.Fatalf("seed instance: %v", err)
+	}
+
+	renewView, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      buyer.ID,
+		InstanceIDs: []uint{inst.ID},
+		RenewPlanID: plans[0].ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenewOrder 1m outside cutoff should succeed, got %v", err)
+	}
+
+	paidAt := time.Now()
+	if err := db.Model(&orderdomain.Order{}).Where("id = ?", renewView.OrderID).Updates(map[string]any{
+		"status":  constants.OrderStatusPaid,
+		"paid_at": &paidAt,
+	}).Error; err != nil {
+		t.Fatalf("mark renew order paid: %v", err)
+	}
+
+	walletStore := walletgormstore.New(db)
+	walletSvc := walletapp.NewService(walletapp.Options{
+		Repository:   walletStore,
+		Transactions: walletStore,
+	})
+	refundSvc := orderrefund.New(
+		orderStore,
+		usergormstore.New(db),
+		affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil),
+		settingsapp.NewService(settingsgormstore.New(db)),
+		walletSvc,
+		paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+	)
+	refundSpy := &spyAutoRefundPort{
+		refunder: orderwiring.NewAutoRefunder(orderStore, refundSvc),
+	}
+	notifier := &captureNotifier{}
+
+	procSvc := procurementapp.NewService(procurementapp.Options{
+		Repository:        procurementgormstore.New(db),
+		Orders:            procurementorder.New(orderStore),
+		ProductMappings:   procurementmapping.NewProducts(mappinggormstore.NewMappingStore(db)),
+		SKUMappings:       procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
+		Connections:       procurementupstream.New(connSvc),
+		OrderLifecycle:    procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		OperationResolver: staticIPSvc,
+		OrderRefund:       refundSpy,
+		Notifications:     notifier,
+	})
+
+	if err := procSvc.CreateForOrder(renewView.OrderID); err != nil {
+		t.Fatalf("CreateForOrder: %v", err)
+	}
+
+	var proc ProcurementOrder
+	if err := db.Where("local_order_id = ?", renewView.OrderID).First(&proc).Error; err != nil {
+		t.Fatalf("load renew procurement: %v", err)
+	}
+	if proc.UpstreamSpec["earliest_expire_at"] != expireJustOutsideCutoff.Format(time.RFC3339) {
+		t.Fatalf("expected snapshot earliest_expire_at=%s, got %+v", expireJustOutsideCutoff.Format(time.RFC3339), proc.UpstreamSpec)
+	}
+
+	crossedExpire := time.Now().UTC().Add(11*time.Hour + 58*time.Minute).Truncate(time.Second)
+	proc.UpstreamSpec["earliest_expire_at"] = crossedExpire.Format(time.RFC3339)
+	if err := db.Model(&proc).Update("upstream_spec", proc.UpstreamSpec).Error; err != nil {
+		t.Fatalf("advance snapshot inside cutoff: %v", err)
+	}
+
+	if err := procSvc.SubmitToUpstream(proc.ID); err != nil {
+		t.Fatalf("SubmitToUpstream blocked by cutoff should return nil, got %v", err)
+	}
+	if renewCalls.Load() != 0 {
+		t.Fatalf("expected 0 upstream renew calls when past cutoff, got %d", renewCalls.Load())
+	}
+
+	db.First(&proc, proc.ID)
+	if proc.Status != constants.ProcurementStatusFailedDefinitive {
+		t.Fatalf("expected procurement status=%q, got %q", constants.ProcurementStatusFailedDefinitive, proc.Status)
+	}
+	wantRef := fmt.Sprintf("proc_order_refund:%d", proc.ID)
+	if len(refundSpy.inputs) != 1 || refundSpy.inputs[0].Reference != wantRef {
+		t.Fatalf("expected 1 auto-refund with ref %s, got %+v", wantRef, refundSpy.inputs)
+	}
+	if len(notifier.messages) != 1 {
+		t.Fatalf("expected 1 failure alert, got %v", notifier.messages)
+	}
+
+	var reloadedOrder orderdomain.Order
+	db.First(&reloadedOrder, renewView.OrderID)
+	if reloadedOrder.Status != constants.OrderStatusRefunded || !reloadedOrder.RefundedAmount.Decimal.Equal(planPrice) {
+		t.Fatalf("expected renew order refunded 58.00, got status=%q refunded=%s", reloadedOrder.Status, reloadedOrder.RefundedAmount.String())
+	}
+	acct, err := walletStore.GetAccountByUserID(buyer.ID)
+	if err != nil || acct == nil || !acct.Balance.Decimal.Equal(planPrice) {
+		t.Fatalf("expected buyer wallet credited 58.00, got acct=%+v err=%v", acct, err)
+	}
+}
+
+func TestProcurementOutOfStockFailoverAndAtomicCircuitOpen(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&staticipdomain.Operation{},
+		&staticipsupplydomain.ProductLine{},
+		&staticipsupplydomain.SKURoute{},
+		&walletdomain.Account{},
+		&walletdomain.Transaction{},
+		&paymentdomain.Payment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+		&settingsgormstore.SettingRecord{},
+	); err != nil {
+		t.Fatalf("automigrate r6 tables: %v", err)
+	}
+
+	var (
+		primaryCalls   atomic.Int32
+		backupCalls    atomic.Int32
+		backupOOS      atomic.Bool
+		backupReqNosMu sync.Mutex
+		backupReqNos   []string
+	)
+	primaryServer := newMockIPDeepProcurementServer(t, "k-pri", "s-pri", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyBuyStaticIp" {
+			primaryCalls.Add(1)
+			return false, "50012", "当前城市库存不足", nil
+		}
+		return false, "60001", "not found", nil
+	})
+	defer primaryServer.Close()
+
+	backupServer := newMockIPDeepProcurementServer(t, "k-bak", "s-bak", func(path string, bizPlain string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/MoneyBuyStaticIp" {
+			seq := backupCalls.Add(1)
+			var req map[string]any
+			_ = json.Unmarshal([]byte(bizPlain), &req)
+			reqNo, _ := req["ReqOrderNo"].(string)
+			backupReqNosMu.Lock()
+			backupReqNos = append(backupReqNos, reqNo)
+			backupReqNosMu.Unlock()
+			if backupOOS.Load() {
+				return false, "50012", "Selected city is Out of Stock", nil
+			}
+			return true, "0", "Success", map[string]any{
+				"OrderNo":     fmt.Sprintf("IPD-BAK-%d", seq),
+				"ReqOrderNo":  reqNo,
+				"OrderStatus": 0,
+			}
+		}
+		return false, "60001", "not found", nil
+	})
+	defer backupServer.Close()
+
+	connRepo := siteconnectiongormstore.New(db)
+	connSvc := siteconnectionapp.NewService(connRepo, "test-key", t.TempDir())
+	trueVal := true
+	connPrimary, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-primary", BaseURL: primaryServer.URL, ApiKey: "k-pri", ApiSecret: "s-pri",
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.0, PriceMarkupPercent: 20,
+		AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create primary conn: %v", err)
+	}
+	_ = connSvc.SetStatus(connPrimary.ID, constants.ConnectionStatusActive)
+
+	connBackup, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-backup", BaseURL: backupServer.URL, ApiKey: "k-bak", ApiSecret: "s-bak",
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.0, PriceMarkupPercent: 20,
+		AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create backup conn: %v", err)
+	}
+	_ = connSvc.SetStatus(connBackup.ID, constants.ConnectionStatusActive)
+
+	supplySvc, err := staticipsupplybootstrap.New(staticipsupplybootstrap.Dependencies{
+		Repository:       staticipsupplygormstore.New(db),
+		CurrencyProvider: stubSupplyCurrencyProvider{currency: "CNY"},
+		Connections:      connSvc,
+		ConnectionRepo:   connRepo,
+	})
+	if err != nil {
+		t.Fatalf("init staticipsupply: %v", err)
+	}
+
+	line, err := supplySvc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_r6",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "静态住宅切流测试", "zh-TW": "靜態住宅切流測試", "en-US": "Failover Line"},
+		Status:        staticipsupplydomain.ProductLineStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("create line: %v", err)
+	}
+	sku := &productdomain.ProductSKU{
+		ProductID:        line.LocalProductID,
+		SKUCode:          "US-LAX-10M-30D-R6",
+		SpecValuesJSON:   jsonmap.JSON{"country_code": "US", "city_code": "LAX", "bandwidth_mbps": 10, "duration_days": 30, "renew_spec_key": "res_r6:US:LAX:10m"},
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("68.00")),
+		ManualStockTotal: constants.ManualStockUnlimited,
+		IsActive:         true,
+	}
+	if err := db.Create(sku).Error; err != nil {
+		t.Fatalf("create sku: %v", err)
+	}
+
+	priPrio := 10
+	bakPrio := 20
+	upPrice := decimal.RequireFromString("8.00")
+	providerSpec := jsonmap.JSON{
+		"proxy_type": "static_residential", "area_code": "NA", "country_code": "US",
+		"city_code": "LAX", "setmeal_id": "30", "duration_days": 30, "native_type": 1, "mbps": 10, "protocol": "socks5",
+	}
+	primaryRoute, err := supplySvc.UpsertRoute(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID: sku.ID, ConnectionID: connPrimary.ID, ProviderOfferKey: "ipdeep:pri:US:LAX:30",
+		RenewSpecKey: "res_r6:US:LAX:10m", ProviderSpec: providerSpec,
+		UpstreamPrice: &upPrice, UpstreamCurrency: "USD", Priority: &priPrio, RouteStatus: staticipsupplydomain.RouteStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("upsert primary route: %v", err)
+	}
+	if _, err := supplySvc.UpsertRoute(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID: sku.ID, ConnectionID: connBackup.ID, ProviderOfferKey: "ipdeep:bak:US:LAX:30",
+		RenewSpecKey: "res_r6:US:LAX:10m", ProviderSpec: providerSpec,
+		UpstreamPrice: &upPrice, UpstreamCurrency: "USD", Priority: &bakPrio, RouteStatus: staticipsupplydomain.RouteStatusActive,
+	}); err != nil {
+		t.Fatalf("upsert backup route: %v", err)
+	}
+
+	buyer := &userdomain.User{
+		Email:        "r6-buyer@example.com",
+		PasswordHash: "hash",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	if err := db.Create(buyer).Error; err != nil {
+		t.Fatalf("create buyer: %v", err)
+	}
+
+	walletStore := walletgormstore.New(db)
+	walletSvc := walletapp.NewService(walletapp.Options{
+		Repository:   walletStore,
+		Transactions: walletStore,
+	})
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	refundSvc := orderrefund.New(
+		orderStore,
+		usergormstore.New(db),
+		affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil),
+		settingsapp.NewService(settingsgormstore.New(db)),
+		walletSvc,
+		paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+	)
+	refundSpy := &spyAutoRefundPort{
+		refunder: orderwiring.NewAutoRefunder(orderStore, refundSvc),
+	}
+	queueCap := &captureEnqueuer{}
+	notifier := &captureNotifier{}
+
+	svc := procurementapp.NewService(procurementapp.Options{
+		Repository:            procurementgormstore.New(db),
+		Orders:                procurementorder.New(orderStore),
+		ProductMappings:       procurementmapping.NewProducts(mappinggormstore.NewMappingStore(db)),
+		SKUMappings:           procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
+		Connections:           procurementupstream.New(connSvc),
+		Queue:                 queueCap,
+		OrderLifecycle:        procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		PurchaseRouteResolver: testSupplyRouteAdapter{supply: supplySvc},
+		OrderRefund:           refundSpy,
+		Notifications:         notifier,
+	})
+
+	createOrder := func(orderNo string) *orderdomain.Order {
+		t.Helper()
+		paidAt := time.Now()
+		amt := money.FromDecimal(decimal.RequireFromString("68.00"))
+		ord := &orderdomain.Order{
+			OrderNo: orderNo, UserID: buyer.ID, Status: constants.OrderStatusPaid,
+			Currency: "CNY", OriginalAmount: amt, TotalAmount: amt, PaidAt: &paidAt,
+		}
+		if err := db.Create(ord).Error; err != nil {
+			t.Fatalf("create order %s: %v", orderNo, err)
+		}
+		if err := db.Create(&orderdomain.OrderItem{
+			OrderID: ord.ID, ProductID: line.LocalProductID, SKUID: sku.ID, Quantity: 1,
+			FulfillmentType: constants.FulfillmentTypeUpstream,
+			TitleJSON:       jsonmap.JSON{"zh-CN": "Failover IP"},
+			UnitPrice:       amt, TotalPrice: amt,
+		}).Error; err != nil {
+			t.Fatalf("create order item %s: %v", orderNo, err)
+		}
+		return ord
+	}
+
+	for i := 1; i <= 3; i++ {
+		ord := createOrder(fmt.Sprintf("DJ-R6-FAILOVER-%d", i))
+		if err := svc.CreateForOrder(ord.ID); err != nil {
+			t.Fatalf("CreateForOrder #%d: %v", i, err)
+		}
+		var proc ProcurementOrder
+		if err := db.Where("local_order_id = ?", ord.ID).First(&proc).Error; err != nil {
+			t.Fatalf("load proc #%d: %v", i, err)
+		}
+		if proc.ConnectionID != connPrimary.ID {
+			t.Fatalf("order #%d expected initial primary conn=%d, got %d", i, connPrimary.ID, proc.ConnectionID)
+		}
+		if err := svc.SubmitToUpstream(proc.ID); err != nil {
+			t.Fatalf("1st SubmitToUpstream #%d: %v", i, err)
+		}
+		db.First(&proc, proc.ID)
+		wantReqNo := fmt.Sprintf("%s-r1", ord.OrderNo)
+		if proc.Status != constants.ProcurementStatusPending || proc.ConnectionID != connBackup.ID ||
+			proc.ExternalReqNo != wantReqNo || proc.SubmittedAt != nil || proc.RetryCount != 0 || proc.ErrorMessage != "" {
+			t.Fatalf("order #%d unexpected post-failover proc state: %+v", i, proc)
+		}
+
+		if err := svc.SubmitToUpstream(proc.ID); err != nil {
+			t.Fatalf("2nd SubmitToUpstream #%d: %v", i, err)
+		}
+		db.First(&proc, proc.ID)
+		if proc.Status != constants.ProcurementStatusAccepted || proc.UpstreamOrderNo != fmt.Sprintf("IPD-BAK-%d", i) {
+			t.Fatalf("order #%d expected accepted on backup, got status=%q up_no=%q", i, proc.Status, proc.UpstreamOrderNo)
+		}
+	}
+
+	if primaryCalls.Load() != 3 || backupCalls.Load() != 3 {
+		t.Fatalf("expected 3 primary calls and 3 backup calls, got pri=%d bak=%d", primaryCalls.Load(), backupCalls.Load())
+	}
+	if len(refundSpy.inputs) != 0 {
+		t.Fatalf("expected 0 refunds when failover succeeded, got %+v", refundSpy.inputs)
+	}
+	backupReqNosMu.Lock()
+	if len(backupReqNos) != 3 || backupReqNos[0] != "DJ-R6-FAILOVER-1-r1" {
+		t.Fatalf("unexpected backup ReqOrderNos: %v", backupReqNos)
+	}
+	backupReqNosMu.Unlock()
+
+	var reloadedPrimary staticipsupplydomain.SKURoute
+	if err := db.First(&reloadedPrimary, primaryRoute.ID).Error; err != nil {
+		t.Fatalf("reload primary route: %v", err)
+	}
+	if reloadedPrimary.ConsecutiveFailures != 3 || reloadedPrimary.RouteStatus != staticipsupplydomain.RouteStatusCircuitOpen || reloadedPrimary.CircuitOpenUntil == nil {
+		t.Fatalf("expected primary route atomically circuit_open after 3 OOS failures, got %+v", reloadedPrimary)
+	}
+
+	backupOOS.Store(true)
+	ord4 := createOrder("DJ-R6-ALL-OOS-4")
+	if err := svc.CreateForOrder(ord4.ID); err != nil {
+		t.Fatalf("CreateForOrder #4: %v", err)
+	}
+	var proc4 ProcurementOrder
+	if err := db.Where("local_order_id = ?", ord4.ID).First(&proc4).Error; err != nil {
+		t.Fatalf("load proc4: %v", err)
+	}
+	if proc4.ConnectionID != connBackup.ID {
+		t.Fatalf("expected order #4 routed directly to backup %d while primary is circuit_open, got %d", connBackup.ID, proc4.ConnectionID)
+	}
+
+	if err := svc.SubmitToUpstream(proc4.ID); err != nil {
+		t.Fatalf("SubmitToUpstream #4: %v", err)
+	}
+	db.First(&proc4, proc4.ID)
+	if proc4.Status != constants.ProcurementStatusFailedDefinitive {
+		t.Fatalf("expected proc4 status=%q when all routes OOS, got %q", constants.ProcurementStatusFailedDefinitive, proc4.Status)
+	}
+	wantRef4 := fmt.Sprintf("proc_order_refund:%d", proc4.ID)
+	if len(refundSpy.inputs) != 1 || refundSpy.inputs[0].Reference != wantRef4 {
+		t.Fatalf("expected 1 auto-refund for proc4 with ref %s, got %+v", wantRef4, refundSpy.inputs)
+	}
+	var reloadedOrd4 orderdomain.Order
+	db.First(&reloadedOrd4, ord4.ID)
+	if reloadedOrd4.Status != constants.OrderStatusRefunded || !reloadedOrd4.RefundedAmount.Decimal.Equal(decimal.RequireFromString("68.00")) {
+		t.Fatalf("expected ord4 refunded 68.00, got status=%q refunded=%s", reloadedOrd4.Status, reloadedOrd4.RefundedAmount.String())
+	}
+	acct, err := walletStore.GetAccountByUserID(buyer.ID)
+	if err != nil || acct == nil || !acct.Balance.Decimal.Equal(decimal.RequireFromString("68.00")) {
+		t.Fatalf("expected buyer wallet balance 68.00, got acct=%+v err=%v", acct, err)
+	}
+}
+
+func TestProcurementUncertainRejectedNeverAutoRefunds(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&walletdomain.Account{},
+		&walletdomain.Transaction{},
+		&paymentdomain.Payment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+		&settingsgormstore.SettingRecord{},
+	); err != nil {
+		t.Fatalf("automigrate b5 tables: %v", err)
+	}
+
+	buyer := &userdomain.User{
+		Email:        "b5-buyer@example.com",
+		PasswordHash: "hash",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	if err := db.Create(buyer).Error; err != nil {
+		t.Fatalf("create buyer: %v", err)
+	}
+
+	walletStore := walletgormstore.New(db)
+	walletSvc := walletapp.NewService(walletapp.Options{
+		Repository:   walletStore,
+		Transactions: walletStore,
+	})
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	refundSvc := orderrefund.New(
+		orderStore,
+		usergormstore.New(db),
+		affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil),
+		settingsapp.NewService(settingsgormstore.New(db)),
+		walletSvc,
+		paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+	)
+	refundSpy := &spyAutoRefundPort{
+		refunder: orderwiring.NewAutoRefunder(orderStore, refundSvc),
+	}
+
+	createPaidMemberOrder := func(orderNo string) *orderdomain.Order {
+		t.Helper()
+		paidAt := time.Now()
+		amt := money.FromDecimal(decimal.RequireFromString("100.00"))
+		ord := &orderdomain.Order{
+			OrderNo: orderNo, UserID: buyer.ID, Status: constants.OrderStatusPaid,
+			Currency: "CNY", OriginalAmount: amt, TotalAmount: amt, PaidAt: &paidAt,
+		}
+		if err := db.Create(ord).Error; err != nil {
+			t.Fatalf("create order %s: %v", orderNo, err)
+		}
+		if err := db.Create(&orderdomain.OrderItem{
+			OrderID: ord.ID, ProductID: 1, SKUID: 1, Quantity: 1,
+			FulfillmentType: constants.FulfillmentTypeUpstream,
+			TitleJSON:       jsonmap.JSON{"zh-CN": "B5 Item"},
+			UnitPrice:       amt, TotalPrice: amt,
+		}).Error; err != nil {
+			t.Fatalf("create item %s: %v", orderNo, err)
+		}
+		return ord
+	}
+
+	ipdeepNotFoundServer := newMockIPDeepProcurementServer(t, "k-b5", "s-b5", func(_ string, _ string) (bool, string, string, any) {
+		return false, "60001", "Data not found", nil
+	})
+	defer ipdeepNotFoundServer.Close()
+
+	var nextErrCode atomic.Value
+	nextErrCode.Store("insufficient_balance")
+	dujiaoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		code := nextErrCode.Load().(string)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":            false,
+			"error_code":    code,
+			"error_message": code,
+		})
+	}))
+	defer dujiaoServer.Close()
+
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	connIPDeep, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "b5-ipdeep", BaseURL: ipdeepNotFoundServer.URL, ApiKey: "k-b5", ApiSecret: "s-b5",
+		Protocol: constants.ConnectionProtocolIPDeep,
+	})
+	connDujiao, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "b5-dujiao", BaseURL: dujiaoServer.URL, ApiKey: "k", ApiSecret: "s",
+		Protocol: constants.ConnectionProtocolDujiaoNext, RetryMax: 2,
+	})
+	pm := &mappingdomain.Mapping{ConnectionID: connDujiao.ID, LocalProductID: 1, UpstreamProductID: 101, IsActive: true}
+	db.Create(pm)
+	db.Create(&mappingdomain.SKUMapping{ProductMappingID: pm.ID, LocalSKUID: 1, UpstreamSKUID: 201, UpstreamIsActive: true})
+
+	svc := procurementapp.NewService(procurementapp.Options{
+		Repository:      procurementgormstore.New(db),
+		Orders:          procurementorder.New(orderStore),
+		ProductMappings: procurementmapping.NewProducts(mappinggormstore.NewMappingStore(db)),
+		SKUMappings:     procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
+		Connections:     procurementupstream.New(connSvc),
+		OrderLifecycle:  procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		OrderRefund:     refundSpy,
+		Notifications:   &captureNotifier{},
+	})
+
+	ord1 := createPaidMemberOrder("DJ-B5-TIMEOUT-1")
+	proc1 := createTestProcurementOrder(t, db, connIPDeep.ID, ord1.ID, ord1.OrderNo, constants.ProcurementStatusSubmitted)
+	expiredLease := time.Now().Add(-3 * time.Minute)
+	db.Model(proc1).Updates(map[string]any{"external_req_no": ord1.OrderNo, "submitted_at": &expiredLease})
+	if err := svc.SubmitToUpstream(proc1.ID); err != nil {
+		t.Fatalf("SubmitToUpstream timeout miss: %v", err)
+	}
+	db.First(proc1, proc1.ID)
+	if proc1.Status != constants.ProcurementStatusRejected {
+		t.Fatalf("case 1 expected rejected, got %q", proc1.Status)
+	}
+
+	ord2 := createPaidMemberOrder("DJ-B5-BALANCE-2")
+	proc2 := createTestProcurementOrder(t, db, connDujiao.ID, ord2.ID, ord2.OrderNo, constants.ProcurementStatusPending)
+	_ = svc.SubmitToUpstream(proc2.ID)
+	db.First(proc2, proc2.ID)
+	if proc2.Status != constants.ProcurementStatusRejected {
+		t.Fatalf("case 2 insufficient_balance expected rejected, got %q", proc2.Status)
+	}
+
+	nextErrCode.Store("server_error")
+	ord3 := createPaidMemberOrder("DJ-B5-EXHAUST-3")
+	proc3 := createTestProcurementOrder(t, db, connDujiao.ID, ord3.ID, ord3.OrderNo, constants.ProcurementStatusFailed)
+	db.Model(proc3).Update("retry_count", 2)
+	_ = svc.SubmitToUpstream(proc3.ID)
+	db.First(proc3, proc3.ID)
+	if proc3.Status != constants.ProcurementStatusRejected {
+		t.Fatalf("case 3 retry exhaustion expected rejected, got %q", proc3.Status)
+	}
+
+	if len(refundSpy.inputs) != 0 {
+		t.Fatalf("B5 violation: uncertain/rejected orders triggered %d refund calls: %+v", len(refundSpy.inputs), refundSpy.inputs)
+	}
+	if acct, _ := walletStore.GetAccountByUserID(buyer.ID); acct != nil && !acct.Balance.Decimal.IsZero() {
+		t.Fatalf("B5 violation: buyer wallet was unexpectedly credited %s", acct.Balance.String())
+	}
+}
+
+func TestProcurementPartialDeliveryStaysRejectedPerN2Option1(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&walletdomain.Account{},
+		&walletdomain.Transaction{},
+		&paymentdomain.Payment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+		&settingsgormstore.SettingRecord{},
+	); err != nil {
+		t.Fatalf("automigrate n2 tables: %v", err)
+	}
+
+	buyer := &userdomain.User{
+		Email:        "n2-buyer@example.com",
+		PasswordHash: "hash",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	if err := db.Create(buyer).Error; err != nil {
+		t.Fatalf("create buyer: %v", err)
+	}
+	paidAt := time.Now()
+	amt := money.FromDecimal(decimal.RequireFromString("120.00"))
+	ord := &orderdomain.Order{
+		OrderNo: "DJ-N2-PARTIAL-1", UserID: buyer.ID, Status: constants.OrderStatusFulfilling,
+		Currency: "CNY", OriginalAmount: amt, TotalAmount: amt, PaidAt: &paidAt,
+	}
+	if err := db.Create(ord).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+
+	server := newMockIPDeepProcurementServer(t, "k-n2", "s-n2", func(_ string, _ string) (bool, string, string, any) {
+		return true, "0", "Success", map[string]any{
+			"OrderNo":      "IPD-N2-PARTIAL-1",
+			"OrderStatus":  1,
+			"OrderPrice":   "8.00",
+			"SuccessCount": 1,
+			"IpInfos": []map[string]any{
+				{"InstanceId": 61001, "Host": "h1.test", "Ip": "198.51.100.1", "Port": "1080", "UserName": "u1", "Password": "p1", "Protocol": "socks5", "Status": 1},
+				{"InstanceId": 61002, "Status": 3},
+			},
+		}
+	})
+	defer server.Close()
+
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-n2", BaseURL: server.URL, ApiKey: "k-n2", ApiSecret: "s-n2",
+		Protocol: constants.ConnectionProtocolIPDeep,
+	})
+	proc := createTestProcurementOrder(t, db, conn.ID, ord.ID, ord.OrderNo, constants.ProcurementStatusAccepted)
+	db.Model(proc).Updates(map[string]any{
+		"upstream_order_no": "IPD-N2-PARTIAL-1",
+		"external_req_no":   ord.OrderNo,
+		"expected_quantity": 2,
+	})
+
+	walletStore := walletgormstore.New(db)
+	walletSvc := walletapp.NewService(walletapp.Options{
+		Repository:   walletStore,
+		Transactions: walletStore,
+	})
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	refundSvc := orderrefund.New(
+		orderStore,
+		usergormstore.New(db),
+		affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil),
+		settingsapp.NewService(settingsgormstore.New(db)),
+		walletSvc,
+		paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+	)
+	refundSpy := &spyAutoRefundPort{
+		refunder: orderwiring.NewAutoRefunder(orderStore, refundSvc),
+	}
+	notifier := &captureNotifier{}
+
+	svc := procurementapp.NewService(procurementapp.Options{
+		Repository:     procurementgormstore.New(db),
+		Orders:         procurementorder.New(orderStore),
+		Connections:    procurementupstream.New(connSvc),
+		OrderLifecycle: procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		OrderRefund:    refundSpy,
+		Notifications:  notifier,
+	})
+
+	if err := svc.PollUpstreamStatus(proc.ID); err != nil {
+		t.Fatalf("PollUpstreamStatus partial: %v", err)
+	}
+
+	var updatedProc ProcurementOrder
+	db.First(&updatedProc, proc.ID)
+	if updatedProc.Status != constants.ProcurementStatusRejected || updatedProc.DeliveredQuantity != 1 {
+		t.Fatalf("N2 Option 1: expected rejected with delivered_quantity=1, got status=%q delivered=%d", updatedProc.Status, updatedProc.DeliveredQuantity)
+	}
+	if len(refundSpy.inputs) != 0 {
+		t.Fatalf("N2 Option 1 violation: partial delivery must never auto-refund, got %+v", refundSpy.inputs)
+	}
+	if len(notifier.messages) != 1 {
+		t.Fatalf("expected 1 manual intervention alert, got %v", notifier.messages)
+	}
+	var fulfillmentCount int64
+	db.Model(&fulfillmentdomain.Fulfillment{}).Where("order_id = ?", ord.ID).Count(&fulfillmentCount)
+	if fulfillmentCount != 0 {
+		t.Fatalf("partial delivery must not auto-deliver, got %d fulfillments", fulfillmentCount)
 	}
 }

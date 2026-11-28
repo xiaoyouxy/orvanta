@@ -184,44 +184,124 @@ const stalledSubmissionGrace = 15 * time.Minute
 // stalledSubmittedGrace submitted 租约态滞留多久视为提交超时，需要进入先查单恢复。
 const stalledSubmittedGrace = 2 * time.Minute
 
-// requeueStalledSubmissions 为停滞的 pending / failed / submitted 采购单补投提交/查单任务。
+// requeueStalledSubmissions 为停滞的 pending / failed / submitted 采购单补投提交/查单任务，并对未完成退款的 failed_definitive 采购单补退。
 func (s *Service) requeueStalledSubmissions() {
-	if s.queue == nil {
-		return
-	}
 	now := time.Now()
 	const pageSize = 200
-	for _, status := range []string{constants.ProcurementStatusPending, constants.ProcurementStatusFailed, constants.ProcurementStatusSubmitted} {
-		grace := stalledSubmissionGrace
-		if status == constants.ProcurementStatusSubmitted {
-			grace = stalledSubmittedGrace
+	if s.queue != nil {
+		for _, status := range []string{constants.ProcurementStatusPending, constants.ProcurementStatusFailed, constants.ProcurementStatusSubmitted} {
+			grace := stalledSubmissionGrace
+			if status == constants.ProcurementStatusSubmitted {
+				grace = stalledSubmittedGrace
+			}
+			cutoff := now.Add(-grace)
+			for page := 1; ; page++ {
+				orders, total, err := s.procRepo.List(procurementcontract.ListFilter{Status: status, Page: page, PageSize: pageSize})
+				if err != nil {
+					logger.Warnw("procurement_requeue_stalled_list_failed", "status", status, "error", err)
+					break
+				}
+				for i := range orders {
+					dueAt := orders[i].UpdatedAt
+					if orders[i].NextRetryAt != nil {
+						dueAt = *orders[i].NextRetryAt
+					} else if status == constants.ProcurementStatusSubmitted && orders[i].SubmittedAt != nil {
+						dueAt = *orders[i].SubmittedAt
+					}
+					if dueAt.After(cutoff) {
+						continue
+					}
+					if err := s.queue.EnqueueSubmit(orders[i].ID, 0); err != nil {
+						logger.Warnw("procurement_requeue_stalled_failed", "procurement_order_id", orders[i].ID, "error", err)
+						continue
+					}
+					logger.Infow("procurement_requeue_stalled", "procurement_order_id", orders[i].ID, "status", status)
+				}
+				if len(orders) < pageSize || int64(page*pageSize) >= total {
+					break
+				}
+			}
 		}
-		cutoff := now.Add(-grace)
-		for page := 1; ; page++ {
-			orders, total, err := s.procRepo.List(procurementcontract.ListFilter{Status: status, Page: page, PageSize: pageSize})
-			if err != nil {
-				logger.Warnw("procurement_requeue_stalled_list_failed", "status", status, "error", err)
-				break
+	}
+
+	if s.OrderRefund == nil || s.orderRepo == nil {
+		return
+	}
+	refundCutoff := now.Add(-stalledSubmittedGrace)
+	for page := 1; ; page++ {
+		orders, total, err := s.procRepo.List(procurementcontract.ListFilter{
+			Status:   constants.ProcurementStatusFailedDefinitive,
+			Page:     page,
+			PageSize: pageSize,
+		})
+		if err != nil {
+			logger.Warnw("procurement_requeue_failed_definitive_list_failed", "error", err)
+			break
+		}
+		var missingLocalIDs []uint
+		for i := range orders {
+			if orders[i].UpdatedAt.After(refundCutoff) {
+				continue
 			}
-			for i := range orders {
-				dueAt := orders[i].UpdatedAt
-				if orders[i].NextRetryAt != nil {
-					dueAt = *orders[i].NextRetryAt
-				} else if status == constants.ProcurementStatusSubmitted && orders[i].SubmittedAt != nil {
-					dueAt = *orders[i].SubmittedAt
-				}
-				if dueAt.After(cutoff) {
-					continue
-				}
-				if err := s.queue.EnqueueSubmit(orders[i].ID, 0); err != nil {
-					logger.Warnw("procurement_requeue_stalled_failed", "procurement_order_id", orders[i].ID, "error", err)
-					continue
-				}
-				logger.Infow("procurement_requeue_stalled", "procurement_order_id", orders[i].ID, "status", status)
+			if orders[i].LocalOrder == nil && orders[i].LocalOrderID > 0 {
+				missingLocalIDs = append(missingLocalIDs, orders[i].LocalOrderID)
 			}
-			if len(orders) < pageSize || int64(page*pageSize) >= total {
-				break
+		}
+		loadedLocals := make(map[uint]*procurementdomain.LocalOrder, len(missingLocalIDs))
+		if len(missingLocalIDs) > 0 {
+			locals, loadErr := s.orderRepo.GetByIDs(missingLocalIDs)
+			if loadErr != nil {
+				logger.Warnw("procurement_requeue_failed_definitive_load_orders_failed", "error", loadErr)
+			} else {
+				for i := range locals {
+					local := locals[i]
+					loadedLocals[local.ID] = &local
+				}
 			}
+		}
+		for i := range orders {
+			if orders[i].UpdatedAt.After(refundCutoff) {
+				continue
+			}
+			localOrder := orders[i].LocalOrder
+			if localOrder == nil {
+				localOrder = loadedLocals[orders[i].LocalOrderID]
+			}
+			if localOrder == nil || localOrder.UserID == 0 {
+				continue
+			}
+			if localOrder.Status == constants.OrderStatusRefunded || localOrder.Status == constants.OrderStatusCanceled {
+				continue
+			}
+			qty := orders[i].ExpectedQuantity
+			if qty <= 0 {
+				qty = 1
+			}
+			remark := strings.TrimSpace(orders[i].ErrorMessage)
+			if remark == "" {
+				remark = "procurement failed definitively"
+			}
+			if refundErr := s.OrderRefund.RefundProcurementFailure(procurementcontract.AutoRefundInput{
+				OrderID:     orders[i].LocalOrderID,
+				FailedCount: qty,
+				TotalCount:  qty,
+				Reference:   fmt.Sprintf("proc_order_refund:%d", orders[i].ID),
+				Remark:      remark,
+			}); refundErr != nil {
+				logger.Errorw("procurement_failed_definitive_refund_recovery_failed",
+					"procurement_order_id", orders[i].ID,
+					"local_order_id", orders[i].LocalOrderID,
+					"error", refundErr,
+				)
+				continue
+			}
+			logger.Infow("procurement_failed_definitive_refund_recovered",
+				"procurement_order_id", orders[i].ID,
+				"local_order_id", orders[i].LocalOrderID,
+			)
+		}
+		if len(orders) < pageSize || int64(page*pageSize) >= total {
+			break
 		}
 	}
 }

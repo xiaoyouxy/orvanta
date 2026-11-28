@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/dujiao-next/internal/logger"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 )
 
 // SubmitToUpstream Worker 调用：向上游站点提交采购单
@@ -149,6 +151,94 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 
 	var req procurementcontract.CreateOrderRequest
 	if actionType == constants.ProcurementActionRenew {
+		if len(procOrder.UpstreamSpec) > 0 {
+			var (
+				earliestExpireAt     time.Time
+				hasEarliestExpire    bool
+				cutoffMinutes        int
+				supportsExpiredRenew bool
+			)
+			if rawExpire, ok := procOrder.UpstreamSpec["earliest_expire_at"].(string); ok {
+				trimmed := strings.TrimSpace(rawExpire)
+				if parsed, parseErr := time.Parse(time.RFC3339Nano, trimmed); parseErr == nil {
+					earliestExpireAt = parsed.UTC()
+					hasEarliestExpire = true
+				} else if parsed, parseErr := time.Parse(time.RFC3339, trimmed); parseErr == nil {
+					earliestExpireAt = parsed.UTC()
+					hasEarliestExpire = true
+				}
+			}
+			switch v := procOrder.UpstreamSpec["renew_cutoff_minutes"].(type) {
+			case int:
+				cutoffMinutes = v
+			case int64:
+				cutoffMinutes = int(v)
+			case uint:
+				cutoffMinutes = int(v)
+			case uint64:
+				cutoffMinutes = int(v)
+			case float64:
+				cutoffMinutes = int(v)
+			case string:
+				if parsed, parseErr := strconv.Atoi(strings.TrimSpace(v)); parseErr == nil {
+					cutoffMinutes = parsed
+				}
+			}
+			if rawSupports, ok := procOrder.UpstreamSpec["supports_expired_renew"].(bool); ok {
+				supportsExpiredRenew = rawSupports
+			}
+
+			if hasEarliestExpire {
+				now := time.Now().UTC()
+				pastExpired := !supportsExpiredRenew && !now.Before(earliestExpireAt)
+				pastCutoff := cutoffMinutes > 0 && !now.Add(time.Duration(cutoffMinutes)*time.Minute).Before(earliestExpireAt)
+				if pastExpired || pastCutoff {
+					errMsg := "renew cutoff window closed"
+					if pastExpired {
+						errMsg = "instance expired and provider does not support expired renewal"
+					}
+					failed, updateErr := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusFailedDefinitive, map[string]interface{}{
+						"error_message": errMsg,
+						"updated_at":    now,
+					})
+					if updateErr != nil {
+						return fmt.Errorf("update procurement status (failed_definitive): %w", updateErr)
+					}
+					if !failed {
+						return nil
+					}
+					logger.Warnw("procurement_renew_precheck_blocked",
+						"procurement_order_id", procOrder.ID,
+						"local_order_id", procOrder.LocalOrderID,
+						"earliest_expire_at", earliestExpireAt.Format(time.RFC3339),
+						"renew_cutoff_minutes", cutoffMinutes,
+						"supports_expired_renew", supportsExpiredRenew,
+						"error", errMsg,
+					)
+					if s.OrderRefund != nil && localOrder.UserID > 0 {
+						refundQty := procOrder.ExpectedQuantity
+						if refundQty <= 0 {
+							refundQty = 1
+						}
+						if refundErr := s.OrderRefund.RefundProcurementFailure(procurementcontract.AutoRefundInput{
+							OrderID:     procOrder.LocalOrderID,
+							FailedCount: refundQty,
+							TotalCount:  refundQty,
+							Reference:   fmt.Sprintf("proc_order_refund:%d", procOrder.ID),
+							Remark:      errMsg,
+						}); refundErr != nil {
+							logger.Errorw("procurement_auto_refund_failed",
+								"procurement_order_id", procOrder.ID,
+								"local_order_id", procOrder.LocalOrderID,
+								"error", refundErr,
+							)
+						}
+					}
+					s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
+					return nil
+				}
+			}
+		}
 		qty := procOrder.ExpectedQuantity
 		if qty <= 0 {
 			qty = 1
@@ -256,7 +346,7 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 			s.rejectProcurement(procOrder, errMsg)
 			return fmt.Errorf("procurement rejected: %s", errMsg)
 		}
-		return s.handleSubmitFailure(procOrder, connection, fmt.Sprintf("upstream request error: %v", err), true)
+		return s.handleSubmitFailure(procOrder, connection, fmt.Sprintf("upstream request error: %v", err), true, "")
 	}
 
 	if !resp.OK {
@@ -265,7 +355,7 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		if errMsg == "" {
 			errMsg = resp.ErrorCode
 		}
-		return s.handleSubmitFailure(procOrder, connection, errMsg, retryable)
+		return s.handleSubmitFailure(procOrder, connection, errMsg, retryable, resp.ErrorCode)
 	}
 
 	// 成功：更新状态，重置 retry_count 用于轮询阶段
@@ -405,8 +495,189 @@ func (s *Service) notifyProcurementFailure(procOrder *procurementdomain.Order, e
 }
 
 // handleSubmitFailure 处理提交失败
-func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connection procurementcontract.UpstreamConnection, errMsg string, retryable bool) error {
+func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connection procurementcontract.UpstreamConnection, errMsg string, retryable bool, errorCode string) error {
 	now := time.Now()
+	code := strings.ToLower(strings.TrimSpace(errorCode))
+	actionType := strings.TrimSpace(procOrder.ActionType)
+	if actionType == "" {
+		actionType = constants.ProcurementActionPurchase
+	}
+
+	readUint := func(raw any) uint {
+		switch v := raw.(type) {
+		case uint:
+			return v
+		case uint64:
+			return uint(v)
+		case int:
+			if v > 0 {
+				return uint(v)
+			}
+		case int64:
+			if v > 0 {
+				return uint(v)
+			}
+		case float64:
+			if v > 0 {
+				return uint(v)
+			}
+		case string:
+			if parsed, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64); err == nil {
+				return uint(parsed)
+			}
+		}
+		return 0
+	}
+
+	var (
+		localOrder           *procurementdomain.LocalOrder
+		failoverLookupFailed bool
+	)
+	loadLocalOrder := func() *procurementdomain.LocalOrder {
+		if localOrder != nil {
+			return localOrder
+		}
+		if procOrder.LocalOrder != nil && (len(procOrder.LocalOrder.Items) > 0 || procOrder.LocalOrder.UserID > 0) {
+			localOrder = procOrder.LocalOrder
+			return localOrder
+		}
+		if s.orderRepo != nil {
+			if loaded, err := s.orderRepo.GetByID(procOrder.LocalOrderID); err == nil && loaded != nil {
+				localOrder = loaded
+			}
+		}
+		return localOrder
+	}
+
+	if actionType == constants.ProcurementActionPurchase && code == "product_out_of_stock" && s.PurchaseRouteResolver != nil {
+		if routeID := readUint(procOrder.UpstreamSpec["route_id"]); routeID > 0 {
+			if recErr := s.PurchaseRouteResolver.RecordRouteFailure(routeID, code); recErr != nil {
+				logger.Warnw("procurement_record_route_failure_failed",
+					"procurement_order_id", procOrder.ID,
+					"route_id", routeID,
+					"error_code", code,
+					"error", recErr,
+				)
+			}
+		}
+
+		triedSet := make(map[uint]struct{})
+		triedIDs := make([]uint, 0, 4)
+		appendTried := func(id uint) {
+			if id == 0 {
+				return
+			}
+			if _, exists := triedSet[id]; exists {
+				return
+			}
+			triedSet[id] = struct{}{}
+			triedIDs = append(triedIDs, id)
+		}
+		switch rawTried := procOrder.UpstreamSpec["tried_connection_ids"].(type) {
+		case []uint:
+			for _, id := range rawTried {
+				appendTried(id)
+			}
+		case []int:
+			for _, id := range rawTried {
+				if id > 0 {
+					appendTried(uint(id))
+				}
+			}
+		case []int64:
+			for _, id := range rawTried {
+				if id > 0 {
+					appendTried(uint(id))
+				}
+			}
+		case []float64:
+			for _, id := range rawTried {
+				if id > 0 {
+					appendTried(uint(id))
+				}
+			}
+		case []interface{}:
+			for _, item := range rawTried {
+				appendTried(readUint(item))
+			}
+		}
+		appendTried(procOrder.ConnectionID)
+
+		orderSnapshot := loadLocalOrder()
+		if orderSnapshot != nil && len(orderSnapshot.Items) > 0 && orderSnapshot.Items[0].SKUID > 0 {
+			nextRoute, owned, routeErr := s.PurchaseRouteResolver.ResolvePurchaseRoute(orderSnapshot.Items[0].SKUID, triedIDs)
+			if owned {
+				if routeErr == nil && nextRoute != nil && nextRoute.ConnectionID > 0 {
+					nextSpec := make(jsonmap.JSON, len(nextRoute.UpstreamSpec)+5)
+					for k, v := range nextRoute.UpstreamSpec {
+						nextSpec[k] = v
+					}
+					if nextRoute.RouteID > 0 {
+						nextSpec["route_id"] = nextRoute.RouteID
+					}
+					if offerKey := strings.TrimSpace(nextRoute.ProviderOfferKey); offerKey != "" {
+						nextSpec["offer_key"] = offerKey
+					}
+					if renewKey := strings.TrimSpace(nextRoute.RenewSpecKey); renewKey != "" {
+						nextSpec["renew_spec_key"] = renewKey
+					}
+					if nextRoute.ProductLineID > 0 {
+						nextSpec["product_line_id"] = nextRoute.ProductLineID
+					}
+					nextTried := make([]uint, len(triedIDs), len(triedIDs)+1)
+					copy(nextTried, triedIDs)
+					if _, exists := triedSet[nextRoute.ConnectionID]; !exists {
+						nextTried = append(nextTried, nextRoute.ConnectionID)
+					}
+					nextSpec["tried_connection_ids"] = nextTried
+
+					baseOrderNo := strings.TrimSpace(procOrder.LocalOrderNo)
+					if baseOrderNo == "" {
+						baseOrderNo = strings.TrimSpace(orderSnapshot.OrderNo)
+					}
+					nextReqNo := fmt.Sprintf("%s-r%d", baseOrderNo, len(triedIDs))
+
+					swapped, swapErr := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusPending, map[string]interface{}{
+						"connection_id":   nextRoute.ConnectionID,
+						"external_req_no": nextReqNo,
+						"upstream_spec":   nextSpec,
+						"submitted_at":    nil,
+						"next_retry_at":   nil,
+						"retry_count":     0,
+						"error_message":   "",
+						"updated_at":      now,
+					})
+					if swapErr != nil {
+						return fmt.Errorf("update procurement failover route: %w", swapErr)
+					}
+					if !swapped {
+						return nil
+					}
+
+					logger.Infow("procurement_out_of_stock_failover",
+						"procurement_order_id", procOrder.ID,
+						"from_connection_id", procOrder.ConnectionID,
+						"to_connection_id", nextRoute.ConnectionID,
+						"next_req_no", nextReqNo,
+					)
+					if s.queue != nil {
+						if enqueueErr := s.queue.EnqueueSubmit(procOrder.ID, 0); enqueueErr != nil {
+							logger.Warnw("procurement_enqueue_failover_failed", "procurement_order_id", procOrder.ID, "error", enqueueErr)
+						}
+					}
+					return nil
+				}
+				if routeErr != nil && !errors.Is(routeErr, procurementcontract.ErrNoHealthyStaticIPRoute) {
+					failoverLookupFailed = true
+					logger.Warnw("procurement_failover_resolve_failed",
+						"procurement_order_id", procOrder.ID,
+						"local_sku_id", orderSnapshot.Items[0].SKUID,
+						"error", routeErr,
+					)
+				}
+			}
+		}
+	}
 
 	if retryable && procOrder.RetryCount < connection.RetryMax() {
 		intervals := parseRetryIntervals(connection.RetryIntervals())
@@ -448,6 +719,54 @@ func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connec
 		return nil
 	}
 
+	if !retryable && !failoverLookupFailed {
+		switch code {
+		case "product_out_of_stock", "renew_window_closed", "invalid_request", "product_unavailable", "sku_unavailable":
+			if orderSnapshot := loadLocalOrder(); orderSnapshot != nil && orderSnapshot.UserID > 0 {
+				failedDefinitive, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusFailedDefinitive, map[string]interface{}{
+					"error_message": errMsg,
+					"updated_at":    now,
+				})
+				if err != nil {
+					return fmt.Errorf("update procurement status (failed_definitive): %w", err)
+				}
+				if !failedDefinitive {
+					return nil
+				}
+
+				logger.Warnw("procurement_submit_failed_definitive",
+					"procurement_order_id", procOrder.ID,
+					"local_order_id", procOrder.LocalOrderID,
+					"error_code", code,
+					"error", errMsg,
+				)
+
+				if s.OrderRefund != nil {
+					qty := procOrder.ExpectedQuantity
+					if qty <= 0 {
+						qty = 1
+					}
+					if refundErr := s.OrderRefund.RefundProcurementFailure(procurementcontract.AutoRefundInput{
+						OrderID:     procOrder.LocalOrderID,
+						FailedCount: qty,
+						TotalCount:  qty,
+						Reference:   fmt.Sprintf("proc_order_refund:%d", procOrder.ID),
+						Remark:      errMsg,
+					}); refundErr != nil {
+						logger.Errorw("procurement_auto_refund_failed",
+							"procurement_order_id", procOrder.ID,
+							"local_order_id", procOrder.LocalOrderID,
+							"error", refundErr,
+						)
+					}
+				}
+
+				s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
+				return nil
+			}
+		}
+	}
+
 	// 不可重试或已达上限：拒绝
 	updates := map[string]interface{}{
 		"error_message": errMsg,
@@ -485,6 +804,7 @@ func isRetryableErrorCode(code string) bool {
 		"duplicate_order":      true,
 		"product_out_of_stock": true,
 		"not_found":            true,
+		"renew_window_closed":  true,
 	}
 	return !nonRetryable[strings.ToLower(strings.TrimSpace(code))]
 }
