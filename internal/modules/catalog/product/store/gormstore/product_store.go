@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	productcontract "github.com/dujiao-next/internal/modules/catalog/product/contract"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 
@@ -47,6 +48,13 @@ func (r *ProductStore) List(filter productcontract.ListFilter) ([]productdomain.
 	var products []productdomain.Product
 
 	query := r.db.Model(&productdomain.Product{}).Where("products.deleted_at IS NULL")
+	catalogVisibility := strings.TrimSpace(filter.CatalogVisibility)
+	if catalogVisibility == "" && filter.OnlyActive {
+		catalogVisibility = constants.ProductCatalogVisibilityPublic
+	}
+	if catalogVisibility != "" {
+		query = query.Where("products.catalog_visibility = ?", catalogVisibility)
+	}
 	if filter.WithCategory {
 		query = query.Preload("Category", "deleted_at IS NULL")
 	}
@@ -193,6 +201,7 @@ func (r *ProductStore) GetBySlug(slug string, onlyActive bool) (*productdomain.P
 	query := r.db.Preload("Category", "deleted_at IS NULL").Where("products.deleted_at IS NULL AND products.slug = ?", slug)
 	if onlyActive {
 		query = query.Where("products.is_active = ?", true)
+		query = query.Where("products.catalog_visibility = ?", constants.ProductCatalogVisibilityPublic)
 		query = query.Where("EXISTS (SELECT 1 FROM categories c WHERE c.id = products.category_id AND c.is_active = ? AND c.deleted_at IS NULL)", true)
 		query = query.Preload("SKUs", func(db *gorm.DB) *gorm.DB {
 			return db.Where("deleted_at IS NULL AND is_active = ?", true).Order("sort_order DESC, id ASC")

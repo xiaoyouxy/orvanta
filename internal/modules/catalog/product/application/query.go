@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 
 	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
@@ -68,13 +69,14 @@ func (s *Service) ListPublic(categoryID, search string, page, pageSize int) ([]p
 	}
 
 	filter := productcontract.ListFilter{
-		Page:         page,
-		PageSize:     pageSize,
-		CategoryID:   categoryID,
-		CategoryIDs:  categoryIDs,
-		Search:       search,
-		OnlyActive:   true,
-		WithCategory: true,
+		Page:              page,
+		PageSize:          pageSize,
+		CategoryID:        categoryID,
+		CategoryIDs:       categoryIDs,
+		Search:            search,
+		CatalogVisibility: constants.ProductCatalogVisibilityPublic,
+		OnlyActive:        true,
+		WithCategory:      true,
 	}
 	return s.products.List(filter)
 }
@@ -101,6 +103,7 @@ func (s *Service) ListPublicForTenant(tenant reseller.TenantContext, resellerRep
 		CategoryID:        categoryID,
 		CategoryIDs:       categoryIDs,
 		Search:            search,
+		CatalogVisibility: constants.ProductCatalogVisibilityPublic,
 		OnlyActive:        true,
 		WithCategory:      true,
 		ExcludeProductIDs: hiddenIDs,
@@ -109,14 +112,15 @@ func (s *Service) ListPublicForTenant(tenant reseller.TenantContext, resellerRep
 }
 
 // ListForUpstreamSync 上游同步专用：可选包含已下架商品，便于下游识别下架状态
-// includeInactive=true 时返回所有未软删商品（含 is_active=false）
+// includeInactive=true 时返回所有未软删的公开可见商品（含 is_active=false，不含 dedicated_only）
 func (s *Service) ListForUpstreamSync(updatedAfter *time.Time, includeInactive bool, page, pageSize int) ([]productdomain.Product, int64, error) {
 	filter := productcontract.ListFilter{
-		Page:         page,
-		PageSize:     pageSize,
-		OnlyActive:   !includeInactive,
-		WithCategory: true,
-		UpdatedAfter: updatedAfter,
+		Page:              page,
+		PageSize:          pageSize,
+		CatalogVisibility: constants.ProductCatalogVisibilityPublic,
+		OnlyActive:        !includeInactive,
+		WithCategory:      true,
+		UpdatedAfter:      updatedAfter,
 	}
 	return s.products.List(filter)
 }
@@ -124,11 +128,12 @@ func (s *Service) ListForUpstreamSync(updatedAfter *time.Time, includeInactive b
 // ListPublicExact 获取公开商品列表（精确匹配分类，不展开父分类）
 func (s *Service) ListPublicExact(categoryID string, page, pageSize int) ([]productdomain.Product, int64, error) {
 	filter := productcontract.ListFilter{
-		Page:         page,
-		PageSize:     pageSize,
-		CategoryID:   categoryID,
-		OnlyActive:   true,
-		WithCategory: true,
+		Page:              page,
+		PageSize:          pageSize,
+		CategoryID:        categoryID,
+		CatalogVisibility: constants.ProductCatalogVisibilityPublic,
+		OnlyActive:        true,
+		WithCategory:      true,
 	}
 	return s.products.List(filter)
 }

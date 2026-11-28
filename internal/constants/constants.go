@@ -234,6 +234,11 @@ const (
 	ProductPurchaseMember = "member"
 )
 
+const (
+	ProductCatalogVisibilityPublic        = "public"
+	ProductCatalogVisibilityDedicatedOnly = "dedicated_only"
+)
+
 // 商品库存状态常量
 const (
 	ProductStockStatusUnlimited  = "unlimited"

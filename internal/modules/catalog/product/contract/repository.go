@@ -18,6 +18,7 @@ type ListFilter struct {
 	ExcludeProductIDs  []uint
 	Search             string
 	FulfillmentType    string
+	CatalogVisibility  string
 	StockStatus        string
 	HasWholesalePrices *bool
 	LowStockThreshold  int

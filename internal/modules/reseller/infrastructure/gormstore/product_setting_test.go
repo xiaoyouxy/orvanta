@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	resellercontract "github.com/dujiao-next/internal/modules/reseller/contract"
 
 	resellerdomain "github.com/dujiao-next/internal/modules/reseller/domain"
@@ -255,5 +256,100 @@ func TestResellerProductSettingRepositoryGetProductSettings(t *testing.T) {
 	}
 	if row == nil || row.Product.ID != product.ID || len(row.Settings) != 1 || row.Settings[0].SKUID != skus[1].ID {
 		t.Fatalf("unexpected detail row: %+v", row)
+	}
+}
+
+func TestResellerProductSettingExcludesDedicatedOnlyProducts(t *testing.T) {
+	db := openResellerProductSettingRepoTestDB(t)
+	profile := seedResellerProductSettingProfile(t, db, "visibility@example.test")
+	repo := New(db)
+
+	category := categorydomain.Category{
+		Slug:     "reseller-visibility-cat",
+		NameJSON: jsonmap.JSON{"zh-CN": "分类"},
+		IsActive: true,
+	}
+	if err := db.Create(&category).Error; err != nil {
+		t.Fatalf("create category failed: %v", err)
+	}
+
+	seedProduct := func(slug string, isActive bool, visibility string) productdomain.Product {
+		t.Helper()
+		product := productdomain.Product{
+			CategoryID:        category.ID,
+			Slug:              slug,
+			TitleJSON:         jsonmap.JSON{"zh-CN": slug},
+			PriceAmount:       money.FromDecimal(decimal.RequireFromString("100.00")),
+			CostPriceAmount:   money.FromDecimal(decimal.RequireFromString("80.00")),
+			CatalogVisibility: visibility,
+			IsActive:          isActive,
+			SortOrder:         10,
+		}
+		if err := db.Create(&product).Error; err != nil {
+			t.Fatalf("create product %s failed: %v", slug, err)
+		}
+		return product
+	}
+
+	activePublic := seedProduct("reseller-active-public", true, constants.ProductCatalogVisibilityPublic)
+	inactivePublic := seedProduct("reseller-inactive-public", false, constants.ProductCatalogVisibilityPublic)
+	activeDedicated := seedProduct("reseller-active-dedicated", true, constants.ProductCatalogVisibilityDedicatedOnly)
+	inactiveDedicated := seedProduct("reseller-inactive-dedicated", false, constants.ProductCatalogVisibilityDedicatedOnly)
+
+	activeRows, activeTotal, err := repo.ListProductsWithSettings(resellercontract.ProductSettingListFilter{
+		Page:       1,
+		PageSize:   20,
+		ResellerID: profile.ID,
+		OnlyActive: true,
+	})
+	if err != nil {
+		t.Fatalf("ListProductsWithSettings(OnlyActive=true) failed: %v", err)
+	}
+	if activeTotal != 1 || len(activeRows) != 1 || activeRows[0].Product.ID != activePublic.ID {
+		t.Fatalf("expected only active public product, total=%d rows=%+v", activeTotal, activeRows)
+	}
+
+	allRows, allTotal, err := repo.ListProductsWithSettings(resellercontract.ProductSettingListFilter{
+		Page:       1,
+		PageSize:   20,
+		ResellerID: profile.ID,
+		OnlyActive: false,
+	})
+	if err != nil {
+		t.Fatalf("ListProductsWithSettings(OnlyActive=false) failed: %v", err)
+	}
+	if allTotal != 2 || len(allRows) != 2 {
+		t.Fatalf("expected 2 public products, total=%d len=%d", allTotal, len(allRows))
+	}
+	gotIDs := make(map[uint]bool, len(allRows))
+	for _, row := range allRows {
+		gotIDs[row.Product.ID] = true
+	}
+	if !gotIDs[activePublic.ID] || !gotIDs[inactivePublic.ID] || gotIDs[activeDedicated.ID] || gotIDs[inactiveDedicated.ID] {
+		t.Fatalf("expected only public products, got %+v", gotIDs)
+	}
+
+	gotPublic, err := repo.GetProductWithSettings(profile.ID, activePublic.ID)
+	if err != nil {
+		t.Fatalf("GetProductWithSettings(activePublic) failed: %v", err)
+	}
+	if gotPublic == nil || gotPublic.Product.ID != activePublic.ID {
+		t.Fatalf("expected active public product detail, got %+v", gotPublic)
+	}
+
+	gotDedicated, err := repo.GetProductWithSettings(profile.ID, activeDedicated.ID)
+	if err != nil {
+		t.Fatalf("GetProductWithSettings(activeDedicated) failed: %v", err)
+	}
+	if gotDedicated != nil {
+		t.Fatalf("expected nil for active dedicated_only product, got %+v", gotDedicated)
+	}
+
+	gotInactiveDedicated, err := repo.GetProductWithSettings(profile.ID, inactiveDedicated.ID)
+	if err != nil {
+		t.Fatalf("GetProductWithSettings(inactiveDedicated) failed: %v", err)
+	}
+	if gotInactiveDedicated != nil {
+		t.Fatalf("expected nil for inactive dedicated_only product, got %+v", gotInactiveDedicated)
 	}
 }

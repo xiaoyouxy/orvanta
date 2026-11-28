@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	resellercontract "github.com/dujiao-next/internal/modules/reseller/contract"
 	resellerdomain "github.com/dujiao-next/internal/modules/reseller/domain"
@@ -20,6 +21,7 @@ func (r *Store) ListProductsWithSettings(filter resellercontract.ProductSettingL
 	}
 	query := r.db.Model(&productdomain.Product{}).
 		Where("products.deleted_at IS NULL").
+		Where("products.catalog_visibility = ?", constants.ProductCatalogVisibilityPublic).
 		Preload("Category", "deleted_at IS NULL").
 		Preload("SKUs", func(db *gorm.DB) *gorm.DB {
 			db = db.Where("deleted_at IS NULL")
@@ -84,6 +86,7 @@ func (r *Store) GetProductWithSettings(resellerID, productID uint) (*resellercon
 			return db.Where("deleted_at IS NULL AND is_active = ?", true).Order("sort_order DESC, id ASC")
 		}).
 		Where("products.deleted_at IS NULL").
+		Where("products.catalog_visibility = ?", constants.ProductCatalogVisibilityPublic).
 		First(&product, productID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

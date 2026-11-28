@@ -3,6 +3,7 @@ package gormstore
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -749,5 +750,202 @@ func TestProductRepositoryListUpdatedAfterIncludesStockChanges(t *testing.T) {
 	}
 	if !got[skuChanged.ID] || !got[cardChanged.ID] || got[untouched.ID] {
 		t.Fatalf("unexpected incremental rows: sku=%v card=%v untouched=%v", got[skuChanged.ID], got[cardChanged.ID], got[untouched.ID])
+	}
+}
+
+func seedMixedVisibilityProducts(tb testing.TB, db *gorm.DB, publicCount, dedicatedCount int) {
+	tb.Helper()
+	total := publicCount + dedicatedCount
+	items := make([]productdomain.Product, 0, total)
+	baseTime := time.Now().Add(-time.Duration(total) * time.Second)
+	for i := 0; i < total; i++ {
+		visibility := constants.ProductCatalogVisibilityPublic
+		if i >= publicCount {
+			visibility = constants.ProductCatalogVisibilityDedicatedOnly
+		}
+		createdAt := baseTime.Add(time.Duration(i) * time.Second)
+		items = append(items, productdomain.Product{
+			CategoryID:        1,
+			Slug:              fmt.Sprintf("bench-vis-product-%04d", i),
+			TitleJSON:         jsonmap.JSON{"zh-CN": fmt.Sprintf("商品 %04d", i)},
+			PriceAmount:       money.FromDecimal(decimal.NewFromInt(100)),
+			PurchaseType:      constants.ProductPurchaseMember,
+			FulfillmentType:   constants.FulfillmentTypeManual,
+			CatalogVisibility: visibility,
+			IsActive:          true,
+			SortOrder:         total - i,
+			CreatedAt:         createdAt,
+			UpdatedAt:         createdAt,
+		})
+	}
+	if err := db.CreateInBatches(items, 200).Error; err != nil {
+		tb.Fatalf("seed mixed visibility products failed: %v", err)
+	}
+}
+
+func BenchmarkProductStoreListPublic(b *testing.B) {
+	dsn := fmt.Sprintf("file:product_store_bench_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		b.Fatalf("open sqlite failed: %v", err)
+	}
+	if err := db.AutoMigrate(&categorydomain.Category{}, &productdomain.Product{}, &productdomain.ProductSKU{}); err != nil {
+		b.Fatalf("migrate failed: %v", err)
+	}
+	defaultCategory := categorydomain.Category{
+		ID:       1,
+		Slug:     "bench-category",
+		NameJSON: jsonmap.JSON{"zh-CN": "bench"},
+		IsActive: true,
+	}
+	if err := db.Create(&defaultCategory).Error; err != nil {
+		b.Fatalf("seed category failed: %v", err)
+	}
+	seedMixedVisibilityProducts(b, db, 800, 200)
+	repo := NewProductStore(db)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rows, total, err := repo.List(productcontract.ListFilter{
+			Page:         1,
+			PageSize:     20,
+			OnlyActive:   true,
+			WithCategory: true,
+		})
+		if err != nil || total != 800 || len(rows) != 20 {
+			b.Fatalf("unexpected bench result: err=%v total=%d len=%d", err, total, len(rows))
+		}
+	}
+}
+
+func TestProductStoreListPublicCatalogVisibilityIndexPlan(t *testing.T) {
+	_, db := setupProductStoreTest(t)
+	seedMixedVisibilityProducts(t, db, 800, 200)
+
+	type queryPlanRow struct {
+		ID      int    `gorm:"column:id"`
+		Parent  int    `gorm:"column:parent"`
+		NotUsed int    `gorm:"column:notused"`
+		Detail  string `gorm:"column:detail"`
+	}
+
+	inspectPlan := func(phase, label, sqlQuery string, args ...interface{}) []string {
+		t.Helper()
+		var planRows []queryPlanRow
+		if err := db.Raw("EXPLAIN QUERY PLAN "+sqlQuery, args...).Scan(&planRows).Error; err != nil {
+			t.Fatalf("%s %s EXPLAIN QUERY PLAN failed: %v", phase, label, err)
+		}
+		details := make([]string, 0, len(planRows))
+		for _, row := range planRows {
+			details = append(details, row.Detail)
+		}
+		t.Logf("[%s] %s plan:\n  %s", phase, label, strings.Join(details, "\n  "))
+		return details
+	}
+
+	assertUsesIndex := func(phase, label string, details []string) {
+		t.Helper()
+		joined := strings.Join(details, " | ")
+		if strings.Contains(joined, "SCAN products") {
+			t.Fatalf("[%s] %s degraded to full table scan: %s", phase, label, joined)
+		}
+		if !strings.Contains(joined, "SEARCH products USING") {
+			t.Fatalf("[%s] %s did not use an index search on products: %s", phase, label, joined)
+		}
+	}
+
+	type indexListRow struct {
+		Name string `gorm:"column:name"`
+	}
+	var indexes []indexListRow
+	if err := db.Raw("PRAGMA index_list('products')").Scan(&indexes).Error; err != nil {
+		t.Fatalf("PRAGMA index_list failed: %v", err)
+	}
+	hasVisibilityIndex := false
+	for _, idx := range indexes {
+		if idx.Name == "idx_products_catalog_visibility" {
+			hasVisibilityIndex = true
+			break
+		}
+	}
+	if !hasVisibilityIndex {
+		t.Fatalf("expected idx_products_catalog_visibility on products, got %+v", indexes)
+	}
+
+	type capturedQuery struct {
+		sql  string
+		vars []interface{}
+	}
+	var captured []capturedQuery
+	captureDB := db.Session(&gorm.Session{})
+	if err := captureDB.Callback().Query().After("gorm:query").Register("capture_list_sql", func(tx *gorm.DB) {
+		if tx.Statement != nil && strings.Contains(tx.Statement.SQL.String(), "FROM `products`") {
+			varsCopy := append([]interface{}(nil), tx.Statement.Vars...)
+			captured = append(captured, capturedQuery{sql: tx.Statement.SQL.String(), vars: varsCopy})
+		}
+	}); err != nil {
+		t.Fatalf("register capture callback failed: %v", err)
+	}
+
+	repo := NewProductStore(captureDB)
+	rows, total, err := repo.List(productcontract.ListFilter{
+		Page:         1,
+		PageSize:     20,
+		OnlyActive:   true,
+		WithCategory: true,
+	})
+	if err != nil || total != 800 || len(rows) != 20 {
+		t.Fatalf("repo.List failed: err=%v total=%d len=%d", err, total, len(rows))
+	}
+	if len(captured) < 2 {
+		t.Fatalf("expected at least 2 product queries (count + select), got %d", len(captured))
+	}
+	countQuery, selectQuery := captured[0], captured[1]
+	captured = nil
+	syncRows, syncTotal, err := repo.List(productcontract.ListFilter{
+		Page:              1,
+		PageSize:          20,
+		CatalogVisibility: constants.ProductCatalogVisibilityPublic,
+		OnlyActive:        false,
+		WithCategory:      true,
+	})
+	if err != nil || syncTotal != 800 || len(syncRows) != 20 {
+		t.Fatalf("repo.List(sync public) failed: err=%v total=%d len=%d", err, syncTotal, len(syncRows))
+	}
+	if len(captured) < 2 {
+		t.Fatalf("expected at least 2 sync product queries, got %d", len(captured))
+	}
+	syncSelectQuery := captured[1]
+	dedicatedVars := append([]interface{}(nil), selectQuery.vars...)
+	for i, v := range dedicatedVars {
+		if s, ok := v.(string); ok && s == constants.ProductCatalogVisibilityPublic {
+			dedicatedVars[i] = constants.ProductCatalogVisibilityDedicatedOnly
+		}
+	}
+
+	for _, phase := range []string{"before_analyze", "after_analyze"} {
+		if phase == "after_analyze" {
+			if err := db.Exec("ANALYZE").Error; err != nil {
+				t.Fatalf("ANALYZE failed: %v", err)
+			}
+		}
+		countPlan := inspectPlan(phase, "count_public", countQuery.sql, countQuery.vars...)
+		selectPlan := inspectPlan(phase, "select_public", selectQuery.sql, selectQuery.vars...)
+		syncSelectPlan := inspectPlan(phase, "select_sync_public", syncSelectQuery.sql, syncSelectQuery.vars...)
+		dedicatedPlan := inspectPlan(phase, "select_dedicated", selectQuery.sql, dedicatedVars...)
+		if phase == "before_analyze" {
+			assertUsesIndex(phase, "count_public", countPlan)
+			assertUsesIndex(phase, "select_public", selectPlan)
+			assertUsesIndex(phase, "select_sync_public", syncSelectPlan)
+			if !strings.Contains(strings.Join(syncSelectPlan, " | "), "idx_products_catalog_visibility") {
+				t.Fatalf("[%s] select_sync_public expected idx_products_catalog_visibility, got %v", phase, syncSelectPlan)
+			}
+		} else {
+			assertUsesIndex(phase, "select_dedicated", dedicatedPlan)
+			if !strings.Contains(strings.Join(dedicatedPlan, " | "), "idx_products_catalog_visibility") {
+				t.Fatalf("[%s] select_dedicated expected idx_products_catalog_visibility, got %v", phase, dedicatedPlan)
+			}
+		}
 	}
 }
