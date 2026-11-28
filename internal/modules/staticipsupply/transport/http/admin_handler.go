@@ -1,0 +1,256 @@
+package staticipsupplyhttp
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
+	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
+	"github.com/dujiao-next/internal/platform/http/ginutil"
+	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/gin-gonic/gin"
+)
+
+const offerSyncTimeout = 45 * time.Second
+
+// AdminService defines the narrow application contract consumed by admin static IP supply endpoints.
+type AdminService interface {
+	ListProductLines() ([]domain.ProductLine, error)
+	GetProductLine(id uint) (*domain.ProductLine, error)
+	CreateProductLine(input contract.CreateProductLineInput) (*domain.ProductLine, error)
+	UpdateProductLine(input contract.UpdateProductLineInput) (*domain.ProductLine, error)
+	GetHotCountries() ([]string, error)
+	SaveHotCountries(countries []string) ([]string, error)
+	ListRoutes(filter contract.RouteListFilter) ([]contract.RouteAdminView, int64, error)
+	UpsertRoute(input contract.UpsertRouteInput) (*domain.SKURoute, error)
+	UpdateRoute(input contract.UpdateRouteInput) (*domain.SKURoute, error)
+	ResetRouteCircuit(routeID uint) (*domain.SKURoute, error)
+	SyncOffers(ctx context.Context, input contract.SyncOffersInput) (*contract.SyncOffersResult, error)
+}
+
+// AdminHandler serves admin static IP product line, hot-country, route, and offer sync endpoints.
+type AdminHandler struct {
+	service AdminService
+}
+
+// NewAdminHandler creates an admin static IP supply HTTP handler.
+func NewAdminHandler(service AdminService) *AdminHandler {
+	if service == nil {
+		panic("staticipsupply admin handler: service is nil")
+	}
+	return &AdminHandler{service: service}
+}
+
+func (h *AdminHandler) ListProductLines(c *gin.Context) {
+	items, err := h.service.ListProductLines()
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_fetch_failed")
+		return
+	}
+	response.Success(c, items)
+}
+
+func (h *AdminHandler) GetProductLine(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	line, err := h.service.GetProductLine(id)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_line_not_found")
+		return
+	}
+	response.Success(c, line)
+}
+
+func (h *AdminHandler) CreateProductLine(c *gin.Context) {
+	var req contract.CreateProductLineInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	line, err := h.service.CreateProductLine(req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_line_save_failed")
+		return
+	}
+	response.Success(c, line)
+}
+
+func (h *AdminHandler) UpdateProductLine(c *gin.Context) {
+	var req contract.UpdateProductLineInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	if rawID := strings.TrimSpace(c.Param("id")); rawID != "" {
+		id, err := ginutil.ParseParamUint(c, "id")
+		if err != nil {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+			return
+		}
+		req.ID = id
+	}
+	line, err := h.service.UpdateProductLine(req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_line_save_failed")
+		return
+	}
+	response.Success(c, line)
+}
+
+func (h *AdminHandler) GetHotCountries(c *gin.Context) {
+	countries, err := h.service.GetHotCountries()
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_fetch_failed")
+		return
+	}
+	response.Success(c, contract.HotCountriesConfig{Countries: countries})
+}
+
+func (h *AdminHandler) SaveHotCountries(c *gin.Context) {
+	var req contract.HotCountriesConfig
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	saved, err := h.service.SaveHotCountries(req.Countries)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_hot_countries_save_failed")
+		return
+	}
+	response.Success(c, contract.HotCountriesConfig{Countries: saved})
+}
+
+func (h *AdminHandler) ListRoutes(c *gin.Context) {
+	page, pageSize := ginutil.ParsePagination(c)
+	productLineID, ok := parseOptionalQueryUint(c, "product_line_id")
+	if !ok {
+		return
+	}
+	localSKUID, ok := parseOptionalQueryUint(c, "local_sku_id")
+	if !ok {
+		return
+	}
+	connectionID, ok := parseOptionalQueryUint(c, "connection_id")
+	if !ok {
+		return
+	}
+	items, total, err := h.service.ListRoutes(contract.RouteListFilter{
+		ProductLineID: productLineID,
+		LocalSKUID:    localSKUID,
+		ConnectionID:  connectionID,
+		RouteStatus:   strings.TrimSpace(c.Query("route_status")),
+		Page:          page,
+		PageSize:      pageSize,
+	})
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_fetch_failed")
+		return
+	}
+	response.SuccessWithPage(c, items, response.BuildPagination(page, pageSize, total))
+}
+
+func (h *AdminHandler) UpsertRoute(c *gin.Context) {
+	var req contract.UpsertRouteInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	route, err := h.service.UpsertRoute(req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_route_save_failed")
+		return
+	}
+	response.Success(c, route)
+}
+
+func (h *AdminHandler) UpdateRoute(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req contract.UpdateRouteInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	req.ID = id
+	route, err := h.service.UpdateRoute(req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_route_save_failed")
+		return
+	}
+	response.Success(c, route)
+}
+
+func (h *AdminHandler) ResetRouteCircuit(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	route, err := h.service.ResetRouteCircuit(id)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_route_save_failed")
+		return
+	}
+	response.Success(c, route)
+}
+
+func (h *AdminHandler) SyncOffers(c *gin.Context) {
+	var req contract.SyncOffersInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), offerSyncTimeout)
+	defer cancel()
+	result, err := h.service.SyncOffers(ctx, req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_offers_sync_failed")
+		return
+	}
+	response.Success(c, result)
+}
+
+func parseOptionalQueryUint(c *gin.Context, key string) (uint, bool) {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return 0, true
+	}
+	parsed, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return 0, false
+	}
+	return uint(parsed), true
+}
+
+func respondSupplyError(c *gin.Context, err error, fallbackKey string) {
+	switch {
+	case errors.Is(err, contract.ErrInvalidInput):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_invalid_input", err)
+	case errors.Is(err, contract.ErrProductLineCodeExists):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_line_code_exists", err)
+	case errors.Is(err, contract.ErrNotFound):
+		ginutil.RespondError(c, response.CodeNotFound, "error.static_ip_not_found", err)
+	case errors.Is(err, contract.ErrConnectionNotFound):
+		ginutil.RespondError(c, response.CodeNotFound, "error.static_ip_connection_not_found", err)
+	case errors.Is(err, contract.ErrConnectionUnsupported):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_connection_unsupported", err)
+	case errors.Is(err, contract.ErrConnectionInactive):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_import_connection", err)
+	case errors.Is(err, contract.ErrSKUHasNoProductLine):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_sku_mismatch", err)
+	case errors.Is(err, contract.ErrProductLineNotAvailable):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_line_unavailable", err)
+	default:
+		ginutil.RespondError(c, response.CodeInternal, fallbackKey, err)
+	}
+}

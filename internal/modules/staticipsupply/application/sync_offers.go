@@ -1,0 +1,446 @@
+package application
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/dujiao-next/internal/constants"
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
+	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/upstream"
+	"github.com/shopspring/decimal"
+)
+
+type preparedOfferSync struct {
+	line             domain.ProductLine
+	countryCode      string
+	cityCode         string
+	bandwidthMbps    int
+	durationDays     int
+	skuCode          string
+	renewSpecKey     string
+	providerOfferKey string
+	providerSpec     jsonmap.JSON
+	upstreamPrice    decimal.Decimal
+	upstreamCurrency string
+	stockMode        string
+	stockStatus      string
+	stockQuantity    int
+	localCost        decimal.Decimal
+	localRetail      decimal.Decimal
+}
+
+// SyncOffers pulls standardized offers from a supplier connection and synchronizes local SKUs and routes.
+// External supplier HTTP calls run strictly outside database transactions.
+func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput) (*contract.SyncOffersResult, error) {
+	if input.ConnectionID == 0 || s.providers == nil {
+		return nil, contract.ErrInvalidInput
+	}
+	conn, err := s.providers.EnsureStaticProxyConnection(input.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	if conn.Status != constants.ConnectionStatusActive || !conn.AllowNewPurchase {
+		return nil, contract.ErrConnectionInactive
+	}
+
+	lines, err := s.resolveSyncTargetLines(input)
+	if err != nil {
+		return nil, err
+	}
+	if len(lines) == 0 {
+		return nil, contract.ErrProductLineNotAvailable
+	}
+
+	rawOffers, err := s.providers.ListStaticOffers(ctx, input.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+
+	defaultPriority := input.DefaultPriority
+	if defaultPriority <= 0 {
+		defaultPriority = domain.DefaultRoutePriority
+	}
+	pricingMode := strings.ToLower(strings.TrimSpace(input.PricingMode))
+	if pricingMode != domain.PricingModeFixed {
+		pricingMode = domain.PricingModeAuto
+	}
+
+	result := &contract.SyncOffersResult{
+		ConnectionID: input.ConnectionID,
+		TotalOffers:  len(rawOffers),
+	}
+	prepared := make([]preparedOfferSync, 0, len(rawOffers))
+	seen := make(map[string]struct{}, len(rawOffers))
+	for _, offer := range rawOffers {
+		line, matched := matchOfferProductLine(lines, offer)
+		if !matched {
+			result.SkippedOffers++
+			continue
+		}
+		if offer.Package.DurationDays <= 0 {
+			result.SkippedOffers++
+			continue
+		}
+		countryCode := s.geo.NormalizeCountryCode(offer.Product.CountryCode, offer.Product.CountryName)
+		if countryCode == "" {
+			result.SkippedOffers++
+			continue
+		}
+		cityCode := s.geo.NormalizeCityCode(countryCode, offer.Product.CityCode, offer.Product.CityName)
+		bw := offer.Mbps
+		if bw < 0 {
+			bw = 0
+		}
+		renewSpecKey := domain.BuildRenewSpecKey(line.Code, countryCode, cityCode, bw)
+		skuCode := domain.BuildSKUCode(countryCode, cityCode, bw, offer.Package.DurationDays)
+		offerKey := buildProviderOfferKey(offer, countryCode, cityCode)
+		dedupKey := fmt.Sprintf("%d:%s:%s", line.ID, skuCode, offerKey)
+		if _, dup := seen[dedupKey]; dup {
+			continue
+		}
+		seen[dedupKey] = struct{}{}
+
+		upstreamPrice := resolveOfferUpstreamPrice(offer, conn.ExtraConfig)
+		upstreamCurrency := strings.ToUpper(strings.TrimSpace(offer.Product.Currency))
+		if upstreamCurrency == "" {
+			upstreamCurrency = "USD"
+		}
+		stockMode, stockStatus, stockQty := extractOfferStock(offer.Product.ProviderMeta)
+		localCost := ConvertCostPrice(upstreamPrice, conn.ExchangeRate)
+		localRetail := CalculateLocalPrice(upstreamPrice, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
+
+		prepared = append(prepared, preparedOfferSync{
+			line:             line,
+			countryCode:      countryCode,
+			cityCode:         cityCode,
+			bandwidthMbps:    bw,
+			durationDays:     offer.Package.DurationDays,
+			skuCode:          skuCode,
+			renewSpecKey:     renewSpecKey,
+			providerOfferKey: offerKey,
+			providerSpec:     buildProviderSpec(offer, countryCode, cityCode),
+			upstreamPrice:    upstreamPrice,
+			upstreamCurrency: upstreamCurrency,
+			stockMode:        stockMode,
+			stockStatus:      stockStatus,
+			stockQuantity:    stockQty,
+			localCost:        localCost,
+			localRetail:      localRetail,
+		})
+	}
+	result.MatchedOffers = len(prepared)
+	if len(prepared) == 0 {
+		return result, nil
+	}
+
+	syncedAt := s.now()
+	err = s.repo.WithinTransaction(func(tx contract.Repository) error {
+		for _, item := range prepared {
+			sku, err := tx.GetSKUByProductAndCode(item.line.LocalProductID, item.skuCode)
+			if err != nil {
+				return err
+			}
+			isNewSKU := false
+			if sku == nil {
+				isNewSKU = true
+				sku = &productdomain.ProductSKU{
+					ProductID: item.line.LocalProductID,
+					SKUCode:   item.skuCode,
+					SpecValuesJSON: jsonmap.JSON{
+						"country_code":   item.countryCode,
+						"city_code":      item.cityCode,
+						"bandwidth_mbps": item.bandwidthMbps,
+						"duration_days":  item.durationDays,
+						"renew_spec_key": item.renewSpecKey,
+						"pricing_mode":   pricingMode,
+					},
+					PriceAmount:      money.FromDecimal(item.localRetail),
+					CostPriceAmount:  money.FromDecimal(item.localCost),
+					ManualStockTotal: constants.ManualStockUnlimited,
+					IsActive:         true,
+				}
+				if err := tx.CreateSKU(sku); err != nil {
+					return err
+				}
+				result.CreatedSKUs++
+			}
+
+			route, err := tx.GetRouteByUniqueKey(sku.ID, input.ConnectionID, item.providerOfferKey)
+			if err != nil {
+				return err
+			}
+			if route == nil {
+				route = &domain.SKURoute{
+					LocalSKUID:       sku.ID,
+					ConnectionID:     input.ConnectionID,
+					ProviderOfferKey: item.providerOfferKey,
+					RenewSpecKey:     item.renewSpecKey,
+					ProviderSpecJSON: item.providerSpec,
+					UpstreamPrice:    money.FromDecimal(item.upstreamPrice),
+					UpstreamCurrency: item.upstreamCurrency,
+					StockMode:        item.stockMode,
+					StockStatus:      item.stockStatus,
+					StockQuantity:    item.stockQuantity,
+					Priority:         defaultPriority,
+					RouteStatus:      domain.RouteStatusActive,
+					LastSyncedAt:     &syncedAt,
+				}
+				if err := tx.CreateRoute(route); err != nil {
+					return err
+				}
+				result.CreatedRoutes++
+			} else {
+				route.RenewSpecKey = item.renewSpecKey
+				route.ProviderSpecJSON = item.providerSpec
+				route.UpstreamPrice = money.FromDecimal(item.upstreamPrice)
+				route.UpstreamCurrency = item.upstreamCurrency
+				route.StockMode = item.stockMode
+				route.StockStatus = item.stockStatus
+				route.StockQuantity = item.stockQuantity
+				route.LastSyncedAt = &syncedAt
+				if err := tx.UpdateRoute(route); err != nil {
+					return err
+				}
+				result.UpdatedRoutes++
+			}
+
+			// Single primary anchor pricing rule (R7):
+			// Only the highest-priority active route updates an auto-priced SKU;
+			// backup routes and fixed-price SKUs never overwrite retail price and pause on negative margin.
+			routesForSKU, err := tx.ListRoutesBySKUID(sku.ID)
+			if err != nil {
+				return err
+			}
+			var primaryActiveID uint
+			for _, candidate := range routesForSKU {
+				if candidate.RouteStatus == domain.RouteStatusActive {
+					primaryActiveID = candidate.ID
+					break
+				}
+			}
+			skuPricingMode := strings.ToLower(readJSONString(sku.SpecValuesJSON, "pricing_mode"))
+			if skuPricingMode == "" {
+				skuPricingMode = domain.PricingModeAuto
+			}
+
+			if !isNewSKU && route.ID == primaryActiveID && skuPricingMode == domain.PricingModeAuto && item.localRetail.GreaterThan(decimal.Zero) {
+				sku.PriceAmount = money.FromDecimal(item.localRetail)
+				sku.CostPriceAmount = money.FromDecimal(item.localCost)
+				if sku.SpecValuesJSON == nil {
+					sku.SpecValuesJSON = jsonmap.JSON{}
+				}
+				sku.SpecValuesJSON["renew_spec_key"] = item.renewSpecKey
+				if err := tx.UpdateSKU(sku); err != nil {
+					return err
+				}
+				result.UpdatedSKUs++
+			} else if route.ID != primaryActiveID || skuPricingMode == domain.PricingModeFixed {
+				if sku.PriceAmount.Decimal.GreaterThan(decimal.Zero) && item.localCost.GreaterThan(sku.PriceAmount.Decimal) && route.RouteStatus == domain.RouteStatusActive {
+					route.RouteStatus = domain.RouteStatusPaused
+					if err := tx.UpdateRoute(route); err != nil {
+						return err
+					}
+					result.PausedNegativeMargin++
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (s *Service) resolveSyncTargetLines(input contract.SyncOffersInput) ([]domain.ProductLine, error) {
+	if input.ProductLineID > 0 {
+		line, err := s.repo.GetProductLineByID(input.ProductLineID)
+		if err != nil {
+			return nil, err
+		}
+		if line == nil {
+			return nil, contract.ErrNotFound
+		}
+		return []domain.ProductLine{*line}, nil
+	}
+	if code := strings.ToLower(strings.TrimSpace(input.ProductLineCode)); code != "" {
+		line, err := s.repo.GetProductLineByCode(code)
+		if err != nil {
+			return nil, err
+		}
+		if line == nil {
+			return nil, contract.ErrNotFound
+		}
+		return []domain.ProductLine{*line}, nil
+	}
+	all, err := s.repo.ListProductLines()
+	if err != nil {
+		return nil, err
+	}
+	active := make([]domain.ProductLine, 0, len(all))
+	for _, line := range all {
+		if line.Status == domain.ProductLineStatusActive {
+			active = append(active, line)
+		}
+	}
+	return active, nil
+}
+
+func matchOfferProductLine(lines []domain.ProductLine, offer upstream.StaticProxyOffer) (domain.ProductLine, bool) {
+	offerCategory := domain.NormalizeProxyCategory(offer.Product.ProxyType)
+	if offerCategory == "" {
+		offerCategory = domain.NormalizeProxyCategory(offer.Package.Type)
+	}
+	var fallback *domain.ProductLine
+	for i := range lines {
+		line := &lines[i]
+		if offerCategory != "" && line.ProxyCategory != offerCategory {
+			continue
+		}
+		if nativeFilter, hasNative := readJSONInt(line.CapabilityContract, "native_type"); hasNative {
+			if nativeFilter == offer.NativeType {
+				return *line, true
+			}
+			continue
+		}
+		if fallback == nil {
+			fallback = line
+		}
+	}
+	if fallback != nil {
+		return *fallback, true
+	}
+	return domain.ProductLine{}, false
+}
+
+func buildProviderOfferKey(offer upstream.StaticProxyOffer, countryCode, cityCode string) string {
+	if explicit := readJSONString(offer.Product.ProviderMeta, "offer_key", "provider_offer_key"); explicit != "" {
+		return explicit
+	}
+	proxyType := strings.ToLower(strings.TrimSpace(offer.Product.ProxyType))
+	if proxyType == "" {
+		proxyType = strings.ToLower(strings.TrimSpace(offer.Package.Type))
+	}
+	parts := []string{
+		proxyType,
+		strings.ToUpper(strings.TrimSpace(offer.Product.AreaCode)),
+		countryCode,
+		cityCode,
+		strings.TrimSpace(offer.Package.ID),
+		strconv.Itoa(offer.NativeType),
+		strconv.Itoa(offer.Mbps),
+	}
+	return strings.Join(parts, ":")
+}
+
+func buildProviderSpec(offer upstream.StaticProxyOffer, countryCode, cityCode string) jsonmap.JSON {
+	spec := cloneJSONMap(offer.Product.ProviderMeta)
+	if offer.Product.ProxyType != "" {
+		spec["proxy_type"] = offer.Product.ProxyType
+	}
+	if offer.Product.AreaCode != "" {
+		spec["area_code"] = offer.Product.AreaCode
+	}
+	if offer.Product.AreaName != "" {
+		spec["area_name"] = offer.Product.AreaName
+	}
+	if offer.Product.CountryCode != "" {
+		spec["country_code"] = offer.Product.CountryCode
+	} else {
+		spec["country_code"] = countryCode
+	}
+	if offer.Product.CountryName != "" {
+		spec["country_name"] = offer.Product.CountryName
+	}
+	if offer.Product.CityCode != "" {
+		spec["city_code"] = offer.Product.CityCode
+	} else {
+		spec["city_code"] = cityCode
+	}
+	if offer.Product.CityName != "" {
+		spec["city_name"] = offer.Product.CityName
+	}
+	if offer.Product.ID != "" {
+		spec["upstream_product_id"] = offer.Product.ID
+	}
+	if offer.Product.Protocol != "" {
+		spec["protocol"] = offer.Product.Protocol
+	}
+	if offer.Package.ID != "" {
+		spec["setmeal_id"] = offer.Package.ID
+	}
+	spec["duration_days"] = offer.Package.DurationDays
+	spec["native_type"] = offer.NativeType
+	spec["mbps"] = offer.Mbps
+	return spec
+}
+
+func resolveOfferUpstreamPrice(offer upstream.StaticProxyOffer, extraConfig jsonmap.JSON) decimal.Decimal {
+	base, err := decimal.NewFromString(strings.TrimSpace(offer.Product.Price))
+	if err != nil || base.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero
+	}
+	if strings.EqualFold(strings.TrimSpace(offer.QuoteBasis), "package") {
+		return base.Round(roundScale)
+	}
+	if offer.Package.DurationDays <= 0 || offer.Package.DurationDays == 30 {
+		return base.Round(roundScale)
+	}
+	multiplier := decimal.NewFromInt(int64(offer.Package.DurationDays)).Div(decimal.NewFromInt(30))
+	if pricingCfg, ok := extraConfig["static_ip_pricing"].(map[string]any); ok {
+		if mults, ok := pricingCfg["duration_multipliers"].(map[string]any); ok {
+			if rawVal, exists := mults[strconv.Itoa(offer.Package.DurationDays)]; exists {
+				if parsed, ok := parseDecimalAny(rawVal); ok && parsed.GreaterThan(decimal.Zero) {
+					multiplier = parsed
+				}
+			}
+		}
+	}
+	return base.Mul(multiplier).Round(roundScale)
+}
+
+func extractOfferStock(meta jsonmap.JSON) (mode string, status string, quantity int) {
+	mode = domain.NormalizeStockMode(readJSONString(meta, "stock_mode"))
+	status = domain.NormalizeStockStatus(readJSONString(meta, "stock_status"))
+	quantity = -1
+	if qty, ok := readJSONInt(meta, "stock_quantity"); ok {
+		quantity = qty
+		if mode == domain.StockModeUnknown {
+			mode = domain.StockModeExact
+		}
+		if status == domain.StockStatusUnknown {
+			switch {
+			case qty == 0:
+				status = domain.StockStatusOutOfStock
+			case qty > 0 && qty <= 5:
+				status = domain.StockStatusLowStock
+			case qty > 5:
+				status = domain.StockStatusInStock
+			}
+		}
+	}
+	return mode, status, quantity
+}
+
+func parseDecimalAny(raw any) (decimal.Decimal, bool) {
+	switch v := raw.(type) {
+	case float64:
+		return decimal.NewFromFloat(v), true
+	case int:
+		return decimal.NewFromInt(int64(v)), true
+	case int64:
+		return decimal.NewFromInt(v), true
+	case string:
+		d, err := decimal.NewFromString(strings.TrimSpace(v))
+		if err == nil {
+			return d, true
+		}
+	}
+	return decimal.Zero, false
+}

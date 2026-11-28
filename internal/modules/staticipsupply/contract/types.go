@@ -1,0 +1,246 @@
+package contract
+
+import (
+	"time"
+
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/shopspring/decimal"
+)
+
+// ConnectionSummary is the minimal supplier connection metadata needed for routing, sync, and pricing.
+type ConnectionSummary struct {
+	ID                 uint
+	Name               string
+	Protocol           string
+	Status             string
+	ExchangeRate       decimal.Decimal
+	PriceMarkupPercent decimal.Decimal
+	PriceRoundingMode  string
+	AllowNewPurchase   bool
+	AllowRenew         bool
+	ExtraConfig        jsonmap.JSON
+}
+
+// ProductSnapshot carries the product fields needed to render the storefront static IP catalog.
+type ProductSnapshot struct {
+	ID                  uint
+	IsActive            bool
+	PurchaseType        string
+	MinPurchaseQuantity int
+	MaxPurchaseQuantity int
+	WholesalePrices     productdomain.WholesalePriceTiers
+}
+
+// ProductLineWithProduct pairs a product line with its dedicated hidden product snapshot.
+type ProductLineWithProduct struct {
+	Line    domain.ProductLine
+	Product ProductSnapshot
+}
+
+// CreateProductLineInput specifies fields for creating a static IP product line and its dedicated hidden product.
+type CreateProductLineInput struct {
+	Code               string       `json:"code"`
+	ProxyCategory      string       `json:"proxy_category"`
+	Name               jsonmap.JSON `json:"name"`
+	Description        jsonmap.JSON `json:"description"`
+	CapabilityContract jsonmap.JSON `json:"capability_contract"`
+	Status             string       `json:"status"`
+	SortOrder          int          `json:"sort_order"`
+	CategoryID         uint         `json:"category_id"`
+}
+
+// UpdateProductLineInput specifies mutable fields for an existing static IP product line.
+type UpdateProductLineInput struct {
+	ID                 uint         `json:"id"`
+	ProxyCategory      *string      `json:"proxy_category,omitempty"`
+	Name               jsonmap.JSON `json:"name,omitempty"`
+	Description        jsonmap.JSON `json:"description,omitempty"`
+	CapabilityContract jsonmap.JSON `json:"capability_contract,omitempty"`
+	Status             *string      `json:"status,omitempty"`
+	SortOrder          *int         `json:"sort_order,omitempty"`
+}
+
+// HotCountriesConfig stores ordered ISO-3166 country codes pinned as hot countries in storefront.
+type HotCountriesConfig struct {
+	Countries []string `json:"countries"`
+}
+
+// RouteListFilter filters admin SKU route queries.
+type RouteListFilter struct {
+	ProductLineID uint
+	LocalSKUID    uint
+	ConnectionID  uint
+	RouteStatus   string
+	Page          int
+	PageSize      int
+}
+
+// RouteAdminView enriches a SKURoute with local SKU and connection metadata for admin management.
+type RouteAdminView struct {
+	domain.SKURoute
+	ProductLineID   uint         `json:"product_line_id"`
+	ProductLineCode string       `json:"product_line_code,omitempty"`
+	LocalProductID  uint         `json:"local_product_id"`
+	SKUCode         string       `json:"sku_code,omitempty"`
+	LocalPrice      money.Amount `json:"local_price"`
+	ConnectionName  string       `json:"connection_name,omitempty"`
+	ProviderName    string       `json:"provider_protocol,omitempty"`
+}
+
+// UpsertRouteInput creates or updates a route binding for a local static IP SKU.
+type UpsertRouteInput struct {
+	ID               uint             `json:"id,omitempty"`
+	LocalSKUID       uint             `json:"local_sku_id"`
+	ConnectionID     uint             `json:"connection_id"`
+	ProviderOfferKey string           `json:"provider_offer_key"`
+	RenewSpecKey     string           `json:"renew_spec_key,omitempty"`
+	ProviderSpec     jsonmap.JSON     `json:"provider_spec"`
+	UpstreamPrice    *decimal.Decimal `json:"upstream_price,omitempty"`
+	UpstreamCurrency string           `json:"upstream_currency,omitempty"`
+	StockMode        string           `json:"stock_mode,omitempty"`
+	StockStatus      string           `json:"stock_status,omitempty"`
+	StockQuantity    *int             `json:"stock_quantity,omitempty"`
+	Priority         *int             `json:"priority,omitempty"`
+	RouteStatus      string           `json:"route_status,omitempty"`
+}
+
+// UpdateRouteInput updates operational attributes of an existing route.
+type UpdateRouteInput struct {
+	ID               uint             `json:"id"`
+	Priority         *int             `json:"priority,omitempty"`
+	RouteStatus      *string          `json:"route_status,omitempty"`
+	UpstreamPrice    *decimal.Decimal `json:"upstream_price,omitempty"`
+	UpstreamCurrency *string          `json:"upstream_currency,omitempty"`
+	StockMode        *string          `json:"stock_mode,omitempty"`
+	StockStatus      *string          `json:"stock_status,omitempty"`
+	StockQuantity    *int             `json:"stock_quantity,omitempty"`
+	ProviderSpec     jsonmap.JSON     `json:"provider_spec,omitempty"`
+	RenewSpecKey     *string          `json:"renew_spec_key,omitempty"`
+	ResetCircuit     bool             `json:"reset_circuit,omitempty"`
+}
+
+// SyncOffersInput configures a supplier offer synchronization run.
+type SyncOffersInput struct {
+	ConnectionID    uint   `json:"connection_id"`
+	ProductLineID   uint   `json:"product_line_id,omitempty"`
+	ProductLineCode string `json:"product_line_code,omitempty"`
+	DefaultPriority int    `json:"default_priority,omitempty"`
+	PricingMode     string `json:"pricing_mode,omitempty"`
+}
+
+// SyncOffersResult reports counts produced by SyncOffers.
+type SyncOffersResult struct {
+	ConnectionID         uint `json:"connection_id"`
+	TotalOffers          int  `json:"total_offers"`
+	MatchedOffers        int  `json:"matched_offers"`
+	SkippedOffers        int  `json:"skipped_offers"`
+	CreatedSKUs          int  `json:"created_skus"`
+	UpdatedSKUs          int  `json:"updated_skus"`
+	CreatedRoutes        int  `json:"created_routes"`
+	UpdatedRoutes        int  `json:"updated_routes"`
+	PausedNegativeMargin int  `json:"paused_negative_margin"`
+}
+
+// PurchaseRouteSpec is the resolved upstream route returned for new static IP purchases.
+type PurchaseRouteSpec struct {
+	RouteID          uint         `json:"route_id"`
+	LocalProductID   uint         `json:"local_product_id"`
+	LocalSKUID       uint         `json:"local_sku_id"`
+	ProductLineID    uint         `json:"product_line_id"`
+	ProductLineCode  string       `json:"product_line_code"`
+	ConnectionID     uint         `json:"connection_id"`
+	ProviderOfferKey string       `json:"provider_offer_key"`
+	RenewSpecKey     string       `json:"renew_spec_key"`
+	UpstreamSpec     jsonmap.JSON `json:"upstream_spec"`
+}
+
+// CatalogQueryOptions carries optional authenticated storefront user context for member pricing.
+type CatalogQueryOptions struct {
+	UserID        uint
+	MemberLevelID uint
+	Now           time.Time
+}
+
+// PublicCatalog is the storefront-safe aggregated static IP catalog response.
+type PublicCatalog struct {
+	Currency     string              `json:"currency"`
+	HotCountries []string            `json:"hot_countries"`
+	Regions      []PublicRegion      `json:"regions"`
+	ProductLines []PublicProductLine `json:"product_lines"`
+}
+
+// PublicRegion represents a standard geographic region tab.
+type PublicRegion struct {
+	Code      string       `json:"code"`
+	Name      jsonmap.JSON `json:"name"`
+	SortOrder int          `json:"sort_order"`
+}
+
+// PublicProductLine represents an active customer-facing static IP capability line.
+type PublicProductLine struct {
+	ID                  uint            `json:"id"`
+	Code                string          `json:"code"`
+	LocalProductID      uint            `json:"local_product_id"`
+	ProxyCategory       string          `json:"proxy_category"`
+	Name                jsonmap.JSON    `json:"name"`
+	Description         jsonmap.JSON    `json:"description,omitempty"`
+	CapabilityContract  jsonmap.JSON    `json:"capability_contract"`
+	PurchaseType        string          `json:"purchase_type"`
+	MinPurchaseQuantity int             `json:"min_purchase_quantity"`
+	MaxPurchaseQuantity int             `json:"max_purchase_quantity"`
+	SortOrder           int             `json:"sort_order"`
+	Countries           []PublicCountry `json:"countries"`
+}
+
+// PublicCountry aggregates cities under one country within a product line.
+type PublicCountry struct {
+	Code            string        `json:"code"`
+	RegionCode      string        `json:"region_code"`
+	Name            jsonmap.JSON  `json:"name"`
+	IsHot           bool          `json:"is_hot"`
+	Available       bool          `json:"available"`
+	MinMonthlyPrice *money.Amount `json:"min_monthly_price,omitempty"`
+	SortOrder       int           `json:"sort_order"`
+	Cities          []PublicCity  `json:"cities"`
+}
+
+// PublicCity aggregates buyable duration/bandwidth SKU options for one city.
+type PublicCity struct {
+	Code            string            `json:"code"`
+	Name            jsonmap.JSON      `json:"name"`
+	Available       bool              `json:"available"`
+	StockStatus     string            `json:"stock_status"`
+	MinMonthlyPrice *money.Amount     `json:"min_monthly_price,omitempty"`
+	SortOrder       int               `json:"sort_order"`
+	SKUs            []PublicSKUOption `json:"skus"`
+}
+
+// PublicSKUOption is a storefront-safe buyable leaf SKU; it never exposes provider identity or cost.
+type PublicSKUOption struct {
+	LocalProductID  uint                `json:"local_product_id"`
+	LocalSKUID      uint                `json:"local_sku_id"`
+	SKUCode         string              `json:"sku_code"`
+	BandwidthMbps   int                 `json:"bandwidth_mbps"`
+	DurationDays    int                 `json:"duration_days"`
+	UnitPrice       money.Amount        `json:"unit_price"`
+	OriginalPrice   *money.Amount       `json:"original_price,omitempty"`
+	MemberPrice     *money.Amount       `json:"member_price,omitempty"`
+	MonthlyAvgPrice money.Amount        `json:"monthly_avg_price"`
+	Available       bool                `json:"available"`
+	StockStatus     string              `json:"stock_status"`
+	WholesaleTiers  []WholesaleTierView `json:"wholesale_tiers,omitempty"`
+}
+
+// WholesaleTierView describes a single wholesale quantity price break for a SKU.
+type WholesaleTierView struct {
+	MinQuantity int          `json:"min_quantity"`
+	UnitPrice   money.Amount `json:"unit_price"`
+}
+
+// MemberPriceResolver computes per-SKU member/exclusive prices in memory from a preloaded batch.
+type MemberPriceResolver interface {
+	Resolve(productID, skuID uint, basePrice decimal.Decimal) (resolved decimal.Decimal, hit bool)
+}

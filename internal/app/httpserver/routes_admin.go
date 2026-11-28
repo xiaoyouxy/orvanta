@@ -38,6 +38,7 @@ import (
 	settingstransport "github.com/dujiao-next/internal/modules/settings/transport/http"
 	siteconnectiontransport "github.com/dujiao-next/internal/modules/siteconnection/transport/http"
 	staticiptransport "github.com/dujiao-next/internal/modules/staticip/transport/http"
+	staticipsupplytransport "github.com/dujiao-next/internal/modules/staticipsupply/transport/http"
 	broadcasthttp "github.com/dujiao-next/internal/modules/telegram/broadcast/transport/http"
 	uploadtransport "github.com/dujiao-next/internal/modules/upload/transport/http"
 	wallettransport "github.com/dujiao-next/internal/modules/wallet/transport/http"
@@ -202,6 +203,7 @@ func registerAdminRoutes(
 
 	// 静态 IP 选品、SKU 绑定与实例管理
 	staticiptransport.RegisterAdminRoutes(authorized, staticiptransport.NewAdminHandler(c.StaticIPService))
+	staticipsupplytransport.RegisterAdminRoutes(authorized, staticipsupplytransport.NewAdminHandler(c.StaticIPSupplyService))
 
 	// 对账管理
 	reconciliationtransport.RegisterAdminRoutes(paymentProtected, reconciliationtransport.NewAdminHandler(c.ReconciliationService))

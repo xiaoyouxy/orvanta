@@ -78,6 +78,8 @@ import (
 	sitemapapp "github.com/dujiao-next/internal/modules/sitemap/application"
 	staticipapp "github.com/dujiao-next/internal/modules/staticip/application"
 	staticipgormstore "github.com/dujiao-next/internal/modules/staticip/infrastructure/gormstore"
+	staticipsupplyapp "github.com/dujiao-next/internal/modules/staticipsupply/application"
+	staticipsupplygormstore "github.com/dujiao-next/internal/modules/staticipsupply/infrastructure/gormstore"
 	broadcastapp "github.com/dujiao-next/internal/modules/telegram/broadcast/application"
 	broadcastcontract "github.com/dujiao-next/internal/modules/telegram/broadcast/contract"
 	uploadapp "github.com/dujiao-next/internal/modules/upload/application"
@@ -128,6 +130,7 @@ type Container struct {
 	SKUMappingRepo         *mappinggormstore.SKUMappingStore
 	ProcurementOrderRepo   *procurementgormstore.Store
 	StaticIPRepo           *staticipgormstore.Store
+	StaticIPSupplyRepo     *staticipsupplygormstore.Store
 	DownstreamOrderRefRepo downstreamcallbackcontract.Repository
 	ReconciliationJobRepo  reconciliationcontract.JobRepository
 	ReconciliationItemRepo reconciliationcontract.ItemRepository
@@ -193,6 +196,7 @@ type Container struct {
 	ProductMappingService         *mappingapp.Service
 	ProcurementOrderService       *procurementapp.Service
 	StaticIPService               *staticipapp.Service
+	StaticIPSupplyService         *staticipsupplyapp.Service
 	DownstreamCallbackService     *downstreamcallbackapp.Service
 	ReconciliationService         *reconciliationapp.Service
 	ChannelClientService          *channelclientapp.Service

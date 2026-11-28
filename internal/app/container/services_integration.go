@@ -2,6 +2,7 @@ package container
 
 import (
 	catalogmappingbootstrap "github.com/dujiao-next/internal/bootstrap/catalogmapping"
+	staticipsupplybootstrap "github.com/dujiao-next/internal/bootstrap/staticipsupply"
 	telegrambroadcast "github.com/dujiao-next/internal/bootstrap/telegrambroadcast"
 	"github.com/dujiao-next/internal/logger"
 	apicredentialapp "github.com/dujiao-next/internal/modules/apicredential/application"
@@ -143,6 +144,21 @@ func (c *Container) initIntegrationServices() {
 			DefaultEmailConfig: c.Config.Email,
 		}),
 	})
+	staticIPSupplyService, err := staticipsupplybootstrap.New(staticipsupplybootstrap.Dependencies{
+		Repository:       c.StaticIPSupplyRepo,
+		Settings:         c.SettingRepo,
+		CurrencyProvider: c.SettingService,
+		Connections:      c.SiteConnectionService,
+		ConnectionRepo:   c.SiteConnectionRepo,
+		MemberLevels:     c.MemberLevelRepo,
+		LevelPrices:      c.MemberLevelPriceRepo,
+		UserPrices:       c.UserProductPriceRepo,
+	})
+	if err != nil {
+		logger.Errorw("provider_init_static_ip_supply_failed", "error", err)
+		panic(err)
+	}
+	c.StaticIPSupplyService = staticIPSupplyService
 	c.ProcurementOrderService = procurementapp.NewService(procurementapp.Options{
 		Repository:         c.ProcurementOrderRepo,
 		Orders:             procurementorder.New(c.OrderStore),

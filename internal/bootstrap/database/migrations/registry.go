@@ -38,6 +38,7 @@ import (
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	staticipdomain "github.com/dujiao-next/internal/modules/staticip/domain"
+	staticipsupplydomain "github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	broadcastdomain "github.com/dujiao-next/internal/modules/telegram/broadcast/domain"
 	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
 )
@@ -94,6 +95,8 @@ func AutoMigrate() error {
 		&staticipdomain.Instance{},
 		&staticipdomain.RenewPlan{},
 		&staticipdomain.Operation{},
+		&staticipsupplydomain.ProductLine{},
+		&staticipsupplydomain.SKURoute{},
 		&downstreamcallbackdomain.OrderRef{},
 		&reconciliationdomain.Job{},
 		&reconciliationdomain.Item{},

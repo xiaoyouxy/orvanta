@@ -1,0 +1,388 @@
+{
+  "regions": [
+    {
+      "code": "NA",
+      "sort_order": 10,
+      "name": { "zh-CN": "北美", "zh-TW": "北美", "en-US": "North America" }
+    },
+    {
+      "code": "AP",
+      "sort_order": 20,
+      "name": { "zh-CN": "亚太", "zh-TW": "亞太", "en-US": "Asia-Pacific" }
+    },
+    {
+      "code": "EU",
+      "sort_order": 30,
+      "name": { "zh-CN": "欧洲", "zh-TW": "歐洲", "en-US": "Europe" }
+    },
+    {
+      "code": "SA",
+      "sort_order": 40,
+      "name": { "zh-CN": "南美", "zh-TW": "南美", "en-US": "South America" }
+    },
+    {
+      "code": "ME",
+      "sort_order": 50,
+      "name": { "zh-CN": "中东", "zh-TW": "中東", "en-US": "Middle East" }
+    },
+    {
+      "code": "AF",
+      "sort_order": 60,
+      "name": { "zh-CN": "非洲", "zh-TW": "非洲", "en-US": "Africa" }
+    },
+    {
+      "code": "OTHER",
+      "sort_order": 999,
+      "name": { "zh-CN": "其他地区", "zh-TW": "其他地區", "en-US": "Other" }
+    }
+  ],
+  "default_random_city": {
+    "code": "RANDOM",
+    "sort_order": 0,
+    "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" }
+  },
+  "countries": [
+    {
+      "code": "US",
+      "region_code": "NA",
+      "sort_order": 10,
+      "aliases": ["USA", "UNITED STATES"],
+      "name": { "zh-CN": "美国", "zh-TW": "美國", "en-US": "United States" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY", "DEFAULT"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "LAX", "sort_order": 10, "aliases": ["LA", "LOSANGELES", "LOS ANGELES", "洛杉矶"], "name": { "zh-CN": "洛杉矶", "zh-TW": "洛杉磯", "en-US": "Los Angeles" } },
+        { "code": "NYC", "sort_order": 20, "aliases": ["NY", "NEWYORK", "NEW YORK", "纽约"], "name": { "zh-CN": "纽约", "zh-TW": "紐約", "en-US": "New York" } },
+        { "code": "SJC", "sort_order": 30, "aliases": ["SANJOSE", "SAN JOSE", "圣何塞"], "name": { "zh-CN": "圣何塞", "zh-TW": "聖荷西", "en-US": "San Jose" } },
+        { "code": "IAD", "sort_order": 40, "aliases": ["VA", "VIRGINIA", "ASHBURN", "弗吉尼亚", "阿什本"], "name": { "zh-CN": "弗吉尼亚", "zh-TW": "維吉尼亞", "en-US": "Virginia" } },
+        { "code": "CHI", "sort_order": 50, "aliases": ["ORD", "CHICAGO", "芝加哥"], "name": { "zh-CN": "芝加哥", "zh-TW": "芝加哥", "en-US": "Chicago" } },
+        { "code": "DAL", "sort_order": 60, "aliases": ["DFW", "DALLAS", "达拉斯"], "name": { "zh-CN": "达拉斯", "zh-TW": "達拉斯", "en-US": "Dallas" } },
+        { "code": "MIA", "sort_order": 70, "aliases": ["MIAMI", "迈阿密"], "name": { "zh-CN": "迈阿密", "zh-TW": "邁阿密", "en-US": "Miami" } },
+        { "code": "SEA", "sort_order": 80, "aliases": ["SEATTLE", "西雅图"], "name": { "zh-CN": "西雅图", "zh-TW": "西雅圖", "en-US": "Seattle" } },
+        { "code": "ATL", "sort_order": 90, "aliases": ["ATLANTA", "亚特兰大"], "name": { "zh-CN": "亚特兰大", "zh-TW": "亞特蘭大", "en-US": "Atlanta" } },
+        { "code": "PHX", "sort_order": 100, "aliases": ["PHOENIX", "凤凰城"], "name": { "zh-CN": "凤凰城", "zh-TW": "鳳凰城", "en-US": "Phoenix" } },
+        { "code": "DEN", "sort_order": 110, "aliases": ["DENVER", "丹佛"], "name": { "zh-CN": "丹佛", "zh-TW": "丹佛", "en-US": "Denver" } },
+        { "code": "LAS", "sort_order": 120, "aliases": ["LASVEGAS", "LAS VEGAS", "拉斯维加斯"], "name": { "zh-CN": "拉斯维加斯", "zh-TW": "拉斯維加斯", "en-US": "Las Vegas" } },
+        { "code": "HOU", "sort_order": 130, "aliases": ["HOUSTON", "休斯顿"], "name": { "zh-CN": "休斯顿", "zh-TW": "休士頓", "en-US": "Houston" } },
+        { "code": "SFO", "sort_order": 140, "aliases": ["SANFRANCISCO", "SAN FRANCISCO", "旧金山"], "name": { "zh-CN": "旧金山", "zh-TW": "舊金山", "en-US": "San Francisco" } },
+        { "code": "BOS", "sort_order": 150, "aliases": ["BOSTON", "波士顿"], "name": { "zh-CN": "波士顿", "zh-TW": "波士頓", "en-US": "Boston" } }
+      ]
+    },
+    {
+      "code": "CA",
+      "region_code": "NA",
+      "sort_order": 20,
+      "aliases": ["CAN", "CANADA"],
+      "name": { "zh-CN": "加拿大", "zh-TW": "加拿大", "en-US": "Canada" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "TOR", "sort_order": 10, "aliases": ["YYZ", "TORONTO", "多伦多"], "name": { "zh-CN": "多伦多", "zh-TW": "多倫多", "en-US": "Toronto" } },
+        { "code": "YVR", "sort_order": 20, "aliases": ["VANCOUVER", "温哥华"], "name": { "zh-CN": "温哥华", "zh-TW": "溫哥華", "en-US": "Vancouver" } },
+        { "code": "YUL", "sort_order": 30, "aliases": ["MONTREAL", "蒙特利尔"], "name": { "zh-CN": "蒙特利尔", "zh-TW": "蒙特婁", "en-US": "Montreal" } }
+      ]
+    },
+    {
+      "code": "MX",
+      "region_code": "NA",
+      "sort_order": 30,
+      "aliases": ["MEX", "MEXICO"],
+      "name": { "zh-CN": "墨西哥", "zh-TW": "墨西哥", "en-US": "Mexico" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "MEX", "sort_order": 10, "aliases": ["MEXICOCITY", "MEXICO CITY", "墨西哥城"], "name": { "zh-CN": "墨西哥城", "zh-TW": "墨西哥城", "en-US": "Mexico City" } }
+      ]
+    },
+    {
+      "code": "JP",
+      "region_code": "AP",
+      "sort_order": 40,
+      "aliases": ["JPN", "JAPAN"],
+      "name": { "zh-CN": "日本", "zh-TW": "日本", "en-US": "Japan" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "TYO", "sort_order": 10, "aliases": ["TOKYO", "TOK", "东京"], "name": { "zh-CN": "东京", "zh-TW": "東京", "en-US": "Tokyo" } },
+        { "code": "OSA", "sort_order": 20, "aliases": ["OSAKA", "大阪"], "name": { "zh-CN": "大阪", "zh-TW": "大阪", "en-US": "Osaka" } }
+      ]
+    },
+    {
+      "code": "SG",
+      "region_code": "AP",
+      "sort_order": 50,
+      "aliases": ["SGP", "SINGAPORE"],
+      "name": { "zh-CN": "新加坡", "zh-TW": "新加坡", "en-US": "Singapore" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "SIN", "sort_order": 10, "aliases": ["SG", "SINGAPORE", "新加坡"], "name": { "zh-CN": "新加坡", "zh-TW": "新加坡", "en-US": "Singapore" } }
+      ]
+    },
+    {
+      "code": "HK",
+      "region_code": "AP",
+      "sort_order": 60,
+      "aliases": ["HKG", "HONGKONG", "HONG KONG"],
+      "name": { "zh-CN": "中国香港", "zh-TW": "中國香港", "en-US": "Hong Kong" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "HKG", "sort_order": 10, "aliases": ["HK", "HONGKONG", "HONG KONG", "香港"], "name": { "zh-CN": "香港", "zh-TW": "香港", "en-US": "Hong Kong" } }
+      ]
+    },
+    {
+      "code": "TW",
+      "region_code": "AP",
+      "sort_order": 70,
+      "aliases": ["TWN", "TAIWAN"],
+      "name": { "zh-CN": "中国台湾", "zh-TW": "中國台灣", "en-US": "Taiwan" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "TPE", "sort_order": 10, "aliases": ["TAIPEI", "台北"], "name": { "zh-CN": "台北", "zh-TW": "台北", "en-US": "Taipei" } }
+      ]
+    },
+    {
+      "code": "KR",
+      "region_code": "AP",
+      "sort_order": 80,
+      "aliases": ["KOR", "KOREA", "SOUTH KOREA"],
+      "name": { "zh-CN": "韩国", "zh-TW": "韓國", "en-US": "South Korea" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "SEL", "sort_order": 10, "aliases": ["ICN", "SEOUL", "首尔"], "name": { "zh-CN": "首尔", "zh-TW": "首爾", "en-US": "Seoul" } }
+      ]
+    },
+    {
+      "code": "AU",
+      "region_code": "AP",
+      "sort_order": 90,
+      "aliases": ["AUS", "AUSTRALIA"],
+      "name": { "zh-CN": "澳大利亚", "zh-TW": "澳洲", "en-US": "Australia" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "SYD", "sort_order": 10, "aliases": ["SYDNEY", "悉尼"], "name": { "zh-CN": "悉尼", "zh-TW": "雪梨", "en-US": "Sydney" } },
+        { "code": "MEL", "sort_order": 20, "aliases": ["MELBOURNE", "墨尔本"], "name": { "zh-CN": "墨尔本", "zh-TW": "墨爾本", "en-US": "Melbourne" } }
+      ]
+    },
+    {
+      "code": "MY",
+      "region_code": "AP",
+      "sort_order": 100,
+      "aliases": ["MYS", "MALAYSIA"],
+      "name": { "zh-CN": "马来西亚", "zh-TW": "馬來西亞", "en-US": "Malaysia" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "KUL", "sort_order": 10, "aliases": ["KUALALUMPUR", "KUALA LUMPUR", "吉隆坡"], "name": { "zh-CN": "吉隆坡", "zh-TW": "吉隆坡", "en-US": "Kuala Lumpur" } }
+      ]
+    },
+    {
+      "code": "TH",
+      "region_code": "AP",
+      "sort_order": 110,
+      "aliases": ["THA", "THAILAND"],
+      "name": { "zh-CN": "泰国", "zh-TW": "泰國", "en-US": "Thailand" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "BKK", "sort_order": 10, "aliases": ["BANGKOK", "曼谷"], "name": { "zh-CN": "曼谷", "zh-TW": "曼谷", "en-US": "Bangkok" } }
+      ]
+    },
+    {
+      "code": "VN",
+      "region_code": "AP",
+      "sort_order": 120,
+      "aliases": ["VNM", "VIETNAM"],
+      "name": { "zh-CN": "越南", "zh-TW": "越南", "en-US": "Vietnam" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "SGN", "sort_order": 10, "aliases": ["HOCHIMINH", "HO CHI MINH", "胡志明市"], "name": { "zh-CN": "胡志明市", "zh-TW": "胡志明市", "en-US": "Ho Chi Minh City" } },
+        { "code": "HAN", "sort_order": 20, "aliases": ["HANOI", "河内"], "name": { "zh-CN": "河内", "zh-TW": "河內", "en-US": "Hanoi" } }
+      ]
+    },
+    {
+      "code": "ID",
+      "region_code": "AP",
+      "sort_order": 130,
+      "aliases": ["IDN", "INDONESIA"],
+      "name": { "zh-CN": "印度尼西亚", "zh-TW": "印尼", "en-US": "Indonesia" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "JKT", "sort_order": 10, "aliases": ["CGK", "JAKARTA", "雅加达"], "name": { "zh-CN": "雅加达", "zh-TW": "雅加達", "en-US": "Jakarta" } }
+      ]
+    },
+    {
+      "code": "PH",
+      "region_code": "AP",
+      "sort_order": 140,
+      "aliases": ["PHL", "PHILIPPINES"],
+      "name": { "zh-CN": "菲律宾", "zh-TW": "菲律賓", "en-US": "Philippines" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "MNL", "sort_order": 10, "aliases": ["MANILA", "马尼拉"], "name": { "zh-CN": "马尼拉", "zh-TW": "馬尼拉", "en-US": "Manila" } }
+      ]
+    },
+    {
+      "code": "IN",
+      "region_code": "AP",
+      "sort_order": 150,
+      "aliases": ["IND", "INDIA"],
+      "name": { "zh-CN": "印度", "zh-TW": "印度", "en-US": "India" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "BOM", "sort_order": 10, "aliases": ["MUMBAI", "孟买"], "name": { "zh-CN": "孟买", "zh-TW": "孟買", "en-US": "Mumbai" } },
+        { "code": "DEL", "sort_order": 20, "aliases": ["NEWDELHI", "NEW DELHI", "新德里"], "name": { "zh-CN": "新德里", "zh-TW": "新德里", "en-US": "New Delhi" } }
+      ]
+    },
+    {
+      "code": "GB",
+      "region_code": "EU",
+      "sort_order": 160,
+      "aliases": ["UK", "GBR", "UNITED KINGDOM"],
+      "name": { "zh-CN": "英国", "zh-TW": "英國", "en-US": "United Kingdom" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "LON", "sort_order": 10, "aliases": ["LHR", "LONDON", "伦敦"], "name": { "zh-CN": "伦敦", "zh-TW": "倫敦", "en-US": "London" } },
+        { "code": "MAN", "sort_order": 20, "aliases": ["MANCHESTER", "曼彻斯特"], "name": { "zh-CN": "曼彻斯特", "zh-TW": "曼徹斯特", "en-US": "Manchester" } }
+      ]
+    },
+    {
+      "code": "DE",
+      "region_code": "EU",
+      "sort_order": 170,
+      "aliases": ["DEU", "GERMANY"],
+      "name": { "zh-CN": "德国", "zh-TW": "德國", "en-US": "Germany" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "FRA", "sort_order": 10, "aliases": ["FRANKFURT", "法兰克福"], "name": { "zh-CN": "法兰克福", "zh-TW": "法蘭克福", "en-US": "Frankfurt" } },
+        { "code": "BER", "sort_order": 20, "aliases": ["BERLIN", "柏林"], "name": { "zh-CN": "柏林", "zh-TW": "柏林", "en-US": "Berlin" } }
+      ]
+    },
+    {
+      "code": "FR",
+      "region_code": "EU",
+      "sort_order": 180,
+      "aliases": ["FRA", "FRANCE"],
+      "name": { "zh-CN": "法国", "zh-TW": "法國", "en-US": "France" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "PAR", "sort_order": 10, "aliases": ["CDG", "PARIS", "巴黎"], "name": { "zh-CN": "巴黎", "zh-TW": "巴黎", "en-US": "Paris" } }
+      ]
+    },
+    {
+      "code": "NL",
+      "region_code": "EU",
+      "sort_order": 190,
+      "aliases": ["NLD", "NETHERLANDS"],
+      "name": { "zh-CN": "荷兰", "zh-TW": "荷蘭", "en-US": "Netherlands" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "AMS", "sort_order": 10, "aliases": ["AMSTERDAM", "阿姆斯特丹"], "name": { "zh-CN": "阿姆斯特丹", "zh-TW": "阿姆斯特丹", "en-US": "Amsterdam" } }
+      ]
+    },
+    {
+      "code": "IT",
+      "region_code": "EU",
+      "sort_order": 200,
+      "aliases": ["ITA", "ITALY"],
+      "name": { "zh-CN": "意大利", "zh-TW": "義大利", "en-US": "Italy" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "MIL", "sort_order": 10, "aliases": ["MILAN", "米兰"], "name": { "zh-CN": "米兰", "zh-TW": "米蘭", "en-US": "Milan" } },
+        { "code": "ROM", "sort_order": 20, "aliases": ["ROME", "罗马"], "name": { "zh-CN": "罗马", "zh-TW": "羅馬", "en-US": "Rome" } }
+      ]
+    },
+    {
+      "code": "ES",
+      "region_code": "EU",
+      "sort_order": 210,
+      "aliases": ["ESP", "SPAIN"],
+      "name": { "zh-CN": "西班牙", "zh-TW": "西班牙", "en-US": "Spain" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "MAD", "sort_order": 10, "aliases": ["MADRID", "马德里"], "name": { "zh-CN": "马德里", "zh-TW": "馬德里", "en-US": "Madrid" } }
+      ]
+    },
+    {
+      "code": "PL",
+      "region_code": "EU",
+      "sort_order": 220,
+      "aliases": ["POL", "POLAND"],
+      "name": { "zh-CN": "波兰", "zh-TW": "波蘭", "en-US": "Poland" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "WAW", "sort_order": 10, "aliases": ["WARSAW", "华沙"], "name": { "zh-CN": "华沙", "zh-TW": "華沙", "en-US": "Warsaw" } }
+      ]
+    },
+    {
+      "code": "SE",
+      "region_code": "EU",
+      "sort_order": 230,
+      "aliases": ["SWE", "SWEDEN"],
+      "name": { "zh-CN": "瑞典", "zh-TW": "瑞典", "en-US": "Sweden" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "STO", "sort_order": 10, "aliases": ["ARN", "STOCKHOLM", "斯德哥尔摩"], "name": { "zh-CN": "斯德哥尔摩", "zh-TW": "斯德哥爾摩", "en-US": "Stockholm" } }
+      ]
+    },
+    {
+      "code": "CH",
+      "region_code": "EU",
+      "sort_order": 240,
+      "aliases": ["CHE", "SWITZERLAND"],
+      "name": { "zh-CN": "瑞士", "zh-TW": "瑞士", "en-US": "Switzerland" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "ZRH", "sort_order": 10, "aliases": ["ZURICH", "苏黎世"], "name": { "zh-CN": "苏黎世", "zh-TW": "蘇黎世", "en-US": "Zurich" } }
+      ]
+    },
+    {
+      "code": "BR",
+      "region_code": "SA",
+      "sort_order": 250,
+      "aliases": ["BRA", "BRAZIL"],
+      "name": { "zh-CN": "巴西", "zh-TW": "巴西", "en-US": "Brazil" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "SAO", "sort_order": 10, "aliases": ["GRU", "SAOPAULO", "SAO PAULO", "圣保罗"], "name": { "zh-CN": "圣保罗", "zh-TW": "聖保羅", "en-US": "Sao Paulo" } }
+      ]
+    },
+    {
+      "code": "AR",
+      "region_code": "SA",
+      "sort_order": 260,
+      "aliases": ["ARG", "ARGENTINA"],
+      "name": { "zh-CN": "阿根廷", "zh-TW": "阿根廷", "en-US": "Argentina" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "BUE", "sort_order": 10, "aliases": ["EZE", "BUENOSAIRES", "BUENOS AIRES", "布宜诺斯艾利斯"], "name": { "zh-CN": "布宜诺斯艾利斯", "zh-TW": "布宜諾斯艾利斯", "en-US": "Buenos Aires" } }
+      ]
+    },
+    {
+      "code": "TR",
+      "region_code": "ME",
+      "sort_order": 270,
+      "aliases": ["TUR", "TURKEY"],
+      "name": { "zh-CN": "土耳其", "zh-TW": "土耳其", "en-US": "Turkey" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "IST", "sort_order": 10, "aliases": ["ISTANBUL", "伊斯坦布尔"], "name": { "zh-CN": "伊斯坦布尔", "zh-TW": "伊斯坦堡", "en-US": "Istanbul" } }
+      ]
+    },
+    {
+      "code": "AE",
+      "region_code": "ME",
+      "sort_order": 280,
+      "aliases": ["ARE", "UAE", "UNITED ARAB EMIRATES"],
+      "name": { "zh-CN": "阿联酋", "zh-TW": "阿聯酋", "en-US": "United Arab Emirates" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "DXB", "sort_order": 10, "aliases": ["DUBAI", "迪拜"], "name": { "zh-CN": "迪拜", "zh-TW": "杜拜", "en-US": "Dubai" } }
+      ]
+    },
+    {
+      "code": "ZA",
+      "region_code": "AF",
+      "sort_order": 290,
+      "aliases": ["ZAF", "SOUTH AFRICA"],
+      "name": { "zh-CN": "南非", "zh-TW": "南非", "en-US": "South Africa" },
+      "cities": [
+        { "code": "RANDOM", "sort_order": 0, "aliases": ["ANY"], "name": { "zh-CN": "随机城市", "zh-TW": "隨機城市", "en-US": "Random City" } },
+        { "code": "JNB", "sort_order": 10, "aliases": ["JOHANNESBURG", "约翰内斯堡"], "name": { "zh-CN": "约翰内斯堡", "zh-TW": "約翰尼斯堡", "en-US": "Johannesburg" } }
+      ]
+    }
+  ]
+}
