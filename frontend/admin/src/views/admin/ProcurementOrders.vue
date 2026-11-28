@@ -97,20 +97,21 @@ const statusOptions = [
   { value: 'accepted', key: 'procurement.status.accepted' },
   { value: 'rejected', key: 'procurement.status.rejected' },
   { value: 'failed', key: 'procurement.status.failed' },
+  { value: 'failed_definitive', key: 'procurement.status.failed_definitive' },
   { value: 'partially_refunded', key: 'procurement.status.partially_refunded' },
   { value: 'fulfilled', key: 'procurement.status.fulfilled' },
   { value: 'refunded', key: 'procurement.status.refunded' },
   { value: 'canceled', key: 'procurement.status.canceled' },
 ]
 
-// Stats（来自后端聚合接口，基于全量数据，与 status 筛选解耦）
 const stats = reactive({
   total: 0,
   pending: 0,
   failed: 0,
+  failed_definitive: 0,
   rejected: 0,
   fulfilled: 0,
-  other: 0, // 其他状态合计（accepted/submitted/canceled/refunded 等中间态），保证四细分卡 + other = total
+  other: 0,
 })
 
 const buildStatsParams = () => {
@@ -133,14 +134,16 @@ const fetchStats = async () => {
     const total = Number(data.total ?? 0)
     const pending = Number(byStatus.pending ?? 0)
     const failed = Number(byStatus.failed ?? 0)
+    const failedDefinitive = Number(byStatus.failed_definitive ?? 0)
     const rejected = Number(byStatus.rejected ?? 0)
     const fulfilled = Number(byStatus.fulfilled ?? 0)
     stats.total = total
     stats.pending = pending
     stats.failed = failed
+    stats.failed_definitive = failedDefinitive
     stats.rejected = rejected
     stats.fulfilled = fulfilled
-    stats.other = Math.max(0, total - pending - failed - rejected - fulfilled)
+    stats.other = Math.max(0, total - pending - failed - failedDefinitive - rejected - fulfilled)
   } catch {
     // 失败时保留旧值，避免与 list 已有数据冲突；list 失败会自带提示
   }
@@ -283,6 +286,7 @@ const statusBadgeClass = (status: string) => {
     case 'accepted': return 'text-sky-700 border-sky-200 bg-sky-50'
     case 'rejected': return 'text-red-700 border-red-200 bg-red-50'
     case 'failed': return 'text-red-700 border-red-200 bg-red-50'
+    case 'failed_definitive': return 'text-violet-700 border-violet-200 bg-violet-50'
     case 'partially_refunded': return 'text-orange-700 border-orange-200 bg-orange-50'
     case 'fulfilled': return 'text-emerald-700 border-emerald-200 bg-emerald-50'
     case 'completed': return 'text-emerald-700 border-emerald-200 bg-emerald-50'
@@ -294,12 +298,13 @@ const statusBadgeClass = (status: string) => {
 
 const statusIcon = (status: string) => {
   switch (status) {
-    case 'pending': return 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z' // clock
-    case 'accepted': return 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z' // check circle
-    case 'rejected': case 'failed': return 'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z' // exclamation
-    case 'fulfilled': case 'completed': return 'M5 13l4 4L19 7' // check
-    case 'partially_refunded': case 'refunded': return 'M3 10h12M3 14h9m7-9v14l-3-2-3 2V5a1 1 0 011-1h4a1 1 0 011 1z' // refund
-    case 'canceled': return 'M6 18L18 6M6 6l12 12' // x
+    case 'pending': return 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z'
+    case 'accepted': return 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z'
+    case 'rejected': case 'failed': return 'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z'
+    case 'failed_definitive': return 'M9 14l-4-4m0 0l4-4m-4 4h11a4 4 0 010 8h-1'
+    case 'fulfilled': case 'completed': return 'M5 13l4 4L19 7'
+    case 'partially_refunded': case 'refunded': return 'M3 10h12M3 14h9m7-9v14l-3-2-3 2V5a1 1 0 011-1h4a1 1 0 011 1z'
+    case 'canceled': return 'M6 18L18 6M6 6l12 12'
     default: return 'M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01'
   }
 }
@@ -434,7 +439,7 @@ onMounted(() => {
     </div>
 
     <!-- Stats Cards -->
-    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
       <button
         type="button"
         class="rounded-xl border bg-card p-4 text-left transition-all hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -462,6 +467,16 @@ onMounted(() => {
       >
         <div class="text-xs font-medium text-red-700">{{ t('procurement.stats.failed') }}</div>
         <div class="mt-1 text-2xl font-bold text-red-700">{{ stats.failed }}</div>
+      </button>
+      <button
+        type="button"
+        class="rounded-xl border bg-violet-50/50 p-4 text-left transition-all hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
+        :class="filters.status === 'failed_definitive' ? 'border-violet-400 ring-1 ring-violet-300' : 'border-violet-200'"
+        :title="t('procurement.stats.failedDefinitiveHint')"
+        @click="selectStatusFilter('failed_definitive')"
+      >
+        <div class="text-xs font-medium text-violet-700">{{ t('procurement.stats.failedDefinitive') }}</div>
+        <div class="mt-1 text-2xl font-bold text-violet-700">{{ stats.failed_definitive }}</div>
       </button>
       <button
         type="button"
@@ -495,7 +510,7 @@ onMounted(() => {
       <div class="w-full sm:w-auto">
         <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('procurement.columns.status') }}</label>
         <Select v-model="filters.status" @update:model-value="handleSearch">
-          <SelectTrigger class="h-9 w-full sm:w-36">
+          <SelectTrigger class="h-9 w-full sm:w-44">
             <SelectValue :placeholder="t('procurement.filters.allStatus')" />
           </SelectTrigger>
           <SelectContent>
@@ -551,7 +566,10 @@ onMounted(() => {
         v-for="order in orders"
         :key="order.id"
         class="group cursor-pointer rounded-xl border border-border bg-card transition-all hover:shadow-md"
-        :class="{ 'border-red-200 bg-red-50/30': order.status === 'failed' || order.status === 'rejected' }"
+        :class="{
+          'border-red-200 bg-red-50/30': order.status === 'failed' || order.status === 'rejected',
+          'border-violet-200 bg-violet-50/30': order.status === 'failed_definitive',
+        }"
         @click="openDetail(order)"
       >
         <div class="p-4">

@@ -20,8 +20,8 @@ func IsStatusConsistent(localStatus, upstreamStatus string) bool {
 		return upstreamStatus == "pending" || upstreamStatus == "paid"
 	case constants.ProcurementStatusSubmitted, constants.ProcurementStatusAccepted:
 		return upstreamStatus == "paid" || upstreamStatus == "processing" || upstreamStatus == "accepted"
-	case constants.ProcurementStatusFailed, constants.ProcurementStatusRejected:
-		return upstreamStatus == "failed" || upstreamStatus == "rejected"
+	case constants.ProcurementStatusFailed, constants.ProcurementStatusRejected, constants.ProcurementStatusFailedDefinitive:
+		return upstreamStatus == "failed" || upstreamStatus == "rejected" || upstreamStatus == "provision_failed"
 	case "fulfilling":
 		return upstreamStatus == "fulfilling" || upstreamStatus == "processing" || upstreamStatus == "paid"
 	default:
