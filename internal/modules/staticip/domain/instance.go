@@ -203,15 +203,21 @@ type RenewPlanInput struct {
 
 // Capabilities 描述实例所属供应商协议对外暴露的操作能力矩阵。
 type Capabilities struct {
-	SupportsCatalogSync     bool `json:"supports_catalog_sync"`
-	SupportsRenew           bool `json:"supports_renew"`
-	SupportsChangePassword  bool `json:"supports_change_password"`
-	SupportsChangeBandwidth bool `json:"supports_change_bandwidth"`
-	SupportsReplaceIP       bool `json:"supports_replace_ip"`
-	SupportsPerIPWhitelist  bool `json:"supports_per_ip_whitelist"`
-	SupportsCancelOrder     bool `json:"supports_cancel_order"`
-	SupportsWebhook         bool `json:"supports_webhook"`
-	IdempotentOnReqOrderNo  bool `json:"idempotent_on_req_order_no"`
+	SupportsCatalogSync     bool   `json:"supports_catalog_sync"`
+	SupportsRenew           bool   `json:"supports_renew"`
+	SupportsChangePassword  bool   `json:"supports_change_password"`
+	SupportsChangeBandwidth bool   `json:"supports_change_bandwidth"`
+	SupportsReplaceIP       bool   `json:"supports_replace_ip"`
+	SupportsPerIPWhitelist  bool   `json:"supports_per_ip_whitelist"`
+	SupportsCancelOrder     bool   `json:"supports_cancel_order"`
+	SupportsWebhook         bool   `json:"supports_webhook"`
+	IdempotentOnReqOrderNo  bool   `json:"idempotent_on_req_order_no"`
+	SupportsLiveQuote       bool   `json:"supports_live_quote"`
+	SupportsLiveStock       bool   `json:"supports_live_stock"`
+	SupportsExpiredRenew    bool   `json:"supports_expired_renew"`
+	RenewCutoffMinutes      int    `json:"renew_cutoff_minutes"`
+	RenewScope              string `json:"renew_scope"`
+	SupportsCustomPassword  bool   `json:"supports_custom_password"`
 }
 
 // UserRenewPlanView 是用户侧可见的续费方案视图（不含上游底价）。
@@ -256,6 +262,7 @@ type UserInstanceView struct {
 	IsSpecialOffer     bool                `json:"is_special_offer"`
 	ActivatedAt        *time.Time          `json:"activated_at,omitempty"`
 	ExpireAt           *time.Time          `json:"expire_at,omitempty"`
+	RenewCutoffAt      *time.Time          `json:"renew_cutoff_at,omitempty"`
 	LastSyncedAt       *time.Time          `json:"last_synced_at,omitempty"`
 	CreatedAt          time.Time           `json:"created_at"`
 	UpdatedAt          time.Time           `json:"updated_at"`

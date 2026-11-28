@@ -349,6 +349,7 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			IsSpecialOffer:     inst.IsSpecialOffer,
 			ActivatedAt:        inst.ActivatedAt,
 			ExpireAt:           inst.ExpireAt,
+			RenewCutoffAt:      inst.RenewCutoffAt,
 			LastSyncedAt:       inst.LastSyncedAt,
 			CreatedAt:          inst.CreatedAt,
 			UpdatedAt:          inst.UpdatedAt,
@@ -405,5 +406,11 @@ func toDomainCapabilities(caps upstream.ProviderCapabilities) domain.Capabilitie
 		SupportsCancelOrder:     caps.SupportsCancelOrder,
 		SupportsWebhook:         caps.SupportsWebhook,
 		IdempotentOnReqOrderNo:  caps.IdempotentOnReqOrderNo,
+		SupportsLiveQuote:       caps.SupportsLiveQuote,
+		SupportsLiveStock:       caps.SupportsLiveStock,
+		SupportsExpiredRenew:    caps.SupportsExpiredRenew,
+		RenewCutoffMinutes:      caps.RenewCutoffMinutes,
+		RenewScope:              caps.RenewScope,
+		SupportsCustomPassword:  caps.SupportsCustomPassword,
 	}
 }

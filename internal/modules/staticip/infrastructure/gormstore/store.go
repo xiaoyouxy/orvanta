@@ -201,6 +201,7 @@ func (s *Store) UpsertBatch(instances []*domain.Instance) error {
 			}
 			inst.ActivatedAt = normalizeTimePtrUTC(inst.ActivatedAt)
 			inst.ExpireAt = normalizeTimePtrUTC(inst.ExpireAt)
+			inst.RenewCutoffAt = normalizeTimePtrUTC(inst.RenewCutoffAt)
 			inst.LastSyncedAt = normalizeTimePtrUTC(inst.LastSyncedAt)
 			inst.RemindedExpireAt = normalizeTimePtrUTC(inst.RemindedExpireAt)
 			var existing domain.Instance
@@ -229,6 +230,8 @@ func (s *Store) UpsertBatch(instances []*domain.Instance) error {
 				"provider_protocol":    inst.ProviderProtocol,
 				"local_product_id":     inst.LocalProductID,
 				"local_sku_id":         inst.LocalSKUID,
+				"product_line_id":      inst.ProductLineID,
+				"upstream_order_no":    inst.UpstreamOrderNo,
 				"spec_key":             inst.SpecKey,
 				"proxy_type":           inst.ProxyType,
 				"area_code":            inst.AreaCode,
@@ -242,6 +245,7 @@ func (s *Store) UpsertBatch(instances []*domain.Instance) error {
 				"port":                 inst.Port,
 				"username":             inst.Username,
 				"password":             inst.Password,
+				"auth_mode":            inst.AuthMode,
 				"protocol":             inst.Protocol,
 				"status":               inst.Status,
 				"native_type":          inst.NativeType,
@@ -249,6 +253,7 @@ func (s *Store) UpsertBatch(instances []*domain.Instance) error {
 				"is_special_offer":     inst.IsSpecialOffer,
 				"activated_at":         inst.ActivatedAt,
 				"expire_at":            inst.ExpireAt,
+				"renew_cutoff_at":      inst.RenewCutoffAt,
 				"last_synced_at":       inst.LastSyncedAt,
 				"provider_meta":        inst.ProviderMeta,
 				"deleted_at":           nil,

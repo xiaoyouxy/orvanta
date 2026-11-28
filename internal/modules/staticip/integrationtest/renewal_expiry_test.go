@@ -1615,3 +1615,270 @@ func TestRenewCreateCutoffCheckAndResolveSnapshot(t *testing.T) {
 		t.Fatalf("supports_expired_renew = %v, want false", got)
 	}
 }
+
+func TestUpsertBatchDuplicateDeliveryUpdatesNewColumnsAndUserViewSerializesCutoffAndCapabilities(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-dto-upsert", BaseURL: "https://mock.local", ApiKey: "k-dto", ApiSecret: "s-dto",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "dto-upsert-sku", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	const userID uint = 888
+	initialExpire := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
+	initialCutoff := initialExpire.Add(-720 * time.Minute)
+	initial := &staticipdomain.Instance{
+		UserID:             userID,
+		OrderID:            101,
+		OrderNo:            "DJ-DTO-1",
+		ProcurementOrderID: 201,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		ProductLineID:      11,
+		UpstreamOrderNo:    "IPD-INIT-001",
+		SpecKey:            "static_residential:NA:US:LAX:1:20",
+		ExternalInstanceID: "ext-dto-1",
+		Host:               "dto1.example",
+		ExitIP:             "198.51.100.11",
+		Port:               "1080",
+		Username:           "u-init",
+		Password:           "p-init",
+		AuthMode:           "userpass",
+		Protocol:           "socks5",
+		Status:             constants.StaticIPStatusActive,
+		ExpireAt:           &initialExpire,
+		RenewCutoffAt:      &initialCutoff,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{initial}); err != nil {
+		t.Fatalf("initial UpsertBatch: %v", err)
+	}
+	origID := initial.ID
+
+	updatedExpire := time.Date(2027, 2, 15, 18, 30, 0, 0, time.FixedZone("UTC+8", 8*3600))
+	updatedCutoff := updatedExpire.Add(-720 * time.Minute)
+	duplicate := &staticipdomain.Instance{
+		UserID:             userID,
+		OrderID:            101,
+		OrderNo:            "DJ-DTO-1",
+		ProcurementOrderID: 201,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		ProductLineID:      42,
+		UpstreamOrderNo:    "IPD-REPLAY-002",
+		SpecKey:            "static_residential:NA:US:LAX:1:20",
+		ExternalInstanceID: "ext-dto-1",
+		Host:               "dto1.example",
+		ExitIP:             "198.51.100.11",
+		Port:               "1080",
+		Username:           "u-replay",
+		Password:           "p-replay",
+		AuthMode:           "whitelist",
+		Protocol:           "socks5",
+		Status:             constants.StaticIPStatusActive,
+		ExpireAt:           &updatedExpire,
+		RenewCutoffAt:      &updatedCutoff,
+	}
+	noCutoffInst := &staticipdomain.Instance{
+		UserID:             userID,
+		OrderID:            102,
+		OrderNo:            "DJ-DTO-2",
+		ProcurementOrderID: 202,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		SpecKey:            "static_residential:NA:US:LAX:1:20",
+		ExternalInstanceID: "ext-dto-2",
+		Host:               "dto2.example",
+		ExitIP:             "198.51.100.12",
+		Port:               "1080",
+		Status:             constants.StaticIPStatusActive,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{duplicate, noCutoffInst}); err != nil {
+		t.Fatalf("duplicate UpsertBatch: %v", err)
+	}
+	if duplicate.ID != origID {
+		t.Fatalf("duplicate.ID = %d, want preserved %d", duplicate.ID, origID)
+	}
+
+	var count int64
+	if err := db.Model(&staticipdomain.Instance{}).Where("connection_id = ?", conn.ID).Count(&count).Error; err != nil {
+		t.Fatalf("count instances: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("instance count = %d, want 2", count)
+	}
+
+	reloaded, err := store.GetByConnectionAndExternalID(conn.ID, "ext-dto-1")
+	if err != nil || reloaded == nil {
+		t.Fatalf("reload ext-dto-1: inst=%v err=%v", reloaded, err)
+	}
+	if reloaded.ProductLineID != 42 {
+		t.Fatalf("ProductLineID = %d, want 42", reloaded.ProductLineID)
+	}
+	if reloaded.UpstreamOrderNo != "IPD-REPLAY-002" {
+		t.Fatalf("UpstreamOrderNo = %q, want IPD-REPLAY-002", reloaded.UpstreamOrderNo)
+	}
+	if reloaded.AuthMode != "whitelist" {
+		t.Fatalf("AuthMode = %q, want whitelist", reloaded.AuthMode)
+	}
+	wantCutoffUTC := updatedCutoff.UTC()
+	if reloaded.RenewCutoffAt == nil || !reloaded.RenewCutoffAt.UTC().Equal(wantCutoffUTC) {
+		t.Fatalf("RenewCutoffAt = %v, want %v", reloaded.RenewCutoffAt, wantCutoffUTC)
+	}
+
+	assertCapabilitiesStruct := func(t *testing.T, caps staticipdomain.Capabilities) {
+		t.Helper()
+		if caps.SupportsLiveQuote {
+			t.Fatalf("SupportsLiveQuote = true, want false")
+		}
+		if caps.SupportsLiveStock {
+			t.Fatalf("SupportsLiveStock = true, want false")
+		}
+		if caps.SupportsExpiredRenew {
+			t.Fatalf("SupportsExpiredRenew = true, want false")
+		}
+		if caps.RenewCutoffMinutes != 720 {
+			t.Fatalf("RenewCutoffMinutes = %d, want 720", caps.RenewCutoffMinutes)
+		}
+		if caps.RenewScope != "instance" {
+			t.Fatalf("RenewScope = %q, want instance", caps.RenewScope)
+		}
+		if caps.SupportsCustomPassword {
+			t.Fatalf("SupportsCustomPassword = true, want false")
+		}
+	}
+
+	detailView, err := staticIPSvc.GetUserInstance(userID, reloaded.ID)
+	if err != nil || detailView == nil {
+		t.Fatalf("GetUserInstance: view=%v err=%v", detailView, err)
+	}
+	if detailView.RenewCutoffAt == nil || !detailView.RenewCutoffAt.UTC().Equal(wantCutoffUTC) {
+		t.Fatalf("GetUserInstance RenewCutoffAt = %v, want %v", detailView.RenewCutoffAt, wantCutoffUTC)
+	}
+	assertCapabilitiesStruct(t, detailView.Capabilities)
+
+	listViews, total, err := staticIPSvc.ListUserInstances(userID, staticipcontract.InstanceListFilter{Page: 1, PageSize: 20})
+	if err != nil || total != 2 || len(listViews) != 2 {
+		t.Fatalf("ListUserInstances: total=%d len=%d err=%v", total, len(listViews), err)
+	}
+	var foundReplayed bool
+	for _, v := range listViews {
+		assertCapabilitiesStruct(t, v.Capabilities)
+		if v.ID == reloaded.ID {
+			foundReplayed = true
+			if v.RenewCutoffAt == nil || !v.RenewCutoffAt.UTC().Equal(wantCutoffUTC) {
+				t.Fatalf("ListUserInstances RenewCutoffAt = %v, want %v", v.RenewCutoffAt, wantCutoffUTC)
+			}
+		}
+	}
+	if !foundReplayed {
+		t.Fatalf("ListUserInstances missing replayed instance id=%d", reloaded.ID)
+	}
+
+	router := gin.New()
+	userGroup := router.Group("/api/v1")
+	userGroup.Use(func(c *gin.Context) {
+		c.Set("user_id", userID)
+		c.Next()
+	})
+	staticiphttp.RegisterUserRoutes(userGroup, staticiphttp.NewUserHandler(staticIPSvc))
+
+	assertItemJSON := func(t *testing.T, item map[string]any, expectCutoff bool) {
+		t.Helper()
+		rawCutoff, hasCutoff := item["renew_cutoff_at"]
+		if expectCutoff {
+			if !hasCutoff {
+				t.Fatalf("missing renew_cutoff_at in JSON: %#v", item)
+			}
+			gotCutoff, ok := rawCutoff.(string)
+			if !ok {
+				t.Fatalf("renew_cutoff_at type = %T, want string", rawCutoff)
+			}
+			parsed, parseErr := time.Parse(time.RFC3339, gotCutoff)
+			if parseErr != nil || !parsed.UTC().Equal(wantCutoffUTC) {
+				t.Fatalf("renew_cutoff_at = %q, want %s", gotCutoff, wantCutoffUTC.Format(time.RFC3339))
+			}
+		} else if hasCutoff {
+			t.Fatalf("expected renew_cutoff_at omitted when nil, got %v", rawCutoff)
+		}
+
+		caps, ok := item["capabilities"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing capabilities object in JSON: %#v", item)
+		}
+		wantCapsJSON := map[string]any{
+			"supports_live_quote":      false,
+			"supports_live_stock":      false,
+			"supports_expired_renew":   false,
+			"renew_cutoff_minutes":     float64(720),
+			"renew_scope":              "instance",
+			"supports_custom_password": false,
+		}
+		for key, want := range wantCapsJSON {
+			got, exists := caps[key]
+			if !exists {
+				t.Fatalf("capabilities missing JSON key %q: %#v", key, caps)
+			}
+			if got != want {
+				t.Fatalf("capabilities[%q] = %#v (%T), want %#v (%T)", key, got, got, want, want)
+			}
+		}
+	}
+
+	detailReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/static-ips/%d", reloaded.ID), nil)
+	detailRec := httptest.NewRecorder()
+	router.ServeHTTP(detailRec, detailReq)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/static-ips/%d status=%d body=%s", reloaded.ID, detailRec.Code, detailRec.Body.String())
+	}
+	var detailEnv struct {
+		StatusCode int            `json:"status_code"`
+		Data       map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detailEnv); err != nil || detailEnv.StatusCode != 0 {
+		t.Fatalf("decode detail response: err=%v body=%s", err, detailRec.Body.String())
+	}
+	assertItemJSON(t, detailEnv.Data, true)
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/static-ips?page=1&page_size=20", nil)
+	listRec := httptest.NewRecorder()
+	router.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/static-ips status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	var listEnv struct {
+		StatusCode int              `json:"status_code"`
+		Data       []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listEnv); err != nil || listEnv.StatusCode != 0 {
+		t.Fatalf("decode list response: err=%v body=%s", err, listRec.Body.String())
+	}
+	if len(listEnv.Data) != 2 {
+		t.Fatalf("list len = %d, want 2", len(listEnv.Data))
+	}
+	for _, item := range listEnv.Data {
+		extID, _ := item["external_instance_id"].(string)
+		switch extID {
+		case "ext-dto-1":
+			assertItemJSON(t, item, true)
+		case "ext-dto-2":
+			assertItemJSON(t, item, false)
+		default:
+			t.Fatalf("unexpected external_instance_id %q", extID)
+		}
+	}
+}
