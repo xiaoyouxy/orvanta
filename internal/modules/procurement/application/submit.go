@@ -144,6 +144,14 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		return s.handleSubmitFailure(procOrder, connection, errMsg, false, "operation_conflict")
 	}
 
+	if satisfied, ok := procOrder.UpstreamSpec["already_satisfied"].(bool); ok && satisfied {
+		errMsg := "static ip instance bandwidth already satisfies target"
+		if rawReason, ok := procOrder.UpstreamSpec["already_satisfied_reason"].(string); ok && strings.TrimSpace(rawReason) != "" {
+			errMsg = strings.TrimSpace(rawReason)
+		}
+		return s.handleSubmitFailure(procOrder, connection, errMsg, false, "already_satisfied")
+	}
+
 	actionType := strings.TrimSpace(procOrder.ActionType)
 	if actionType == "" {
 		actionType = constants.ProcurementActionPurchase
@@ -269,7 +277,20 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 			TraceID:           procOrder.TraceID,
 			CallbackURL:       connection.CallbackURL(),
 		}
-	} else {
+	} else if actionType == constants.ProcurementActionChangeBandwidth {
+		qty := procOrder.ExpectedQuantity
+		if qty <= 0 {
+			qty = 1
+		}
+		req = procurementcontract.CreateOrderRequest{
+			UpstreamSpec:      procOrder.UpstreamSpec,
+			ActionType:        actionType,
+			Quantity:          qty,
+			DownstreamOrderNo: reqNo,
+			TraceID:           procOrder.TraceID,
+			CallbackURL:       connection.CallbackURL(),
+		}
+	} else if actionType == constants.ProcurementActionPurchase {
 		if len(localOrder.Items) == 0 {
 			s.rejectProcurement(procOrder, fmt.Sprintf("local order %d has no items", localOrder.ID))
 			return nil // 永久性错误，不重试
@@ -304,6 +325,8 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		if len(item.ManualFormSubmissionJSON) > 0 {
 			req.ManualFormData = item.ManualFormSubmissionJSON
 		}
+	} else {
+		return s.handleSubmitFailure(procOrder, connection, fmt.Sprintf("unsupported procurement action %q", actionType), false, "invalid_request")
 	}
 
 	// 发 HTTP 前先以 CAS 切入 submitted 租约态，消除并发 Worker 或巡检补投造成的双扣款窗口。
@@ -333,10 +356,15 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 	defer cancel()
 
 	var resp *procurementcontract.CreateOrderResult
-	if actionType == constants.ProcurementActionRenew {
+	switch actionType {
+	case constants.ProcurementActionRenew:
 		resp, err = connection.RenewOrder(ctx, req)
-	} else {
+	case constants.ProcurementActionChangeBandwidth:
+		resp, err = connection.ChangeBandwidthOrder(ctx, req)
+	case constants.ProcurementActionPurchase:
 		resp, err = connection.CreateOrder(ctx, req)
+	default:
+		return s.handleSubmitFailure(procOrder, connection, fmt.Sprintf("unsupported procurement action %q", actionType), false, "invalid_request")
 	}
 	if err != nil {
 		if !connection.IdempotentOnReqOrderNo() {
@@ -749,7 +777,7 @@ func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connec
 
 	if !retryable && !failoverLookupFailed {
 		switch code {
-		case "product_out_of_stock", "renew_window_closed", "invalid_request", "product_unavailable", "sku_unavailable", "operation_conflict":
+		case "product_out_of_stock", "renew_window_closed", "invalid_request", "product_unavailable", "sku_unavailable", "operation_conflict", "already_satisfied":
 			if orderSnapshot := loadLocalOrder(); orderSnapshot != nil && orderSnapshot.UserID > 0 {
 				failedDefinitive, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusFailedDefinitive, map[string]interface{}{
 					"error_message": errMsg,

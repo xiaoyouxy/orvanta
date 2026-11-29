@@ -184,10 +184,11 @@ type CreateRenewOrderInput struct {
 	ClientIP    string
 }
 
-// CreateRenewOrderCommand 是经应用层校验与计价后的续费订单落库命令。
+// CreateRenewOrderCommand 是经应用层校验与计价后的续费/升配操作订单落库命令。
 type CreateRenewOrderCommand struct {
 	UserID              uint
 	ConnectionID        uint
+	ActionType          string
 	LocalProductID      uint
 	LocalSKUID          uint
 	RenewPlanID         uint
@@ -204,6 +205,34 @@ type CreateRenewOrderCommand struct {
 	ClientIP            string
 	TitleJSON           jsonmap.JSON
 	SKUSnapshotJSON     jsonmap.JSON
+	ResultMeta          jsonmap.JSON
+}
+
+// CreateBandwidthChangeOrderInput 是会员发起单条静态 IP 升配带宽下单的请求参数。
+type CreateBandwidthChangeOrderInput struct {
+	UserID     uint
+	InstanceID uint
+	TargetMbps int
+	ClientIP   string
+}
+
+// BandwidthChangeOrderView 是创建静态 IP 升配带宽订单接口的响应视图。
+type BandwidthChangeOrderView struct {
+	OrderID       uint         `json:"order_id"`
+	OrderNo       string       `json:"order_no"`
+	OperationID   uint         `json:"operation_id"`
+	InstanceID    uint         `json:"instance_id"`
+	ConnectionID  uint         `json:"connection_id"`
+	CurrentMbps   int          `json:"current_mbps"`
+	TargetMbps    int          `json:"target_mbps"`
+	StepMbps      int          `json:"step_mbps"`
+	Steps         int          `json:"steps"`
+	NextSpecKey   string       `json:"next_spec_key"`
+	RemainingDays int          `json:"remaining_days"`
+	TotalAmount   money.Amount `json:"total_amount"`
+	Currency      string       `json:"currency"`
+	Status        string       `json:"status"`
+	ExpiresAt     *time.Time   `json:"expires_at,omitempty"`
 }
 
 // CreatedRenewOrder 是续费订单落库后的返回结果。

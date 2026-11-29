@@ -3,6 +3,8 @@ package application
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/upstream"
+	"github.com/shopspring/decimal"
 )
 
 const passwordResetCooldown = 60 * time.Second
@@ -434,6 +437,7 @@ type enrichmentIndex struct {
 	connections    map[uint]staticipcontract.ConnectionSummary
 	plansByConnSKU map[connSKUKey][]domain.RenewPlan
 	plansByConnKey map[connSpecKey][]domain.RenewPlan
+	specKeysByConn map[uint][]string
 }
 
 type connSKUKey struct {
@@ -470,6 +474,8 @@ func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentI
 
 	bySKU := make(map[connSKUKey][]domain.RenewPlan, len(plans))
 	bySpec := make(map[connSpecKey][]domain.RenewPlan, len(plans))
+	specKeysByConn := make(map[uint][]string, len(connIDs))
+	seenSpecKeys := make(map[connSpecKey]struct{}, len(plans))
 	for _, plan := range plans {
 		if plan.LocalSKUID > 0 {
 			k := connSKUKey{connectionID: plan.ConnectionID, localSKUID: plan.LocalSKUID}
@@ -478,6 +484,12 @@ func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentI
 		if key := strings.TrimSpace(plan.SpecKey); key != "" {
 			k := connSpecKey{connectionID: plan.ConnectionID, specKey: key}
 			bySpec[k] = append(bySpec[k], plan)
+			if plan.DurationDays > 0 && plan.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+				if _, exists := seenSpecKeys[k]; !exists {
+					seenSpecKeys[k] = struct{}{}
+					specKeysByConn[plan.ConnectionID] = append(specKeysByConn[plan.ConnectionID], key)
+				}
+			}
 		}
 	}
 
@@ -485,6 +497,7 @@ func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentI
 		connections:    connMap,
 		plansByConnSKU: bySKU,
 		plansByConnKey: bySpec,
+		specKeysByConn: specKeysByConn,
 	}, nil
 }
 
@@ -515,6 +528,7 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
 		matched := idx.matchRenewPlans(inst)
 		canRenew := canRenewInstance(caps, conn, len(matched), inst, now)
+		canChangeBandwidth, bandwidthStepMbps, bandwidthOptions := idx.resolveBandwidthOptions(inst, caps, conn, now)
 
 		userPlans := make([]domain.UserRenewPlanView, 0, len(matched))
 		if conn.Status == constants.ConnectionStatusActive && conn.AllowRenew && caps.SupportsRenew {
@@ -568,6 +582,9 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			Capabilities:       caps,
 			CanRenew:           canRenew,
 			RenewPlans:         userPlans,
+			CanChangeBandwidth: canChangeBandwidth,
+			BandwidthStepMbps:  bandwidthStepMbps,
+			BandwidthOptions:   bandwidthOptions,
 		})
 	}
 	return views, nil
@@ -645,4 +662,62 @@ func toDomainCapabilities(caps upstream.ProviderCapabilities) domain.Capabilitie
 		RenewScope:              caps.RenewScope,
 		SupportsCustomPassword:  caps.SupportsCustomPassword,
 	}
+}
+
+func (idx *enrichmentIndex) resolveBandwidthOptions(inst domain.Instance, caps domain.Capabilities, conn staticipcontract.ConnectionSummary, now time.Time) (bool, int, []int) {
+	if !caps.SupportsChangeBandwidth || conn.Status != constants.ConnectionStatusActive {
+		return false, 0, nil
+	}
+	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
+		return false, 0, nil
+	}
+	if inst.ExpireAt == nil || inst.ExpireAt.IsZero() || !now.UTC().Before(inst.ExpireAt.UTC()) {
+		return false, 0, nil
+	}
+	if inst.Mbps <= 0 {
+		return false, 0, nil
+	}
+	cfg := conn.PricingConfig
+	if cfg.BandwidthStepMbps <= 0 || !cfg.BandwidthStepUpstreamPrice.GreaterThan(decimal.Zero) {
+		return false, 0, nil
+	}
+	specKey := strings.TrimSpace(inst.SpecKey)
+	if specKey == "" {
+		return false, cfg.BandwidthStepMbps, nil
+	}
+	seen := make(map[int]struct{})
+	options := make([]int, 0)
+	for _, planSpecKey := range idx.specKeysByConn[inst.ConnectionID] {
+		candidateMbps := parseTrailingSpecKeyMbps(planSpecKey)
+		if candidateMbps <= inst.Mbps || (candidateMbps-inst.Mbps)%cfg.BandwidthStepMbps != 0 {
+			continue
+		}
+		if domain.BuildMigratedSpecKey(specKey, candidateMbps) != planSpecKey {
+			continue
+		}
+		if _, dup := seen[candidateMbps]; dup {
+			continue
+		}
+		seen[candidateMbps] = struct{}{}
+		options = append(options, candidateMbps)
+	}
+	sort.Ints(options)
+	return len(options) > 0, cfg.BandwidthStepMbps, options
+}
+
+func parseTrailingSpecKeyMbps(specKey string) int {
+	trimmed := strings.TrimSpace(specKey)
+	sepIdx := strings.LastIndex(trimmed, ":")
+	if sepIdx < 0 || sepIdx == len(trimmed)-1 {
+		return 0
+	}
+	last := trimmed[sepIdx+1:]
+	if len(last) > 1 && (last[len(last)-1] == 'm' || last[len(last)-1] == 'M') {
+		last = last[:len(last)-1]
+	}
+	parsed, err := strconv.Atoi(last)
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return parsed
 }

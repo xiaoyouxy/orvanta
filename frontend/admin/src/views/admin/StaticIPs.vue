@@ -1002,6 +1002,17 @@ onMounted(async () => {
                 <Badge v-if="item.protocol" variant="secondary" class="px-1.5 py-0 text-[10px] uppercase">
                   {{ item.protocol }}
                 </Badge>
+                <Badge v-if="item.mbps && item.mbps > 0" variant="outline" class="px-1.5 py-0 font-mono text-[10px]" data-testid="admin-static-ip-mbps">
+                  {{ item.mbps }} Mbps
+                </Badge>
+                <Badge
+                  v-if="item.capabilities?.supports_change_bandwidth"
+                  variant="secondary"
+                  class="px-1.5 py-0 text-[10px] text-indigo-700"
+                  data-testid="admin-static-ip-change-bandwidth-badge"
+                >
+                  {{ t('staticIps.actionChangeBandwidth') }}
+                </Badge>
               </div>
             </TableCell>
             <TableCell class="px-4 py-3">

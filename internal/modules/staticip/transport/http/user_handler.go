@@ -2,6 +2,7 @@ package staticiphttp
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
@@ -19,6 +20,8 @@ type UserService interface {
 	SyncUserInstance(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error)
 	ResetUserInstancePassword(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error)
 	CreateRenewOrder(ctx context.Context, input staticipcontract.CreateRenewOrderInput) (*domain.RenewOrderView, error)
+	QuoteBandwidthChange(userID, instanceID uint, targetMbps int) (*domain.BandwidthChangeQuoteView, error)
+	CreateBandwidthChangeOrder(ctx context.Context, input staticipcontract.CreateBandwidthChangeOrderInput) (*staticipcontract.BandwidthChangeOrderView, error)
 }
 
 // UserHandler 处理注册会员“我的静态 IP”查询与单实例同步请求。
@@ -157,8 +160,85 @@ func (h *UserHandler) CreateRenewOrder(c *gin.Context) {
 		ClientIP:    c.ClientIP(),
 	})
 	if err != nil {
-		respondStaticIPError(c, err, "error.static_ip_renew_order_create_failed")
+		respondUserStaticIPError(c, err, "error.static_ip_renew_order_create_failed")
 		return
 	}
 	response.Success(c, view)
+}
+
+// ChangeBandwidthRequest 会员发起静态 IP 带宽升配试算或下单请求体。
+type ChangeBandwidthRequest struct {
+	TargetMbps int `json:"target_mbps" binding:"required,gt=0"`
+}
+
+// QuoteMyInstanceBandwidthChange 试算当前会员单条静态 IP 实例升配带宽补差价。
+func (h *UserHandler) QuoteMyInstanceBandwidthChange(c *gin.Context) {
+	userID, ok := ginutil.GetUserID(c)
+	if !ok {
+		return
+	}
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req ChangeBandwidthRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	quote, err := h.service.QuoteBandwidthChange(userID, id, req.TargetMbps)
+	if err != nil {
+		respondUserStaticIPError(c, err, "error.static_ip_bandwidth_quote_failed")
+		return
+	}
+	response.Success(c, quote)
+}
+
+// CreateMyInstanceBandwidthChangeOrder 为当前会员创建静态 IP 升配带宽订单。
+func (h *UserHandler) CreateMyInstanceBandwidthChangeOrder(c *gin.Context) {
+	userID, ok := ginutil.GetUserID(c)
+	if !ok {
+		return
+	}
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req ChangeBandwidthRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	view, err := h.service.CreateBandwidthChangeOrder(c.Request.Context(), staticipcontract.CreateBandwidthChangeOrderInput{
+		UserID:     userID,
+		InstanceID: id,
+		TargetMbps: req.TargetMbps,
+		ClientIP:   c.ClientIP(),
+	})
+	if err != nil {
+		respondUserStaticIPError(c, err, "error.static_ip_bandwidth_order_create_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+func respondUserStaticIPError(c *gin.Context, err error, fallbackKey string) {
+	switch {
+	case errors.Is(err, staticipcontract.ErrInstanceOperationPending):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_operation_pending", nil)
+	case errors.Is(err, staticipcontract.ErrBandwidthChangeUnsupported):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_bandwidth_change_unsupported", nil)
+	case errors.Is(err, staticipcontract.ErrBandwidthChangeNotAllowed):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_bandwidth_change_not_allowed", nil)
+	case errors.Is(err, staticipcontract.ErrBandwidthStepNotConfigured):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_bandwidth_step_not_configured", nil)
+	case errors.Is(err, staticipcontract.ErrBandwidthTargetInvalid):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_bandwidth_target_invalid", nil)
+	case errors.Is(err, staticipcontract.ErrBandwidthTargetPlanMissing):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_bandwidth_target_plan_missing", nil)
+	default:
+		respondStaticIPError(c, err, fallbackKey)
+	}
 }

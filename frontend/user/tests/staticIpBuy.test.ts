@@ -740,3 +740,72 @@ test('StaticIPBuy adapts top padding and sticky offset per storefront template',
   assert.ok(buySrc.includes('getActiveTemplate'), 'StaticIPBuy.vue must read active template')
   assert.ok(buySrc.includes('resolveStaticIPBuyTopPaddingClass'), 'StaticIPBuy.vue must apply template-aware top padding')
 })
+
+test('parseStaticIPDelivery parses change_bandwidth_receipt and StaticIPPanel exposes bandwidth upgrade controls', async () => {
+  const staticIpUtils = await import('../src/utils/staticIp.ts')
+  const parsed = staticIpUtils.parseStaticIPDelivery({
+    delivery_data: {
+      schema: 'static_ip_v1',
+      action: 'change_bandwidth',
+      change_bandwidth_receipt: {
+        operation_id: 12,
+        instance_id: 5,
+        previous_mbps: 10,
+        target_mbps: 20,
+        next_spec_key: 'res_pro_bw:US:LAX:20m',
+      },
+      items: [
+        {
+          instance_id: 5,
+          external_instance_id: '90010',
+          host: 'lax.example',
+          exit_ip: '198.51.100.90',
+          port: '1080',
+          username: 'u',
+          password: 'p',
+          protocol: 'socks5',
+          status: 'active',
+          previous_mbps: 10,
+          mbps: 20,
+        },
+      ],
+    },
+  })
+  assert.ok(parsed, 'expected change_bandwidth delivery to parse')
+  assert.equal(parsed.action, 'change_bandwidth')
+  assert.equal(parsed.changeBandwidthReceipt?.previous_mbps, 10)
+  assert.equal(parsed.changeBandwidthReceipt?.target_mbps, 20)
+  assert.equal(parsed.items.length, 1)
+  assert.equal(parsed.items[0]?.previous_mbps, 10)
+  assert.equal(parsed.items[0]?.mbps, 20)
+
+  const panel = await loadSfcModuleExports('../src/components/StaticIPPanel.vue')
+  assert.equal(typeof panel.resolveBandwidthTargetOptions, 'function')
+  assert.deepEqual(
+    panel.resolveBandwidthTargetOptions({ mbps: 10, bandwidth_step_mbps: 5, bandwidth_options: [30, 20, 10, 20] }),
+    [20, 30],
+  )
+  assert.deepEqual(
+    panel.resolveBandwidthTargetOptions({ mbps: 10, bandwidth_step_mbps: 5 }),
+    [15, 20, 25, 30],
+  )
+
+  const nowMs = Date.parse('2026-05-10T12:00:00Z')
+  assert.equal(
+    panel.resolveInstanceActions({
+      id: 9,
+      status: 'expired',
+      expire_at: '2026-05-09T12:00:00Z',
+      capabilities: { supports_change_bandwidth: true },
+    }, nowMs).canChangeBandwidth,
+    false,
+  )
+
+  const panelSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPPanel.vue'), 'utf8')
+  assert.ok(panelSrc.includes('data-testid="static-ip-change-bandwidth-dialog"'))
+  assert.ok(panelSrc.includes('staticIPAPI.quoteBandwidthChange'))
+  assert.ok(panelSrc.includes('staticIPAPI.createBandwidthChangeOrder'))
+
+  const cardSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPDeliveryCard.vue'), 'utf8')
+  assert.ok(cardSrc.includes('data-testid="static-ip-change-bandwidth-receipt"'))
+})

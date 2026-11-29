@@ -110,6 +110,45 @@ func (s *session) RenewOrder(ctx context.Context, request procurementcontract.Cr
 	}, nil
 }
 
+func (s *session) ChangeBandwidthOrder(ctx context.Context, request procurementcontract.CreateOrderRequest) (*procurementcontract.CreateOrderResult, error) {
+	provider, ok := s.adapter.(upstream.StaticProxyProvider)
+	if !ok || !s.adapter.Capabilities().SupportsChangeBandwidth {
+		return &procurementcontract.CreateOrderResult{
+			OK:           false,
+			ErrorCode:    "invalid_request",
+			ErrorMessage: fmt.Sprintf("protocol %s does not support bandwidth change", s.connection.Protocol),
+		}, nil
+	}
+	instanceIDs := extractStringSlice(request.UpstreamSpec, "external_instance_ids")
+	targetMbps := extractSpecInt(request.UpstreamSpec, "target_mbps")
+	if len(instanceIDs) == 0 || targetMbps <= 0 {
+		return &procurementcontract.CreateOrderResult{
+			OK:           false,
+			ErrorCode:    "invalid_request",
+			ErrorMessage: "bandwidth change order requires external_instance_ids and target_mbps",
+		}, nil
+	}
+	items := make([]upstream.ChangeBandwidthItem, 0, len(instanceIDs))
+	for _, extID := range instanceIDs {
+		items = append(items, upstream.ChangeBandwidthItem{
+			ExternalInstanceID: extID,
+			Mbps:               targetMbps,
+		})
+	}
+	result, err := provider.ChangeBandwidth(ctx, upstream.ChangeBandwidthReq{
+		DownstreamOrderNo: request.DownstreamOrderNo,
+		Items:             items,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &procurementcontract.CreateOrderResult{
+		OK: result.OK, OrderID: result.OrderID, OrderNo: result.OrderNo,
+		Status: result.Status, Amount: result.Amount, Currency: result.Currency,
+		ErrorCode: result.ErrorCode, ErrorMessage: result.ErrorMessage,
+	}, nil
+}
+
 func (s *session) GetOrder(ctx context.Context, ref procurementcontract.UpstreamOrderRef) (*procurementcontract.UpstreamOrder, error) {
 	detail, err := s.adapter.GetOrder(ctx, upstream.UpstreamOrderRef{
 		OrderID:           ref.OrderID,

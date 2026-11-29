@@ -91,21 +91,98 @@ export interface StaticIPSummaryData {
     released: number
 }
 
+export interface StaticIPBandwidthChangeQuoteData {
+    instance_id: number
+    connection_id: number
+    current_mbps: number
+    target_mbps: number
+    step_mbps: number
+    steps: number
+    next_spec_key: string
+    remaining_days: number
+    price_amount: string
+    currency: string
+}
+
+export interface StaticIPBandwidthChangeOrderData {
+    order_id: number
+    order_no: string
+    operation_id: number
+    instance_id: number
+    connection_id: number
+    current_mbps: number
+    target_mbps: number
+    step_mbps: number
+    steps: number
+    next_spec_key: string
+    remaining_days: number
+    total_amount: string
+    currency: string
+    status: string
+    expires_at?: string | null
+}
+
+export interface StaticIPBandwidthChangeReceiptItem {
+    instance_id?: number
+    external_instance_id?: string
+    host?: string
+    exit_ip?: string
+    port?: string
+    previous_mbps?: number
+    new_mbps?: number
+    previous_spec_key?: string
+    next_spec_key?: string
+    status?: string
+}
+
+export interface StaticIPBandwidthChangeReceipt {
+    operation_id?: number
+    local_order_id?: number
+    local_order_no?: string
+    procurement_order_id?: number
+    upstream_order_no?: string
+    connection_id?: number
+    instance_id?: number
+    external_instance_id?: string
+    previous_mbps?: number
+    target_mbps?: number
+    previous_spec_key?: string
+    next_spec_key?: string
+    completed_at?: string
+    instances?: StaticIPBandwidthChangeReceiptItem[]
+}
+
+export type StaticIPInstanceViewData = StaticIPInstanceData & {
+    can_change_bandwidth?: boolean
+    bandwidth_step_mbps?: number
+    bandwidth_options?: number[]
+}
+
 export const getPublicStaticIPCatalog = (): Promise<{ data: ApiResponse<PublicStaticIPCatalogData> }> =>
     userApi.get('/public/static-ips/catalog')
 
 export const staticIPAPI = {
     getPublicCatalog: getPublicStaticIPCatalog,
-    list: (params?: StaticIPListParams): Promise<{ data: ApiResponse<StaticIPInstanceData[]> }> =>
+    list: (params?: StaticIPListParams): Promise<{ data: ApiResponse<StaticIPInstanceViewData[]> }> =>
         userApi.get('/static-ips', { params }),
     summary: (): Promise<{ data: ApiResponse<StaticIPSummaryData> }> =>
         userApi.get('/static-ips/summary'),
-    detail: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceData> }> =>
+    detail: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceViewData> }> =>
         userApi.get(`/static-ips/${id}`),
-    sync: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceData> }> =>
+    sync: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceViewData> }> =>
         userApi.post(`/static-ips/${id}/sync`),
-    resetPassword: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceData> }> =>
+    resetPassword: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceViewData> }> =>
         userApi.post(`/static-ips/${id}/reset-password`),
+    quoteBandwidthChange: (
+        id: number,
+        targetMbps: number,
+    ): Promise<{ data: ApiResponse<StaticIPBandwidthChangeQuoteData> }> =>
+        userApi.post(`/static-ips/${id}/change-bandwidth-quote`, { target_mbps: targetMbps }),
+    createBandwidthChangeOrder: (
+        id: number,
+        targetMbps: number,
+    ): Promise<{ data: ApiResponse<StaticIPBandwidthChangeOrderData> }> =>
+        userApi.post(`/static-ips/${id}/change-bandwidth-orders`, { target_mbps: targetMbps }),
     createRenewOrder: (
         payload: CreateStaticIPRenewOrderPayload,
     ): Promise<{ data: ApiResponse<StaticIPRenewOrderData> }> =>

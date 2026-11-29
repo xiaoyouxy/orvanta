@@ -356,6 +356,9 @@ type UserInstanceView struct {
 	Capabilities       Capabilities        `json:"capabilities"`
 	CanRenew           bool                `json:"can_renew"`
 	RenewPlans         []UserRenewPlanView `json:"renew_plans"`
+	CanChangeBandwidth bool                `json:"can_change_bandwidth"`
+	BandwidthStepMbps  int                 `json:"bandwidth_step_mbps,omitempty"`
+	BandwidthOptions   []int               `json:"bandwidth_options,omitempty"`
 }
 
 // AdminInstanceView 是后台管理返回的静态 IP 实例视图。

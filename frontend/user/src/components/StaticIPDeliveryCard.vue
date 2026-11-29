@@ -6,13 +6,22 @@
           <Globe class="h-4 w-4" />
         </span>
         <span class="text-sm font-bold text-foreground">
-          {{ delivery.action === 'renew' ? t('staticIp.delivery.renewTitle') : t('staticIp.delivery.title') }}
+          {{
+            delivery.action === 'change_bandwidth'
+              ? t('staticIp.delivery.changeBandwidthTitle')
+              : delivery.action === 'renew'
+                ? t('staticIp.delivery.renewTitle')
+                : t('staticIp.delivery.title')
+          }}
         </span>
         <Badge variant="info" size="sm">
           {{ t('staticIp.delivery.itemCount', { count: delivery.items.length }) }}
         </Badge>
         <Badge v-if="delivery.action === 'renew'" variant="success" size="sm">
           {{ t('staticIp.delivery.renewBadge') }}
+        </Badge>
+        <Badge v-else-if="delivery.action === 'change_bandwidth'" variant="success" size="sm">
+          {{ t('staticIp.delivery.changeBandwidthBadge') }}
         </Badge>
       </div>
 
@@ -32,6 +41,19 @@
         t('staticIp.delivery.renewSummary', {
           count: delivery.renewReceipt.quantity || delivery.items.length,
           days: delivery.renewReceipt.duration_days,
+        })
+      }}
+    </div>
+
+    <div
+      v-else-if="delivery.action === 'change_bandwidth' && bandwidthReceiptSummary"
+      class="mt-3 rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-xs font-medium text-success"
+      data-testid="static-ip-change-bandwidth-receipt"
+    >
+      {{
+        t('staticIp.delivery.changeBandwidthSummary', {
+          from: bandwidthReceiptSummary.from,
+          to: bandwidthReceiptSummary.to,
         })
       }}
     </div>
@@ -113,7 +135,10 @@
             <Badge v-if="item.status" :variant="getStaticIPStatusVariant(item.status)" size="xs">
               {{ statusLabel(item.status) }}
             </Badge>
-            <Badge v-if="item.mbps && item.mbps > 0" variant="info" size="xs">
+            <Badge v-if="item.previous_mbps && item.mbps" variant="success" size="xs" class="font-mono">
+              {{ item.previous_mbps }} → {{ item.mbps }} Mbps
+            </Badge>
+            <Badge v-else-if="item.mbps && item.mbps > 0" variant="info" size="xs">
               {{ t('staticIp.fields.bandwidthValue', { mbps: item.mbps }) }}
             </Badge>
           </div>
@@ -217,6 +242,18 @@ let copiedItemTimer: ReturnType<typeof setTimeout> | null = null
 let copiedAllTimer: ReturnType<typeof setTimeout> | null = null
 
 const delivery = computed(() => parseStaticIPDelivery(props.fulfillment))
+
+const bandwidthReceiptSummary = computed<{ from: number; to: number } | null>(() => {
+  const current = delivery.value
+  if (!current || current.action !== 'change_bandwidth') return null
+  const receipt = current.changeBandwidthReceipt
+  const firstReceiptItem = receipt?.instances?.[0]
+  const firstItem = current.items[0]
+  const from = Number(receipt?.previous_mbps ?? firstReceiptItem?.previous_mbps ?? firstItem?.previous_mbps ?? 0)
+  const to = Number(receipt?.target_mbps ?? firstReceiptItem?.new_mbps ?? firstItem?.mbps ?? 0)
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= 0) return null
+  return { from, to }
+})
 
 const formatOptions = computed<Array<{ value: ProxyFormat; label: string }>>(() => [
   { value: 'colon', label: t('staticIp.formats.colon') },

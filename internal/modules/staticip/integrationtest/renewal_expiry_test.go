@@ -3686,3 +3686,387 @@ func TestConcurrentOrderCreationRowLevelCASMutex(t *testing.T) {
 		t.Fatalf("failed batch leaked rows: orders=%d ops=%d, want 1 and 1", orderCount, opCount)
 	}
 }
+
+func TestChangeBandwidthHTTPQuoteOrderFulfillmentAndLatency(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	var (
+		buyCalls atomic.Int32
+		bwCalls  atomic.Int32
+		bwReq    map[string]any
+		bwReqMu  sync.Mutex
+	)
+	expireAt := time.Now().UTC().Add(15 * 24 * time.Hour).Truncate(time.Second)
+	mockIPDeep := newMockIPDeepServer(t, "k-c6b", "s-c6b", func(path string, bizPlain string) (bool, string, string, any) {
+		switch path {
+		case "/openApi/V2/PayOrder/MoneyBuyStaticIp":
+			buyCalls.Add(1)
+			return false, "40007", "must not call MoneyBuyStaticIp for bandwidth change", nil
+		case "/openApi/V2/PayOrder/MoneyChangeBandWidth":
+			bwCalls.Add(1)
+			var parsed map[string]any
+			_ = json.Unmarshal([]byte(bizPlain), &parsed)
+			bwReqMu.Lock()
+			bwReq = parsed
+			bwReqMu.Unlock()
+			return true, "0", "Success", map[string]any{
+				"OrderNo":    "IPD-BW-90010",
+				"ReqOrderNo": parsed["ReqOrderNo"],
+				"Status":     0,
+			}
+		case "/openApi/V2/PayOrder/info":
+			return true, "0", "Success", map[string]any{
+				"OrderNo":      "IPD-BW-90010",
+				"OrderPrice":   "2.00",
+				"SuccessCount": 1,
+				"OrderStatus":  1,
+				"IpInfos": []map[string]any{
+					{
+						"InstanceId":  90010,
+						"Host":        "lax-90010.proxy.example",
+						"Ip":          "198.51.100.90",
+						"Port":        1080,
+						"UserName":    "bwuser",
+						"Password":    "bwpass",
+						"Protocol":    "socks5",
+						"Status":      1,
+						"NativeType":  1,
+						"Mbps":        20,
+						"ExpireTime":  expireAt.Format("2006-01-02 15:04:05"),
+						"AreaCode":    "NA",
+						"CountryCode": "US",
+						"CountryName": "United States",
+						"CityCode":    "LAX",
+						"CityName":    "Los Angeles",
+					},
+				},
+			}
+		default:
+			return false, "60001", "not found", nil
+		}
+	})
+	defer mockIPDeep.Close()
+
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:               "ipdeep-c6b",
+		BaseURL:            mockIPDeep.URL,
+		ApiKey:             "k-c6b",
+		ApiSecret:          "s-c6b",
+		Protocol:           constants.ConnectionProtocolIPDeep,
+		ExchangeRate:       7.0,
+		PriceMarkupPercent: 20,
+		AllowNewPurchase:   &trueVal,
+		AllowRenew:         &trueVal,
+		ExtraConfig: jsonmap.JSON{
+			"static_ip_pricing": map[string]any{
+				"base_bandwidth_mbps":           10,
+				"bandwidth_step_mbps":           5,
+				"bandwidth_step_upstream_price": 2.0,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate conn: %v", err)
+	}
+
+	staticIPSvc, procSvc, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku10 := seedProductAndSKU(t, db, "c6b-10m-sku", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	p10 := decimal.RequireFromString("40.00")
+	p20 := decimal.RequireFromString("75.00")
+	if _, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID:   conn.ID,
+		LocalProductID: prod.ID,
+		LocalSKUID:     sku10.ID,
+		SpecKey:        "res_pro_bw:US:LAX:10m",
+		RenewPlans:     []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "30天(10M)", DurationDays: 30, PriceAmount: &p10, Currency: "CNY"}},
+	}); err != nil {
+		t.Fatalf("save 10m plan: %v", err)
+	}
+	if err := db.Create(&staticipdomain.RenewPlan{
+		ConnectionID:     conn.ID,
+		LocalProductID:   prod.ID,
+		LocalSKUID:       0,
+		SpecKey:          "res_pro_bw:US:LAX:20m",
+		ProviderPlanID:   "30",
+		Name:             "30天(20M)",
+		DurationDays:     30,
+		UpstreamPrice:    money.FromDecimal(decimal.RequireFromString("9.00")),
+		UpstreamCurrency: "USD",
+		PriceAmount:      money.FromDecimal(p20),
+		Currency:         "CNY",
+		IsActive:         true,
+	}).Error; err != nil {
+		t.Fatalf("seed 20m renew plan: %v", err)
+	}
+
+	const userID uint = 8801
+	inst := &staticipdomain.Instance{
+		UserID:             userID,
+		OrderID:            501,
+		OrderNo:            "INIT-C6B-1",
+		ProcurementOrderID: 501,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku10.ID,
+		SpecKey:            "res_pro_bw:US:LAX:10m",
+		ExternalInstanceID: "90010",
+		Host:               "lax-90010.proxy.example",
+		ExitIP:             "198.51.100.90",
+		Port:               "1080",
+		Username:           "bwuser",
+		Password:           "bwpass",
+		Protocol:           "socks5",
+		CountryCode:        "US",
+		CountryName:        "United States",
+		CityCode:           "LAX",
+		CityName:           "Los Angeles",
+		Status:             constants.StaticIPStatusActive,
+		Mbps:               10,
+		ExpireAt:           &expireAt,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+		t.Fatalf("seed instance: %v", err)
+	}
+
+	router := gin.New()
+	userGroup := router.Group("/api/v1", func(c *gin.Context) {
+		if raw := c.GetHeader("X-Test-User"); raw != "" {
+			if uid, parseErr := strconv.ParseUint(raw, 10, 64); parseErr == nil {
+				c.Set("user_id", uint(uid))
+			}
+		}
+		c.Next()
+	})
+	staticiphttp.RegisterUserRoutes(userGroup, staticiphttp.NewUserHandler(staticIPSvc))
+
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-User", strconv.FormatUint(uint64(userID), 10))
+		req.RemoteAddr = "198.51.100.99:45678"
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	listW := doJSON(http.MethodGet, "/api/v1/static-ips", nil)
+	if listW.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/static-ips status=%d body=%s", listW.Code, listW.Body.String())
+	}
+	var listEnv struct {
+		StatusCode int                               `json:"status_code"`
+		Data       []staticipdomain.UserInstanceView `json:"data"`
+	}
+	if err := json.Unmarshal(listW.Body.Bytes(), &listEnv); err != nil || listEnv.StatusCode != 0 || len(listEnv.Data) != 1 {
+		t.Fatalf("unexpected list response: %s", listW.Body.String())
+	}
+	if !listEnv.Data[0].CanChangeBandwidth || listEnv.Data[0].BandwidthStepMbps != 5 || len(listEnv.Data[0].BandwidthOptions) != 1 || listEnv.Data[0].BandwidthOptions[0] != 20 {
+		t.Fatalf("expected can_change_bandwidth=true step=5 options=[20], got %+v", listEnv.Data[0])
+	}
+
+	quotePath := fmt.Sprintf("/api/v1/static-ips/%d/change-bandwidth-quote", inst.ID)
+	var quoteResp staticipdomain.BandwidthChangeQuoteView
+	var quoteDurations []time.Duration
+	for i := 0; i < 5; i++ {
+		start := time.Now()
+		w := doJSON(http.MethodPost, quotePath, map[string]any{"target_mbps": 20})
+		elapsed := time.Since(start)
+		quoteDurations = append(quoteDurations, elapsed)
+		if w.Code != http.StatusOK {
+			t.Fatalf("quote run %d status=%d body=%s", i, w.Code, w.Body.String())
+		}
+		var env struct {
+			StatusCode int                                     `json:"status_code"`
+			Data       staticipdomain.BandwidthChangeQuoteView `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.StatusCode != 0 {
+			t.Fatalf("quote run %d parse failed: %s", i, w.Body.String())
+		}
+		quoteResp = env.Data
+	}
+	if buyCalls.Load() != 0 || bwCalls.Load() != 0 {
+		t.Fatalf("quote must not call upstream HTTP, got buy=%d bw=%d", buyCalls.Load(), bwCalls.Load())
+	}
+	if quoteResp.CurrentMbps != 10 || quoteResp.TargetMbps != 20 || quoteResp.NextSpecKey != "res_pro_bw:US:LAX:20m" || !quoteResp.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+		t.Fatalf("unexpected quote response: %+v", quoteResp)
+	}
+	sort.Slice(quoteDurations, func(i, j int) bool { return quoteDurations[i] < quoteDurations[j] })
+	medianQuote := quoteDurations[len(quoteDurations)/2]
+	if medianQuote >= 20*time.Millisecond {
+		t.Fatalf("quote HTTP median latency %v exceeded 20ms budget (runs=%v)", medianQuote, quoteDurations)
+	}
+	t.Logf("change-bandwidth-quote HTTP 5 runs: median=%v min=%v max=%v", medianQuote, quoteDurations[0], quoteDurations[len(quoteDurations)-1])
+
+	orderPath := fmt.Sprintf("/api/v1/static-ips/%d/change-bandwidth-orders", inst.ID)
+	createW := doJSON(http.MethodPost, orderPath, map[string]any{"target_mbps": 20})
+	if createW.Code != http.StatusOK {
+		t.Fatalf("POST change-bandwidth-orders status=%d body=%s", createW.Code, createW.Body.String())
+	}
+	var orderEnv struct {
+		StatusCode int                                       `json:"status_code"`
+		Data       staticipcontract.BandwidthChangeOrderView `json:"data"`
+	}
+	if err := json.Unmarshal(createW.Body.Bytes(), &orderEnv); err != nil || orderEnv.StatusCode != 0 || orderEnv.Data.OrderID == 0 || orderEnv.Data.OperationID == 0 {
+		t.Fatalf("unexpected create bandwidth order response: %s", createW.Body.String())
+	}
+
+	dupW := doJSON(http.MethodPost, orderPath, map[string]any{"target_mbps": 20})
+	var dupEnv struct {
+		StatusCode int `json:"status_code"`
+	}
+	if err := json.Unmarshal(dupW.Body.Bytes(), &dupEnv); err != nil || dupEnv.StatusCode == 0 {
+		t.Fatalf("expected CAS rejection on second order, got %s", dupW.Body.String())
+	}
+
+	var op staticipdomain.Operation
+	if err := db.First(&op, orderEnv.Data.OperationID).Error; err != nil {
+		t.Fatalf("load op: %v", err)
+	}
+	if op.ActionType != constants.ProcurementActionChangeBandwidth {
+		t.Fatalf("op.ActionType = %q, want %q", op.ActionType, constants.ProcurementActionChangeBandwidth)
+	}
+
+	paidAt := time.Now().UTC()
+	if err := db.Model(&orderdomain.Order{}).Where("id = ?", orderEnv.Data.OrderID).Updates(map[string]any{
+		"status":  constants.OrderStatusPaid,
+		"paid_at": &paidAt,
+	}).Error; err != nil {
+		t.Fatalf("mark order paid: %v", err)
+	}
+	if err := procSvc.CreateForOrder(orderEnv.Data.OrderID); err != nil {
+		t.Fatalf("CreateForOrder: %v", err)
+	}
+	var procOrder procurementdomain.Order
+	if err := db.Where("local_order_id = ?", orderEnv.Data.OrderID).First(&procOrder).Error; err != nil {
+		t.Fatalf("load procurement order: %v", err)
+	}
+	if procOrder.ActionType != constants.ProcurementActionChangeBandwidth {
+		t.Fatalf("procOrder.ActionType = %q, want %q", procOrder.ActionType, constants.ProcurementActionChangeBandwidth)
+	}
+	if err := procSvc.SubmitToUpstream(procOrder.ID); err != nil {
+		t.Fatalf("SubmitToUpstream: %v", err)
+	}
+	if buyCalls.Load() != 0 || bwCalls.Load() != 1 {
+		t.Fatalf("expected buyCalls=0 bwCalls=1, got buy=%d bw=%d", buyCalls.Load(), bwCalls.Load())
+	}
+	bwReqMu.Lock()
+	gotBWReq := bwReq
+	bwReqMu.Unlock()
+	if items, _ := gotBWReq["ChangeBandWidthPriceList"].([]any); len(items) != 1 {
+		t.Fatalf("expected ChangeBandWidthPriceList with 1 item, got %+v", gotBWReq)
+	}
+	if err := procSvc.PollUpstreamStatus(procOrder.ID); err != nil {
+		t.Fatalf("PollUpstreamStatus: %v", err)
+	}
+
+	reloadedInst, err := store.GetByID(inst.ID)
+	if err != nil || reloadedInst == nil {
+		t.Fatalf("reload inst: %v", err)
+	}
+	if reloadedInst.Mbps != 20 || reloadedInst.SpecKey != "res_pro_bw:US:LAX:20m" || reloadedInst.LocalSKUID != 0 || reloadedInst.PendingOperationID != 0 {
+		t.Fatalf("expected migrated 20m instance with cleared lock, got %+v", reloadedInst)
+	}
+	db.First(&op, op.ID)
+	if op.Status != constants.StaticIPOperationStatusCompleted {
+		t.Fatalf("expected op completed, got %q", op.Status)
+	}
+
+	var ful fulfillmentdomain.Fulfillment
+	if err := db.Where("order_id = ?", orderEnv.Data.OrderID).First(&ful).Error; err != nil {
+		t.Fatalf("load fulfillment: %v", err)
+	}
+	if ful.LogisticsJSON["action"] != constants.ProcurementActionChangeBandwidth {
+		t.Fatalf("expected fulfillment action=change_bandwidth, got %+v", ful.LogisticsJSON)
+	}
+	receipt, _ := ful.LogisticsJSON["change_bandwidth_receipt"].(map[string]any)
+	if receipt == nil || receipt["previous_mbps"] != float64(10) || receipt["target_mbps"] != float64(20) {
+		t.Fatalf("unexpected change_bandwidth_receipt: %+v", ful.LogisticsJSON["change_bandwidth_receipt"])
+	}
+
+	userView, err := staticIPSvc.GetUserInstance(userID, inst.ID)
+	if err != nil {
+		t.Fatalf("GetUserInstance after upgrade: %v", err)
+	}
+	if len(userView.RenewPlans) != 1 || !userView.RenewPlans[0].PriceAmount.Decimal.Equal(p20) {
+		t.Fatalf("expected 20M renew plan (75.00) after upgrade, got %+v", userView.RenewPlans)
+	}
+}
+
+func TestResolveForOrderChangeBandwidthAlreadySatisfied(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-r4-bw", BaseURL: "https://mock.local", ApiKey: "k-r4-bw", ApiSecret: "s-r4-bw",
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.0, PriceMarkupPercent: 20,
+		AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		ExtraConfig: jsonmap.JSON{
+			"static_ip_pricing": map[string]any{
+				"base_bandwidth_mbps":           10,
+				"bandwidth_step_mbps":           5,
+				"bandwidth_step_upstream_price": 2.0,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	_ = connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive)
+
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "r4-bw-sku", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+	if err := db.Create(&staticipdomain.RenewPlan{
+		ConnectionID: conn.ID, LocalProductID: prod.ID, LocalSKUID: 0,
+		SpecKey: "res_r4:US:LAX:20m", ProviderPlanID: "30", Name: "30D-20M",
+		DurationDays: 30, PriceAmount: money.FromDecimal(decimal.RequireFromString("75.00")), Currency: "CNY", IsActive: true,
+	}).Error; err != nil {
+		t.Fatalf("seed 20m plan: %v", err)
+	}
+
+	exp := time.Now().UTC().Add(15 * 24 * time.Hour)
+	inst := &staticipdomain.Instance{
+		UserID: 7701, OrderID: 1, OrderNo: "INIT-R4-BW", ProcurementOrderID: 1,
+		ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+		LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "res_r4:US:LAX:10m",
+		ExternalInstanceID: "90020", Status: constants.StaticIPStatusActive, Mbps: 10, ExpireAt: &exp,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+		t.Fatalf("seed inst: %v", err)
+	}
+
+	created, err := staticIPSvc.CreateBandwidthChangeOrder(context.Background(), staticipcontract.CreateBandwidthChangeOrderInput{
+		UserID:     7701,
+		InstanceID: inst.ID,
+		TargetMbps: 20,
+	})
+	if err != nil {
+		t.Fatalf("CreateBandwidthChangeOrder: %v", err)
+	}
+
+	if err := db.Model(&staticipdomain.Instance{}).Where("id = ?", inst.ID).Update("mbps", 20).Error; err != nil {
+		t.Fatalf("bump mbps: %v", err)
+	}
+
+	spec, resolved, err := staticIPSvc.ResolveForOrder(created.OrderID)
+	if err != nil || !resolved || spec == nil {
+		t.Fatalf("ResolveForOrder: resolved=%v err=%v", resolved, err)
+	}
+	if spec.ActionType != constants.ProcurementActionChangeBandwidth {
+		t.Fatalf("spec.ActionType = %q, want %q", spec.ActionType, constants.ProcurementActionChangeBandwidth)
+	}
+	if satisfied, _ := spec.TargetSpec["already_satisfied"].(bool); !satisfied {
+		t.Fatalf("expected already_satisfied=true in targetSpec, got %+v", spec.TargetSpec)
+	}
+}

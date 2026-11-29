@@ -122,6 +122,7 @@ type UpstreamConnection interface {
 	IdempotentOnReqOrderNo() bool
 	CreateOrder(ctx context.Context, request CreateOrderRequest) (*CreateOrderResult, error)
 	RenewOrder(ctx context.Context, request CreateOrderRequest) (*CreateOrderResult, error)
+	ChangeBandwidthOrder(ctx context.Context, request CreateOrderRequest) (*CreateOrderResult, error)
 	GetOrder(ctx context.Context, ref UpstreamOrderRef) (*UpstreamOrder, error)
 	FindOrderByReqNo(ctx context.Context, reqOrderNo string, submittedAt *time.Time) (*UpstreamOrder, error)
 	CancelOrder(ctx context.Context, ref UpstreamOrderRef) error
