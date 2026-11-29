@@ -32,7 +32,7 @@
     <div class="flex justify-between gap-3 text-[13px]"><span class="text-muted-foreground">{{ t('orderDetail.fulfillmentStatus') }}</span><span class="font-semibold text-foreground">{{ fulfillmentStatusLabelText(fulfillment.status) }}</span></div>
 
     <div
-      v-if="isStaticIPOrder"
+      v-if="isStaticIPOrder && !hideStaticIpBanner"
       class="mt-1 flex flex-col gap-2.5 rounded-md border border-primary/25 bg-primary/5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
       data-testid="order-detail-static-ip-banner"
     >
@@ -75,41 +75,13 @@
   </div>
 </template>
 
-<script lang="ts">
-export function isStaticIPOrderItem(item: any): boolean {
-  const snapshot = item?.sku_snapshot
-  if (!snapshot || typeof snapshot !== 'object') return false
-  if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
-  const specValues = snapshot.spec_values
-  if (!specValues || typeof specValues !== 'object') return false
-  if (specValues.renew_spec_key) return true
-  if (specValues.proxy_type || specValues.area_code) return true
-  return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
-}
-
-export function isStaticIPFulfillmentContext(fulfillment: any, items?: any[]): boolean {
-  if (fulfillment && typeof fulfillment === 'object') {
-    const rawData =
-      fulfillment.delivery_data && typeof fulfillment.delivery_data === 'object'
-        ? fulfillment.delivery_data
-        : fulfillment.logistics && typeof fulfillment.logistics === 'object'
-          ? fulfillment.logistics
-          : null
-    if (rawData && String(rawData.schema ?? '').trim() === 'static_ip_v1') {
-      return true
-    }
-  }
-  return Array.isArray(items) && items.some(isStaticIPOrderItem)
-}
-</script>
-
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, Copy, Check, Download, Globe, Info } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import StaticIPDeliveryCard from '../../../components/StaticIPDeliveryCard.vue'
-import { isStaticIPFulfillment } from '../../../utils/staticIp'
+import { isStaticIPFulfillment, isStaticIPFulfillmentContext } from '../../../utils/staticIp'
 import { useOrderDisplayHelpers } from '../../../composables/useOrderDisplayHelpers'
 
 const props = defineProps<{
@@ -118,6 +90,7 @@ const props = defineProps<{
   items?: any[]
   orderNo: string
   downloading: boolean
+  hideStaticIpBanner?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -126,9 +99,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const isStaticIPOrder = computed(() =>
-  isStaticIPFulfillment(props.fulfillment) || isStaticIPFulfillmentContext(props.fulfillment, props.items),
-)
+const isStaticIPOrder = computed(() => isStaticIPFulfillmentContext(props.fulfillment, props.items))
 
 const {
   isFulfillmentTruncated, fulfillmentDeliveryLines, instructionBlocks,

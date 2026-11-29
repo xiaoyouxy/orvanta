@@ -637,37 +637,30 @@ test('vault and atelier Payment and OrderDetail components detect static IP orde
     fulfillment: { delivery_data: { schema: 'card_secret_v1' } },
   }
 
-  for (const relPath of [
-    '../src/templates/vault/Payment.vue',
-    '../src/templates/atelier/Payment.vue',
-    '../src/templates/atelier/components/AtelierOrderBody.vue',
-  ]) {
-    const mod = await loadSfcModuleExports(relPath)
-    assert.equal(typeof mod.isStaticIPOrderRecord, 'function', `Expected isStaticIPOrderRecord in ${relPath}`)
-    assert.equal(mod.isStaticIPOrderRecord(staticIpFirstPurchaseOrder), true, `${relPath} first purchase`)
-    assert.equal(mod.isStaticIPOrderRecord(staticIpRenewOrder), true, `${relPath} renew order`)
-    assert.equal(mod.isStaticIPOrderRecord(staticIpChildFulfillmentOrder), true, `${relPath} child fulfillment`)
-    assert.equal(mod.isStaticIPOrderRecord(regularOrder), false, `${relPath} regular order`)
-  }
+  const staticIpUtils = await import('../src/utils/staticIp.ts')
+  assert.equal(typeof staticIpUtils.isStaticIPOrderRecord, 'function', 'Expected isStaticIPOrderRecord in utils/staticIp.ts')
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(staticIpFirstPurchaseOrder), true, 'utils/staticIp.ts first purchase')
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(staticIpRenewOrder), true, 'utils/staticIp.ts renew order')
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(staticIpChildFulfillmentOrder), true, 'utils/staticIp.ts child fulfillment')
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(regularOrder), false, 'utils/staticIp.ts regular order')
 
-  const vaultFulfillmentMod = await loadSfcModuleExports('../src/templates/vault/components/VaultOrderFulfillment.vue')
-  assert.equal(typeof vaultFulfillmentMod.isStaticIPFulfillmentContext, 'function')
+  assert.equal(typeof staticIpUtils.isStaticIPFulfillmentContext, 'function')
   assert.equal(
-    vaultFulfillmentMod.isStaticIPFulfillmentContext(
+    staticIpUtils.isStaticIPFulfillmentContext(
       { delivery_data: { schema: 'static_ip_v1', items: [] } },
       [],
     ),
     true,
   )
   assert.equal(
-    vaultFulfillmentMod.isStaticIPFulfillmentContext(
+    staticIpUtils.isStaticIPFulfillmentContext(
       { status: 'pending' },
       staticIpFirstPurchaseOrder.items,
     ),
     true,
   )
   assert.equal(
-    vaultFulfillmentMod.isStaticIPFulfillmentContext(
+    staticIpUtils.isStaticIPFulfillmentContext(
       { status: 'delivered', payload: 'CODE-123' },
       regularOrder.items,
     ),
@@ -808,4 +801,119 @@ test('parseStaticIPDelivery parses change_bandwidth_receipt and StaticIPPanel ex
 
   const cardSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPDeliveryCard.vue'), 'utf8')
   assert.ok(cardSrc.includes('data-testid="static-ip-change-bandwidth-receipt"'))
+})
+
+test('resolveCartItemRoute rejects backslash and control-character open redirects', async () => {
+  const cartMod = await import('../src/stores/cart.ts')
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: '/\\evil.com' }),
+    '/static-ips/buy',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: 'us-residential-ip', productRoute: '/\\evil.com' }),
+    '/products/us-residential-ip',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: '/path\\with\\backslash' }),
+    '/static-ips/buy',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: '/\tevil.com' }),
+    '/static-ips/buy',
+  )
+})
+
+test('change_bandwidth orders are detected consistently across all 3 storefront templates and vault OrderDetail shows static IP banner when fulfillment is null', async () => {
+  const staticIpUtils = await import('../src/utils/staticIp.ts')
+  assert.equal(typeof staticIpUtils.isStaticIPOrderItem, 'function', 'Expected shared isStaticIPOrderItem in utils/staticIp.ts')
+  assert.equal(typeof staticIpUtils.isStaticIPOrderRecord, 'function', 'Expected shared isStaticIPOrderRecord in utils/staticIp.ts')
+
+  const changeBandwidthOrder = {
+    order_no: 'DJ-STATIC-BW-001',
+    fulfillment: null,
+    items: [
+      {
+        sku_snapshot: {
+          action: 'change_bandwidth',
+          instance_id: 42,
+          next_spec_key: 'res_pro_bw:US:LAX:20m',
+          previous_mbps: 10,
+          target_mbps: 20,
+        },
+      },
+    ],
+  }
+  const renewActionOnlyOrder = {
+    order_no: 'DJ-STATIC-REN-ACTION-001',
+    fulfillment: null,
+    items: [
+      {
+        sku_snapshot: {
+          action: 'renew',
+        },
+      },
+    ],
+  }
+  const instanceSpecKeyOnlyOrder = {
+    order_no: 'DJ-STATIC-BW-FALLBACK-001',
+    fulfillment: null,
+    items: [
+      {
+        sku_snapshot: {
+          instance_id: 42,
+          next_spec_key: 'res_pro_bw:US:LAX:20m',
+        },
+      },
+    ],
+  }
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(changeBandwidthOrder), true)
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(renewActionOnlyOrder), true)
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(instanceSpecKeyOnlyOrder), true)
+
+  const consumerFiles = [
+    '../src/views/Payment.vue',
+    '../src/views/OrderDetail.vue',
+    '../src/templates/vault/Payment.vue',
+    '../src/templates/vault/components/VaultOrderFulfillment.vue',
+    '../src/templates/atelier/Payment.vue',
+    '../src/templates/atelier/components/AtelierOrderBody.vue',
+  ]
+  for (const relPath of consumerFiles) {
+    const src = readFileSync(resolve(__dirname, relPath), 'utf8')
+    assert.ok(
+      src.includes('utils/staticIp'),
+      `${relPath} must import shared static IP order helpers from utils/staticIp`,
+    )
+  }
+
+  const vaultBodySrc = readFileSync(resolve(__dirname, '../src/templates/vault/components/VaultOrderBody.vue'), 'utf8')
+  assert.ok(
+    vaultBodySrc.includes('data-testid="order-detail-static-ip-banner"'),
+    'VaultOrderBody.vue must render order-detail-static-ip-banner even when fulfillment is null',
+  )
+  assert.ok(
+    vaultBodySrc.includes('to="/me/static-ips"'),
+    'VaultOrderBody.vue must render /me/static-ips link',
+  )
+  assert.ok(
+    vaultBodySrc.includes(':hide-static-ip-banner="true"'),
+    'VaultOrderBody.vue must suppress duplicate banner inside VaultOrderFulfillment',
+  )
+
+  const vaultFulfillmentSrc = readFileSync(
+    resolve(__dirname, '../src/templates/vault/components/VaultOrderFulfillment.vue'),
+    'utf8',
+  )
+  const propsBlock = /defineProps<\{([\s\S]*?)\}>\(\)/.exec(vaultFulfillmentSrc)
+  assert.ok(propsBlock, 'VaultOrderFulfillment.vue must declare props via defineProps')
+  const declaredProps = new Set([...propsBlock[1].matchAll(/^\s*(\w+)\??:/gm)].map((m) => m[1]))
+  const camelize = (name: string) => name.replace(/-(\w)/g, (_, c: string) => c.toUpperCase())
+  for (const usage of vaultBodySrc.matchAll(/<VaultOrderFulfillment\b([\s\S]*?)\/>/g)) {
+    for (const bound of usage[1].matchAll(/\s:([a-z][\w-]*)=/g)) {
+      assert.ok(
+        declaredProps.has(camelize(bound[1])),
+        `VaultOrderBody.vue binds :${bound[1]} but VaultOrderFulfillment.vue declares no prop ${camelize(bound[1])}`,
+      )
+    }
+  }
 })

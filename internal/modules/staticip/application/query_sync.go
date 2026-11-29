@@ -311,6 +311,11 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 	beforePassword := inst.Password
 	beforeMbps := inst.Mbps
 	beforeSpecKey := inst.SpecKey
+	var beforeExpireAt *time.Time
+	if inst.ExpireAt != nil {
+		t := inst.ExpireAt.UTC()
+		beforeExpireAt = &t
+	}
 	remote, err := s.providerGateway.GetStaticIP(ctx, inst.ConnectionID, inst.ExternalInstanceID)
 	if err != nil {
 		return nil, err
@@ -321,10 +326,17 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 
 	now := time.Now().UTC()
 	applyRemoteStaticIP(inst, remote, now)
-	if err := s.instances.Update(inst); err != nil {
+	if err := s.instances.UpdateSyncedFields(inst); err != nil {
 		return nil, err
 	}
 	needReload := false
+	expireChanged, err := s.instances.UpdateExpireAtIfUnchanged(inst.ID, beforeExpireAt, inst.ExpireAt, inst.RenewCutoffAt, inst.Status, now)
+	if err != nil {
+		return nil, err
+	}
+	if !expireChanged {
+		needReload = true
+	}
 	if remotePassword := strings.TrimSpace(remote.Password); remotePassword != "" {
 		changed, err := s.instances.UpdatePasswordIfUnchanged(inst.ID, beforePassword, remotePassword, now)
 		if err != nil {
@@ -358,6 +370,9 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 			inst.Mbps = fresh.Mbps
 			inst.SpecKey = fresh.SpecKey
 			inst.LocalSKUID = fresh.LocalSKUID
+			inst.ExpireAt = fresh.ExpireAt
+			inst.RenewCutoffAt = fresh.RenewCutoffAt
+			inst.Status = fresh.Status
 		}
 	}
 	return inst, nil

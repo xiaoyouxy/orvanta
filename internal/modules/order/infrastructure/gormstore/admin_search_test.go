@@ -122,3 +122,75 @@ func TestOrderRepositoryListAdminSupportsUserKeyword(t *testing.T) {
 		t.Fatalf("unexpected result by provider user id: total=%d rows=%+v", total, rows)
 	}
 }
+
+func TestOrderRepositoryListAdminSupportsSplitChildOrderNo(t *testing.T) {
+	_, orderRepo, db := setupAdminSearchRepositoryTest(t)
+
+	now := time.Now().UTC()
+	parent := orderdomain.Order{
+		OrderNo:   "DJ202611290001",
+		UserID:    101,
+		Status:    "paid",
+		Currency:  "CNY",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := db.Create(&parent).Error; err != nil {
+		t.Fatalf("create parent order failed: %v", err)
+	}
+	otherParent := orderdomain.Order{
+		OrderNo:   "DJ202611290002",
+		UserID:    102,
+		Status:    "paid",
+		Currency:  "CNY",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := db.Create(&otherParent).Error; err != nil {
+		t.Fatalf("create other parent order failed: %v", err)
+	}
+
+	child1 := orderdomain.Order{
+		OrderNo:   "DJ202611290001-01",
+		ParentID:  &parent.ID,
+		UserID:    101,
+		Status:    "paid",
+		Currency:  "CNY",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	child2 := orderdomain.Order{
+		OrderNo:   "DJ202611290001-02",
+		ParentID:  &parent.ID,
+		UserID:    101,
+		Status:    "paid",
+		Currency:  "CNY",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := db.Create(&child1).Error; err != nil {
+		t.Fatalf("create child1 failed: %v", err)
+	}
+	if err := db.Create(&child2).Error; err != nil {
+		t.Fatalf("create child2 failed: %v", err)
+	}
+
+	rows, total, err := orderRepo.ListAdmin(ordercontract.ListFilter{Page: 1, PageSize: 20, OrderNo: "DJ202611290001-01"})
+	if err != nil {
+		t.Fatalf("list orders by split child order_no failed: %v", err)
+	}
+	if total != 1 || len(rows) != 1 || rows[0].ID != parent.ID {
+		t.Fatalf("expected parent order %d when filtering by split child order_no, got total=%d rows=%+v", parent.ID, total, rows)
+	}
+	if len(rows[0].Children) != 2 {
+		t.Fatalf("expected 2 preloaded children on parent order, got %d", len(rows[0].Children))
+	}
+
+	parentRows, parentTotal, err := orderRepo.ListAdmin(ordercontract.ListFilter{Page: 1, PageSize: 20, OrderNo: "DJ202611290001"})
+	if err != nil {
+		t.Fatalf("list orders by parent order_no failed: %v", err)
+	}
+	if parentTotal != 1 || len(parentRows) != 1 || parentRows[0].ID != parent.ID {
+		t.Fatalf("expected parent order %d when filtering by parent order_no, got total=%d rows=%+v", parent.ID, parentTotal, parentRows)
+	}
+}

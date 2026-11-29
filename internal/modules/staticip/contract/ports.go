@@ -17,10 +17,11 @@ type InstanceRepository interface {
 	SummarizeByUser(userID uint) (UserInstanceSummary, error)
 	ListForExpiryScan(afterID uint, expiringBefore time.Time, limit int) ([]domain.Instance, error)
 	UpsertBatch(instances []*domain.Instance) error
-	Update(instance *domain.Instance) error
+	UpdateSyncedFields(instance *domain.Instance) error
 	UpdatePasswordColumn(id uint, newPassword string, now time.Time) error
 	UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword string, now time.Time) (bool, error)
 	UpdateBandwidthIfUnchanged(id uint, expectedMbps, newMbps int, nextSpecKey string, now time.Time) (bool, error)
+	UpdateExpireAtIfUnchanged(id uint, expectedExpireAt, newExpireAt, newRenewCutoffAt *time.Time, newStatus string, now time.Time) (bool, error)
 	UpdateStatusIfCurrent(id uint, fromStatus, toStatus string, now time.Time) (bool, error)
 	ClaimExpiryReminder(id uint, expireAt time.Time, tierDays int, now time.Time) (bool, error)
 }

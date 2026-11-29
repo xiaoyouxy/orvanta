@@ -306,7 +306,7 @@ func (s *Store) UpsertBatch(instances []*domain.Instance) error {
 	})
 }
 
-func (s *Store) Update(instance *domain.Instance) error {
+func (s *Store) UpdateSyncedFields(instance *domain.Instance) error {
 	if instance == nil || instance.ID == 0 {
 		return staticipcontract.ErrInvalidInput
 	}
@@ -315,8 +315,6 @@ func (s *Store) Update(instance *domain.Instance) error {
 		instance.UpdatedAt = now
 	}
 	instance.ActivatedAt = normalizeTimePtrUTC(instance.ActivatedAt)
-	instance.ExpireAt = normalizeTimePtrUTC(instance.ExpireAt)
-	instance.RenewCutoffAt = normalizeTimePtrUTC(instance.RenewCutoffAt)
 	instance.LastSyncedAt = normalizeTimePtrUTC(instance.LastSyncedAt)
 	return s.db.Model(&domain.Instance{}).
 		Where("id = ? AND deleted_at IS NULL", instance.ID).
@@ -333,16 +331,66 @@ func (s *Store) Update(instance *domain.Instance) error {
 			"port":             instance.Port,
 			"username":         instance.Username,
 			"protocol":         instance.Protocol,
-			"status":           instance.Status,
 			"native_type":      instance.NativeType,
 			"is_special_offer": instance.IsSpecialOffer,
 			"activated_at":     instance.ActivatedAt,
-			"expire_at":        instance.ExpireAt,
-			"renew_cutoff_at":  instance.RenewCutoffAt,
 			"last_synced_at":   instance.LastSyncedAt,
 			"provider_meta":    instance.ProviderMeta,
 			"updated_at":       instance.UpdatedAt,
 		}).Error
+}
+
+func (s *Store) UpdateExpireAtIfUnchanged(id uint, expectedExpireAt, newExpireAt, newRenewCutoffAt *time.Time, newStatus string, now time.Time) (bool, error) {
+	if id == 0 {
+		return false, staticipcontract.ErrInvalidInput
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	expectedUTC := normalizeTimePtrUTC(expectedExpireAt)
+	newExpireUTC := normalizeTimePtrUTC(newExpireAt)
+	newCutoffUTC := normalizeTimePtrUTC(newRenewCutoffAt)
+	trimmedStatus := strings.TrimSpace(newStatus)
+
+	var updated bool
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var current domain.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "expire_at", "status").
+			Where("deleted_at IS NULL AND id = ?", id).
+			First(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if (current.ExpireAt == nil) != (expectedUTC == nil) {
+			return nil
+		}
+		if current.ExpireAt != nil && !current.ExpireAt.UTC().Equal(expectedUTC.UTC()) {
+			return nil
+		}
+
+		updates := map[string]any{
+			"expire_at":       newExpireUTC,
+			"renew_cutoff_at": newCutoffUTC,
+			"updated_at":      now,
+		}
+		if trimmedStatus != "" {
+			updates["status"] = trimmedStatus
+		}
+		res := tx.Model(&domain.Instance{}).
+			Where("id = ? AND deleted_at IS NULL", id).
+			Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		updated = res.RowsAffected > 0
+		return nil
+	})
+	return updated, err
 }
 
 func (s *Store) UpdatePasswordColumn(id uint, newPassword string, now time.Time) error {
@@ -561,6 +609,9 @@ func (s *Store) ApplyRenewFulfillment(cmd staticipcontract.ApplyRenewFulfillment
 			result = op
 			return nil
 		}
+		if op.Status != constants.StaticIPOperationStatusPending {
+			return fmt.Errorf("static ip operation %d cannot apply fulfillment in status %q", op.ID, op.Status)
+		}
 
 		instanceIDs := make([]uint, 0, len(cmd.Updates))
 		for _, u := range cmd.Updates {
@@ -728,6 +779,9 @@ func (s *Store) ApplyBandwidthChangeFulfillment(cmd staticipcontract.ApplyBandwi
 			}
 			result = op
 			return nil
+		}
+		if op.Status != constants.StaticIPOperationStatusPending {
+			return fmt.Errorf("static ip operation %d cannot apply fulfillment in status %q", op.ID, op.Status)
 		}
 
 		targetIDs := dedupeUintSlice([]uint(op.TargetInstanceIDs))

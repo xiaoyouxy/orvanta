@@ -291,7 +291,8 @@ func isUpstreamTransitionAllowed(current, upstreamStatus string) bool {
 	case "delivered", "completed", "fulfilled", "canceled", "partial_failed", "provision_failed":
 		switch current {
 		case constants.ProcurementStatusFulfilled, constants.ProcurementStatusCompleted,
-			constants.ProcurementStatusRefunded, constants.ProcurementStatusCanceled:
+			constants.ProcurementStatusRefunded, constants.ProcurementStatusCanceled,
+			constants.ProcurementStatusRejected, constants.ProcurementStatusFailedDefinitive:
 			return false
 		}
 	}

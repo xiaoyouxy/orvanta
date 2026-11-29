@@ -2022,3 +2022,275 @@ func TestSubmitToUpstream_ChangeBandwidthFlowConcurrencyGuardAndRefunds(t *testi
 		}
 	})
 }
+
+func TestSubmitToUpstream_AndRetryManual_BlockTerminatedStaticIPOperation(t *testing.T) {
+	setupStaticIPSubmitEnv := func(t *testing.T, handler func(path string, bizPlain string) (bool, string, string, any)) (
+		*gorm.DB,
+		*staticipapp.Service,
+		*procurementapp.Service,
+		*walletgormstore.Store,
+		*userdomain.User,
+		*staticipdomain.Instance,
+		*httptest.Server,
+	) {
+		t.Helper()
+		db := setupProcurementTestDB(t)
+		if err := db.AutoMigrate(
+			&userdomain.User{},
+			&productdomain.Product{},
+			&productdomain.ProductSKU{},
+			&staticipdomain.Instance{},
+			&staticipdomain.RenewPlan{},
+			&staticipdomain.Operation{},
+			&walletdomain.Account{},
+			&walletdomain.Transaction{},
+			&paymentdomain.Payment{},
+			&affiliatedomain.Profile{},
+			&affiliatedomain.Commission{},
+			&affiliatedomain.WithdrawRequest{},
+			&settingsgormstore.SettingRecord{},
+		); err != nil {
+			t.Fatalf("automigrate static ip tables: %v", err)
+		}
+
+		mockServer := newMockIPDeepProcurementServer(t, "k-term", "s-term", handler)
+		connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+		trueVal := true
+		conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+			Name: "ipdeep-term-test", BaseURL: mockServer.URL, ApiKey: "k-term", ApiSecret: "s-term",
+			Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.0, PriceMarkupPercent: 20,
+			AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+			ExtraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"base_bandwidth_mbps":           10,
+					"bandwidth_step_mbps":           5,
+					"bandwidth_step_upstream_price": 2.0,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("create conn: %v", err)
+		}
+		_ = connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive)
+
+		buyer := &userdomain.User{
+			Email: fmt.Sprintf("term-buyer-%d@example.com", time.Now().UnixNano()), PasswordHash: "hash",
+			Status: constants.UserStatusActive, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		}
+		if err := db.Create(buyer).Error; err != nil {
+			t.Fatalf("create buyer: %v", err)
+		}
+		prod := &productdomain.Product{
+			Slug: fmt.Sprintf("term-prod-%d", time.Now().UnixNano()), TitleJSON: jsonmap.JSON{"zh-CN": "Static IP"},
+			PurchaseType: constants.ProductPurchaseMember, FulfillmentType: constants.FulfillmentTypeUpstream, IsActive: true,
+		}
+		db.Create(prod)
+		sku := &productdomain.ProductSKU{
+			ProductID: prod.ID, SKUCode: "TERM-10M-30D", PriceAmount: money.FromDecimal(decimal.RequireFromString("40.00")),
+			ManualStockTotal: constants.ManualStockUnlimited, IsActive: true,
+		}
+		db.Create(sku)
+		db.Create(&staticipdomain.RenewPlan{
+			ConnectionID: conn.ID, LocalProductID: prod.ID, LocalSKUID: sku.ID,
+			SpecKey: "term_line:US:LAX:10m", ProviderPlanID: "30", Name: "30天 10M",
+			DurationDays: 30, PriceAmount: money.FromDecimal(decimal.RequireFromString("50.00")), Currency: "CNY", IsActive: true,
+		})
+		db.Create(&staticipdomain.RenewPlan{
+			ConnectionID: conn.ID, LocalProductID: prod.ID, LocalSKUID: 0,
+			SpecKey: "term_line:US:LAX:20m", ProviderPlanID: "30", Name: "30天 20M",
+			DurationDays: 30, PriceAmount: money.FromDecimal(decimal.RequireFromString("75.00")), Currency: "CNY", IsActive: true,
+		})
+
+		exp := time.Now().UTC().Add(15 * 24 * time.Hour)
+		inst := &staticipdomain.Instance{
+			UserID: buyer.ID, OrderID: 1, OrderNo: "INIT-TERM", ProcurementOrderID: 1,
+			ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+			LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "term_line:US:LAX:10m",
+			ExternalInstanceID: "88900", Status: constants.StaticIPStatusActive, Mbps: 10, ExpireAt: &exp,
+		}
+		staticIPStore := staticipgormstore.New(db)
+		if err := staticIPStore.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+			t.Fatalf("seed inst: %v", err)
+		}
+
+		orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+		staticIPSvc := staticipapp.NewService(staticipapp.Options{
+			Instances:        staticIPStore,
+			RenewPlans:       staticIPStore.RenewPlans(),
+			Bindings:         staticIPStore,
+			ProviderGateway:  staticipprovider.New(connSvc),
+			OrderReader:      staticiporderreader.New(orderStore),
+			CurrencyProvider: stubSupplyCurrencyProvider{currency: "CNY"},
+			Operations:       staticIPStore,
+			OrderCreator:     staticiporderadapter.New(staticIPStore, stubRenewExpireMinutes{}, 15, nil),
+		})
+
+		walletStore := walletgormstore.New(db)
+		walletSvc := walletapp.NewService(walletapp.Options{Repository: walletStore, Transactions: walletStore})
+		refundSvc := orderrefund.New(
+			orderStore,
+			usergormstore.New(db),
+			affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil),
+			settingsapp.NewService(settingsgormstore.New(db)),
+			walletSvc,
+			paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+		)
+		procSvc := procurementapp.NewService(procurementapp.Options{
+			Repository:               procurementgormstore.New(db),
+			Orders:                   procurementorder.New(orderStore),
+			ProductMappings:          procurementmapping.NewProducts(mappinggormstore.NewMappingStore(db)),
+			SKUMappings:              procurementmapping.NewSKUs(mappinggormstore.NewSKUMappingStore(db)),
+			Connections:              procurementupstream.New(connSvc),
+			OrderLifecycle:           procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+			FulfillmentHook:          staticIPSvc,
+			OperationResolver:        staticIPSvc,
+			OperationTerminationHook: staticIPSvc,
+			OrderRefund:              &spyAutoRefundPort{refunder: orderwiring.NewAutoRefunder(orderStore, refundSvc)},
+			Notifications:            &captureNotifier{},
+		})
+		return db, staticIPSvc, procSvc, walletStore, buyer, inst, mockServer
+	}
+
+	t.Run("terminated_failed_op_blocks_retry_manual_and_submit", func(t *testing.T) {
+		var upstreamCalls atomic.Int32
+		db, staticIPSvc, procSvc, _, buyer, inst, server := setupStaticIPSubmitEnv(t, func(path string, _ string) (bool, string, string, any) {
+			upstreamCalls.Add(1)
+			return false, "40007", "must not be called for terminated op", nil
+		})
+		defer server.Close()
+
+		var plan staticipdomain.RenewPlan
+		if err := db.Where("local_sku_id = ?", inst.LocalSKUID).First(&plan).Error; err != nil {
+			t.Fatalf("load renew plan: %v", err)
+		}
+		renewView, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+			UserID: buyer.ID, InstanceIDs: []uint{inst.ID}, RenewPlanID: plan.ID,
+		})
+		if err != nil {
+			t.Fatalf("CreateRenewOrder: %v", err)
+		}
+		paidAt := time.Now().UTC()
+		db.Model(&orderdomain.Order{}).Where("id = ?", renewView.OrderID).Updates(map[string]any{"status": constants.OrderStatusPaid, "paid_at": &paidAt})
+		if err := procSvc.CreateForOrder(renewView.OrderID); err != nil {
+			t.Fatalf("CreateForOrder: %v", err)
+		}
+		var proc ProcurementOrder
+		db.Where("local_order_id = ?", renewView.OrderID).First(&proc)
+
+		if err := staticIPSvc.MarkOperationTerminatedByOrderID(renewView.OrderID, constants.StaticIPOperationStatusFailed, "rejected by upstream"); err != nil {
+			t.Fatalf("MarkOperationTerminatedByOrderID: %v", err)
+		}
+		db.Model(&proc).Update("status", constants.ProcurementStatusRejected)
+
+		if err := procSvc.RetryManual(proc.ID); err == nil {
+			t.Fatalf("expected RetryManual on terminated rejected operation to fail")
+		}
+		db.First(&proc, proc.ID)
+		if proc.Status != constants.ProcurementStatusRejected {
+			t.Fatalf("expected proc status to remain rejected, got %q", proc.Status)
+		}
+
+		// Even if procurement status is forced back to pending, SubmitToUpstream must re-resolve and refuse upstream call.
+		db.Model(&proc).Update("status", constants.ProcurementStatusPending)
+		if err := procSvc.SubmitToUpstream(proc.ID); err != nil {
+			t.Fatalf("SubmitToUpstream on terminated op returned err: %v", err)
+		}
+		if upstreamCalls.Load() != 0 {
+			t.Fatalf("expected 0 upstream calls for terminated static ip op, got %d", upstreamCalls.Load())
+		}
+		db.First(&proc, proc.ID)
+		if proc.Status != constants.ProcurementStatusFailedDefinitive {
+			t.Fatalf("expected failed_definitive after re-resolve, got %q", proc.Status)
+		}
+	})
+
+	t.Run("change_bandwidth_satisfied_after_create_blocks_submit_and_retry_manual", func(t *testing.T) {
+		var upstreamCalls atomic.Int32
+		db, staticIPSvc, procSvc, _, buyer, inst, server := setupStaticIPSubmitEnv(t, func(path string, _ string) (bool, string, string, any) {
+			upstreamCalls.Add(1)
+			return false, "40007", "must not call upstream when already satisfied", nil
+		})
+		defer server.Close()
+
+		created, err := staticIPSvc.CreateBandwidthChangeOrder(context.Background(), staticipcontract.CreateBandwidthChangeOrderInput{
+			UserID: buyer.ID, InstanceID: inst.ID, TargetMbps: 20,
+		})
+		if err != nil {
+			t.Fatalf("CreateBandwidthChangeOrder: %v", err)
+		}
+		paidAt := time.Now().UTC()
+		db.Model(&orderdomain.Order{}).Where("id = ?", created.OrderID).Updates(map[string]any{"status": constants.OrderStatusPaid, "paid_at": &paidAt})
+		if err := procSvc.CreateForOrder(created.OrderID); err != nil {
+			t.Fatalf("CreateForOrder: %v", err)
+		}
+		var proc ProcurementOrder
+		db.Where("local_order_id = ?", created.OrderID).First(&proc)
+
+		// Bandwidth increases after CreateForOrder (before SubmitToUpstream).
+		db.Model(&staticipdomain.Instance{}).Where("id = ?", inst.ID).Update("mbps", 20)
+
+		// RetryManual on a rejected procurement order whose target bandwidth is already satisfied must fail.
+		db.Model(&proc).Update("status", constants.ProcurementStatusRejected)
+		if err := procSvc.RetryManual(proc.ID); err == nil {
+			t.Fatalf("expected RetryManual to fail when bandwidth is already satisfied")
+		}
+
+		// SubmitToUpstream on pending procurement order must re-resolve and block without calling upstream.
+		db.Model(&proc).Update("status", constants.ProcurementStatusPending)
+		if err := procSvc.SubmitToUpstream(proc.ID); err != nil {
+			t.Fatalf("SubmitToUpstream: %v", err)
+		}
+		if upstreamCalls.Load() != 0 {
+			t.Fatalf("expected 0 upstream calls when already satisfied post-create, got %d", upstreamCalls.Load())
+		}
+		db.First(&proc, proc.ID)
+		if proc.Status != constants.ProcurementStatusFailedDefinitive {
+			t.Fatalf("expected failed_definitive, got %q", proc.Status)
+		}
+	})
+}
+
+func TestHandleUpstreamCallback_RejectsDeliveredOnTerminalRejectedAndFailedDefinitive(t *testing.T) {
+	for _, terminalStatus := range []string{
+		constants.ProcurementStatusRejected,
+		constants.ProcurementStatusFailedDefinitive,
+	} {
+		t.Run(terminalStatus, func(t *testing.T) {
+			db := setupProcurementTestDB(t)
+			ord := createProcTestOrder(t, db, "PROC-TERM-"+terminalStatus, constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+			proc := createTestProcurementOrder(t, db, 1, ord.ID, ord.OrderNo, terminalStatus)
+			svc := newTestProcurementService(db, newTestSiteConnectionService(db, "test-key", t.TempDir()))
+
+			fulfillment := &procurementcontract.Fulfillment{
+				Type:    constants.FulfillmentTypeUpstream,
+				Status:  constants.FulfillmentStatusDelivered,
+				Payload: "CDK-SHOULD-NOT-DELIVER",
+			}
+			if err := svc.HandleUpstreamCallback(proc.ID, "delivered", fulfillment); err != nil {
+				t.Fatalf("HandleUpstreamCallback: %v", err)
+			}
+
+			var updatedProc ProcurementOrder
+			if err := db.First(&updatedProc, proc.ID).Error; err != nil {
+				t.Fatalf("load proc: %v", err)
+			}
+			if updatedProc.Status != terminalStatus {
+				t.Fatalf("expected proc status to remain %q, got %q", terminalStatus, updatedProc.Status)
+			}
+			var updatedOrder orderdomain.Order
+			if err := db.First(&updatedOrder, ord.ID).Error; err != nil {
+				t.Fatalf("load order: %v", err)
+			}
+			if updatedOrder.Status != constants.OrderStatusPaid {
+				t.Fatalf("expected order status to remain paid, got %q", updatedOrder.Status)
+			}
+			var ffCount int64
+			if err := db.Model(&fulfillmentdomain.Fulfillment{}).Where("order_id = ?", ord.ID).Count(&ffCount).Error; err != nil {
+				t.Fatalf("count fulfillments: %v", err)
+			}
+			if ffCount != 0 {
+				t.Fatalf("expected 0 fulfillments for %s procurement order, got %d", terminalStatus, ffCount)
+			}
+		})
+	}
+}

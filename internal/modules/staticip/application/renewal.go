@@ -378,10 +378,7 @@ func (s *Service) quoteBandwidthChangeDetail(userID, instanceID uint, targetMbps
 	if upstreamCurrency == "" {
 		upstreamCurrency = "USD"
 	}
-	currency := strings.ToUpper(strings.TrimSpace(validPlan.Currency))
-	if currency == "" {
-		currency = s.resolveSiteCurrency()
-	}
+	currency := strings.ToUpper(strings.TrimSpace(s.resolveSiteCurrency()))
 
 	return inst, conn, &domain.BandwidthChangeQuoteView{
 		InstanceID:       inst.ID,
@@ -428,10 +425,14 @@ func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationS
 			conflictReason = readSpecString(op.ResultMeta, "termination_reason")
 		}
 	case constants.StaticIPOperationStatusFailed:
-		if rawConflict, ok := op.ResultMeta["operation_conflict"].(bool); ok && rawConflict {
-			operationConflict = true
-			conflictReason = readSpecString(op.ResultMeta, "termination_reason")
+		operationConflict = true
+		conflictReason = readSpecString(op.ResultMeta, "termination_reason")
+		if conflictReason == "" {
+			conflictReason = "static ip operation already terminated"
 		}
+	case constants.StaticIPOperationStatusCompleted:
+		operationConflict = true
+		conflictReason = "static ip operation already completed"
 	}
 
 	expectedQty := len(op.ExternalInstanceIDs)

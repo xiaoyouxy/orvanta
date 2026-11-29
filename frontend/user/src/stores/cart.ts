@@ -67,7 +67,12 @@ export function resolveCartItemRoute(
     item: Pick<CartItem, 'slug' | 'productRoute'> | null | undefined,
 ): string {
     const explicitRoute = normalizeOptionalString(item?.productRoute)
-    if (explicitRoute && explicitRoute.startsWith('/') && !explicitRoute.startsWith('//')) {
+    if (
+        explicitRoute &&
+        explicitRoute.startsWith('/') &&
+        !explicitRoute.startsWith('//') &&
+        !/[\\\r\n\t\u0000-\u001f]/.test(explicitRoute)
+    ) {
         return explicitRoute
     }
     const slug = normalizeOptionalString(item?.slug)

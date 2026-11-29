@@ -136,6 +136,33 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		return nil // 永久性错误，不重试
 	}
 
+	actionType := strings.TrimSpace(procOrder.ActionType)
+	if actionType == "" {
+		actionType = constants.ProcurementActionPurchase
+	}
+	if (actionType == constants.ProcurementActionRenew || actionType == constants.ProcurementActionChangeBandwidth) && s.operationResolver != nil {
+		opSpec, resolved, resolveErr := s.operationResolver.ResolveForOrder(procOrder.LocalOrderID)
+		if resolveErr != nil {
+			s.markProcurementError(procOrder, fmt.Sprintf("resolve static ip operation failed: %v", resolveErr))
+			return fmt.Errorf("resolve static ip operation: %w", resolveErr)
+		}
+		if resolved && opSpec != nil && len(opSpec.TargetSpec) > 0 {
+			if procOrder.UpstreamSpec == nil {
+				procOrder.UpstreamSpec = jsonmap.JSON{}
+			}
+			for _, key := range []string{
+				"operation_conflict",
+				"operation_conflict_reason",
+				"already_satisfied",
+				"already_satisfied_reason",
+			} {
+				if val, exists := opSpec.TargetSpec[key]; exists {
+					procOrder.UpstreamSpec[key] = val
+				}
+			}
+		}
+	}
+
 	if conflict, ok := procOrder.UpstreamSpec["operation_conflict"].(bool); ok && conflict {
 		errMsg := "static ip instance already has another pending operation"
 		if rawReason, ok := procOrder.UpstreamSpec["operation_conflict_reason"].(string); ok && strings.TrimSpace(rawReason) != "" {
@@ -152,10 +179,6 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		return s.handleSubmitFailure(procOrder, connection, errMsg, false, "already_satisfied")
 	}
 
-	actionType := strings.TrimSpace(procOrder.ActionType)
-	if actionType == "" {
-		actionType = constants.ProcurementActionPurchase
-	}
 	if actionType == constants.ProcurementActionPurchase && !connection.AllowNewPurchase() {
 		s.rejectProcurement(procOrder, fmt.Sprintf("connection %d disabled for new purchases", procOrder.ConnectionID))
 		return nil

@@ -473,7 +473,7 @@ import EmptyState from '../components/EmptyState.vue'
 import BreadcrumbNav from '../components/BreadcrumbNav.vue'
 import SmartImage from '../components/SmartImage.vue'
 import StaticIPDeliveryCard from '../components/StaticIPDeliveryCard.vue'
-import { isStaticIPFulfillment } from '../utils/staticIp'
+import { isStaticIPFulfillment, isStaticIPOrderRecord } from '../utils/staticIp'
 import { useOrderDetail } from '../composables/useOrderDetail'
 
 const { t } = useI18n()
@@ -489,27 +489,5 @@ const {
   fulfillmentCopied, handleCopyFulfillment, fulfillmentDownloading, handleDownloadFulfillment,
 } = useOrderDetail()
 
-const isStaticIPOrderItem = (item: any): boolean => {
-  const snapshot = item?.sku_snapshot
-  if (!snapshot || typeof snapshot !== 'object') return false
-  if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
-  const specValues = snapshot.spec_values
-  if (!specValues || typeof specValues !== 'object') return false
-  if (specValues.renew_spec_key) return true
-  if (specValues.proxy_type || specValues.area_code) return true
-  return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
-}
-
-const isStaticIPOrder = computed(() => {
-  const current = order.value
-  if (!current) return false
-  if (isStaticIPFulfillment(current.fulfillment)) return true
-  if (Array.isArray(current.children)) {
-    if (current.children.some((child: any) => isStaticIPFulfillment(child?.fulfillment))) return true
-    if (current.children.some((child: any) => Array.isArray(child?.items) && child.items.some(isStaticIPOrderItem))) {
-      return true
-    }
-  }
-  return Array.isArray(current.items) && current.items.some(isStaticIPOrderItem)
-})
+const isStaticIPOrder = computed(() => isStaticIPOrderRecord(order.value))
 </script>

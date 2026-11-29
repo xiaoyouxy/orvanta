@@ -149,6 +149,8 @@ func TestIsUpstreamTransitionAllowed(t *testing.T) {
 		{constants.ProcurementStatusFulfilled, "delivered", false},
 		{constants.ProcurementStatusRefunded, "delivered", false},
 		{constants.ProcurementStatusCanceled, "delivered", false},
+		{constants.ProcurementStatusRejected, "delivered", false},
+		{constants.ProcurementStatusFailedDefinitive, "delivered", false},
 		{constants.ProcurementStatusFulfilled, "canceled", false},
 		{constants.ProcurementStatusAccepted, "canceled", true},
 		{constants.ProcurementStatusAccepted, "partially_refunded", true},

@@ -1,5 +1,24 @@
 <template>
   <div class="grid gap-[18px]">
+    <section
+      v-if="isStaticIPOrder"
+      class="flex flex-col gap-2.5 rounded-xl border border-primary/25 bg-primary/5 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+      data-testid="order-detail-static-ip-banner"
+    >
+      <div class="flex items-center gap-2 text-xs text-foreground">
+        <Globe class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+        <span>{{ t('staticIpBuy.orderGuide.orderDetailHint') }}</span>
+      </div>
+      <RouterLink
+        to="/me/static-ips"
+        class="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-primary hover:underline"
+        data-testid="order-detail-static-ip-link"
+      >
+        <span>{{ t('staticIp.actions.manageMyStaticIps') }}</span>
+        <ArrowUpRight class="h-3.5 w-3.5" aria-hidden="true" />
+      </RouterLink>
+    </section>
+
     <!-- 子订单（含卡密） -->
     <section v-if="order.children && order.children.length > 0" class="rounded-xl border bg-card p-[22px]">
       <h2 class="mb-4 text-lg font-bold">{{ t('orderDetail.childOrdersTitle') }}</h2>
@@ -27,6 +46,7 @@
               :items="child.items"
               :order-no="child.order_no || order.order_no"
               :downloading="fulfillmentDownloading"
+              :hide-static-ip-banner="true"
               @download="emit('download', $event)"
             />
             <div v-else class="text-[13px] text-muted-foreground">{{ t('orderDetail.childFulfillmentEmpty') }}</div>
@@ -43,6 +63,7 @@
         :items="order.items"
         :order-no="order.order_no"
         :downloading="fulfillmentDownloading"
+        :hide-static-ip-banner="true"
         @download="emit('download', $event)"
       />
     </section>
@@ -141,11 +162,13 @@
 </template>
 
 <script setup lang="ts">
-import { toRef } from 'vue'
+import { computed, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ArrowUpRight, Globe } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import VaultOrderItem from './VaultOrderItem.vue'
 import VaultOrderFulfillment from './VaultOrderFulfillment.vue'
+import { isStaticIPOrderRecord } from '../../../utils/staticIp'
 import { useOrderDisplayHelpers } from '../../../composables/useOrderDisplayHelpers'
 
 const props = defineProps<{
@@ -159,6 +182,8 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const isStaticIPOrder = computed(() => isStaticIPOrderRecord(props.order))
 
 const {
   showTimeCard, showRefundRecordsCard, refundRecords, resolvedChildStatus,

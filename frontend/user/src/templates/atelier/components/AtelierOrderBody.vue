@@ -422,42 +422,6 @@
   </div>
 </template>
 
-<script lang="ts">
-export function isStaticIPOrderItem(item: any): boolean {
-  const snapshot = item?.sku_snapshot
-  if (!snapshot || typeof snapshot !== 'object') return false
-  if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
-  const specValues = snapshot.spec_values
-  if (!specValues || typeof specValues !== 'object') return false
-  if (specValues.renew_spec_key) return true
-  if (specValues.proxy_type || specValues.area_code) return true
-  return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
-}
-
-function hasStaticIPDeliverySchema(fulfillment: any): boolean {
-  if (!fulfillment || typeof fulfillment !== 'object') return false
-  const rawData =
-    fulfillment.delivery_data && typeof fulfillment.delivery_data === 'object'
-      ? fulfillment.delivery_data
-      : fulfillment.logistics && typeof fulfillment.logistics === 'object'
-        ? fulfillment.logistics
-        : null
-  return Boolean(rawData && String(rawData.schema ?? '').trim() === 'static_ip_v1')
-}
-
-export function isStaticIPOrderRecord(order: any): boolean {
-  if (!order || typeof order !== 'object') return false
-  if (hasStaticIPDeliverySchema(order.fulfillment)) return true
-  if (Array.isArray(order.children)) {
-    if (order.children.some((child: any) => hasStaticIPDeliverySchema(child?.fulfillment))) return true
-    if (order.children.some((child: any) => Array.isArray(child?.items) && child.items.some(isStaticIPOrderItem))) {
-      return true
-    }
-  }
-  return Array.isArray(order.items) && order.items.some(isStaticIPOrderItem)
-}
-</script>
-
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -467,7 +431,7 @@ import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import SmartImage from '../../../components/SmartImage.vue'
 import StaticIPDeliveryCard from '../../../components/StaticIPDeliveryCard.vue'
-import { isStaticIPFulfillment } from '../../../utils/staticIp'
+import { isStaticIPFulfillment, isStaticIPOrderRecord } from '../../../utils/staticIp'
 
 const props = withDefaults(defineProps<{
   order: any

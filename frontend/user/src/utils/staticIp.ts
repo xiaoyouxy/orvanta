@@ -261,6 +261,37 @@ export function isStaticIPFulfillment(fulfillment: unknown): boolean {
     return parseStaticIPDelivery(fulfillment) !== null
 }
 
+export function isStaticIPOrderItem(item: any): boolean {
+    const snapshot = item?.sku_snapshot
+    if (!snapshot || typeof snapshot !== 'object') return false
+    if (snapshot.action === 'change_bandwidth' || snapshot.action === 'renew') return true
+    if (snapshot.instance_id && snapshot.next_spec_key) return true
+    if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
+    const specValues = snapshot.spec_values
+    if (!specValues || typeof specValues !== 'object') return false
+    if (specValues.renew_spec_key) return true
+    if (specValues.proxy_type || specValues.area_code) return true
+    return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
+}
+
+export function isStaticIPFulfillmentContext(fulfillment: unknown, items?: any[]): boolean {
+    if (isStaticIPFulfillment(fulfillment)) return true
+    return Array.isArray(items) && items.some(isStaticIPOrderItem)
+}
+
+export function isStaticIPOrderRecord(order: any, extraItems?: any[]): boolean {
+    if (!order || typeof order !== 'object') return false
+    if (isStaticIPFulfillment(order.fulfillment)) return true
+    if (Array.isArray(order.children)) {
+        if (order.children.some((child: any) => isStaticIPFulfillment(child?.fulfillment))) return true
+        if (order.children.some((child: any) => Array.isArray(child?.items) && child.items.some(isStaticIPOrderItem))) {
+            return true
+        }
+    }
+    if (Array.isArray(order.items) && order.items.some(isStaticIPOrderItem)) return true
+    return Array.isArray(extraItems) && extraItems.some(isStaticIPOrderItem)
+}
+
 export function formatExpiryCountdown(
     expireAt: string | null | undefined,
     nowMs: number = Date.now(),
