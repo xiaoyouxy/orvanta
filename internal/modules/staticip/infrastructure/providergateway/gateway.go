@@ -5,6 +5,7 @@ import (
 
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
+	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/upstream"
 )
 
@@ -44,6 +45,7 @@ func (g *Gateway) EnsureStaticProxyConnection(connectionID uint) (*staticipcontr
 		PriceRoundingMode:  conn.PriceRoundingMode,
 		AllowNewPurchase:   conn.AllowNewPurchase,
 		AllowRenew:         conn.AllowRenew,
+		PricingConfig:      domain.ParsePricingConfig(conn.ExtraConfig),
 	}, nil
 }
 

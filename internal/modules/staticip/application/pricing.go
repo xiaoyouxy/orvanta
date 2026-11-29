@@ -3,6 +3,7 @@ package application
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
@@ -12,6 +13,7 @@ import (
 
 var (
 	hundred    = decimal.NewFromInt(100)
+	thirtyDays = decimal.NewFromInt(30)
 	pointOne   = decimal.NewFromFloat(0.1)
 	roundScale = int32(2)
 )
@@ -59,6 +61,32 @@ func CalculateMarkedUpPrice(basePrice, markupPercent decimal.Decimal, roundingMo
 	default:
 		return result.Round(roundScale)
 	}
+}
+
+func CalculateBandwidthUpgradeQuote(
+	currentMbps, targetMbps, stepMbps int,
+	stepUpstreamPrice decimal.Decimal,
+	expireAt, now time.Time,
+	exchangeRate, markupPercent decimal.Decimal,
+	roundingMode string,
+) (steps int, remainingDays int, upstreamPrice decimal.Decimal, localPrice decimal.Decimal) {
+	steps = (targetMbps - currentMbps) / stepMbps
+	remaining := expireAt.UTC().Sub(now.UTC())
+	remainingDays = 1
+	if remaining > 0 {
+		const day = 24 * time.Hour
+		remainingDays = int((remaining + day - 1) / day)
+		if remainingDays < 1 {
+			remainingDays = 1
+		}
+	}
+	upstreamRaw := decimal.NewFromInt(int64(steps)).
+		Mul(stepUpstreamPrice).
+		Mul(decimal.NewFromInt(int64(remainingDays))).
+		Div(thirtyDays)
+	upstreamPrice = upstreamRaw.Round(roundScale)
+	localPrice = CalculateLocalPrice(upstreamRaw, exchangeRate, markupPercent, roundingMode)
+	return steps, remainingDays, upstreamPrice, localPrice
 }
 
 func resolveRenewPlans(

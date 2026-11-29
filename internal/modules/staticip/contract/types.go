@@ -27,6 +27,7 @@ type ConnectionSummary struct {
 	PriceRoundingMode  string
 	AllowNewPurchase   bool
 	AllowRenew         bool
+	PricingConfig      domain.PricingConfig
 }
 
 // OrderMeta 是首购交付落库时从订单读取的归属与商品元数据。
@@ -235,6 +236,20 @@ type ApplyRenewFulfillmentCommand struct {
 	ProcurementOrderID      uint
 	CompletedAt             time.Time
 	Updates                 []RenewInstanceUpdate
+	Receipt                 jsonmap.JSON
+	FulfillmentPayload      string
+	FulfillmentDeliveryData jsonmap.JSON
+}
+
+// ApplyBandwidthChangeFulfillmentCommand 是升配带宽履约原子落库命令（迁移带宽/规格键、清零本地 SKU、释放占位并写入交付回执）。
+type ApplyBandwidthChangeFulfillmentCommand struct {
+	OperationID             uint
+	LocalOrderID            uint
+	ProcurementOrderID      uint
+	InstanceID              uint
+	TargetMbps              int
+	NextSpecKey             string
+	CompletedAt             time.Time
 	Receipt                 jsonmap.JSON
 	FulfillmentPayload      string
 	FulfillmentDeliveryData jsonmap.JSON

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -2779,5 +2780,909 @@ func TestOrdinaryNonStaticIPOrderCancelOverhead(t *testing.T) {
 	}
 	if maxHookOnly > 5*time.Millisecond {
 		t.Fatalf("hook overhead max %s exceeds 5ms fail threshold", maxHookOnly)
+	}
+}
+
+func setupFileSQLiteTestDB(t *testing.T, name string) *gorm.DB {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), name+".db")
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)", dbPath)
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open file sqlite db: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql db: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&externalidentitydomain.Identity{},
+		&siteconnectiondomain.Connection{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&mappingdomain.Mapping{},
+		&mappingdomain.SKUMapping{},
+		&coupondomain.Coupon{},
+		&coupondomain.CouponUsage{},
+		&cardsecretdomain.Batch{},
+		&cardsecretdomain.Secret{},
+		&paymentdomain.Payment{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&fulfillmentdomain.Fulfillment{},
+		&procurementdomain.Order{},
+		&staticipdomain.Instance{},
+		&staticipdomain.RenewPlan{},
+		&staticipdomain.Operation{},
+	); err != nil {
+		t.Fatalf("automigrate file sqlite tables: %v", err)
+	}
+	return db
+}
+
+func TestBuildMigratedSpecKeyAndDualProducerPricingConfig(t *testing.T) {
+	cases := []struct {
+		specKey    string
+		targetMbps int
+		want       string
+	}{
+		{specKey: "staticresidential:NA:US:LAX:1:10", targetMbps: 20, want: "staticresidential:NA:US:LAX:1:20"},
+		{specKey: "staticdatacenter:AP:JP:TYO:0:5", targetMbps: 15, want: "staticdatacenter:AP:JP:TYO:0:15"},
+		{specKey: "res_pro_bw:US:LAX:10m", targetMbps: 20, want: "res_pro_bw:US:LAX:20m"},
+		{specKey: "res_pro_bw:US:LAX:10M", targetMbps: 30, want: "res_pro_bw:US:LAX:30M"},
+		{specKey: "  res_pro_bw:US:NYC:10m  ", targetMbps: 25, want: "res_pro_bw:US:NYC:25m"},
+		{specKey: "", targetMbps: 20, want: ""},
+		{specKey: "res_pro_bw:US:LAX:10m", targetMbps: 0, want: "res_pro_bw:US:LAX:10m"},
+	}
+	for _, tc := range cases {
+		if got := staticipdomain.BuildMigratedSpecKey(tc.specKey, tc.targetMbps); got != tc.want {
+			t.Fatalf("BuildMigratedSpecKey(%q, %d) = %q, want %q", tc.specKey, tc.targetMbps, got, tc.want)
+		}
+	}
+
+	db := setupFileSQLiteTestDB(t, "pricing_projection")
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:               "ipdeep-pricing-dual",
+		BaseURL:            "https://mock.local",
+		ApiKey:             "k-pricing",
+		ApiSecret:          "s-pricing",
+		Protocol:           constants.ConnectionProtocolIPDeep,
+		ExchangeRate:       7.2,
+		PriceMarkupPercent: 20,
+		PriceRoundingMode:  "ceil_int",
+		AllowNewPurchase:   &trueVal,
+		AllowRenew:         &trueVal,
+		ExtraConfig: jsonmap.JSON{
+			"static_ip_pricing": map[string]any{
+				"base_bandwidth_mbps":           10,
+				"bandwidth_step_mbps":           5,
+				"bandwidth_step_upstream_price": 2.5,
+				"min_margin_percent":            15.5,
+				"duration_multipliers": map[string]any{
+					"30": 1.0,
+					"90": 2.7,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate conn: %v", err)
+	}
+
+	gw := staticipprovider.New(connSvc)
+	store := staticipgormstore.New(db)
+
+	fromGateway, err := gw.EnsureStaticProxyConnection(conn.ID)
+	if err != nil {
+		t.Fatalf("EnsureStaticProxyConnection: %v", err)
+	}
+	fromStore, err := store.GetConnectionSummary(conn.ID)
+	if err != nil {
+		t.Fatalf("GetConnectionSummary: %v", err)
+	}
+	batchMap, err := store.ListConnectionSummariesByIDs([]uint{conn.ID})
+	if err != nil {
+		t.Fatalf("ListConnectionSummariesByIDs: %v", err)
+	}
+	fromBatch := batchMap[conn.ID]
+
+	assertPricing := func(label string, cfg staticipdomain.PricingConfig) {
+		t.Helper()
+		if cfg.BaseBandwidthMbps != 10 {
+			t.Fatalf("%s BaseBandwidthMbps = %d, want 10", label, cfg.BaseBandwidthMbps)
+		}
+		if cfg.BandwidthStepMbps != 5 {
+			t.Fatalf("%s BandwidthStepMbps = %d, want 5", label, cfg.BandwidthStepMbps)
+		}
+		if !cfg.BandwidthStepUpstreamPrice.Equal(decimal.RequireFromString("2.5")) {
+			t.Fatalf("%s BandwidthStepUpstreamPrice = %s, want 2.5", label, cfg.BandwidthStepUpstreamPrice)
+		}
+		if !cfg.MinMarginPercent.Equal(decimal.RequireFromString("15.5")) {
+			t.Fatalf("%s MinMarginPercent = %s, want 15.5", label, cfg.MinMarginPercent)
+		}
+		if !cfg.DurationMultipliers[30].Equal(decimal.RequireFromString("1")) ||
+			!cfg.DurationMultipliers[90].Equal(decimal.RequireFromString("2.7")) {
+			t.Fatalf("%s DurationMultipliers = %+v, want {30:1, 90:2.7}", label, cfg.DurationMultipliers)
+		}
+	}
+
+	assertPricing("providergateway.EnsureStaticProxyConnection", fromGateway.PricingConfig)
+	assertPricing("gormstore.GetConnectionSummary", fromStore.PricingConfig)
+	assertPricing("gormstore.ListConnectionSummariesByIDs", fromBatch.PricingConfig)
+}
+
+type countingProviderGateway struct {
+	inner staticipcontract.ProviderGateway
+	calls atomic.Int64
+}
+
+func (g *countingProviderGateway) EnsureStaticProxyConnection(connectionID uint) (*staticipcontract.ConnectionSummary, error) {
+	g.calls.Add(1)
+	return g.inner.EnsureStaticProxyConnection(connectionID)
+}
+
+func (g *countingProviderGateway) ListStaticPackages(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyPackage, error) {
+	g.calls.Add(1)
+	return g.inner.ListStaticPackages(ctx, connectionID, proxyType)
+}
+
+func (g *countingProviderGateway) ListStaticProducts(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyProduct, error) {
+	g.calls.Add(1)
+	return g.inner.ListStaticProducts(ctx, connectionID, proxyType)
+}
+
+func (g *countingProviderGateway) ListStaticAreas(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyAreaNode, error) {
+	g.calls.Add(1)
+	return g.inner.ListStaticAreas(ctx, connectionID, proxyType)
+}
+
+func (g *countingProviderGateway) GetStaticIP(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticIPItem, error) {
+	g.calls.Add(1)
+	return g.inner.GetStaticIP(ctx, connectionID, externalInstanceID)
+}
+
+func (g *countingProviderGateway) UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error) {
+	g.calls.Add(1)
+	return g.inner.UpdateStaticPassword(ctx, connectionID, externalInstanceID)
+}
+
+func TestQuoteBandwidthChangeGuardsPricingAndPerf(t *testing.T) {
+	db := setupFileSQLiteTestDB(t, "quote_bw")
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+	trueVal := true
+
+	createConn := func(name, protocol string, extra jsonmap.JSON, activate bool) *siteconnectiondomain.Connection {
+		t.Helper()
+		c, err := connSvc.Create(siteconnectionapp.CreateInput{
+			Name:               name,
+			BaseURL:            "https://mock.local",
+			ApiKey:             "k-" + name,
+			ApiSecret:          "s-" + name,
+			Protocol:           protocol,
+			ExchangeRate:       7.2,
+			PriceMarkupPercent: 20,
+			PriceRoundingMode:  "ceil_int",
+			AllowNewPurchase:   &trueVal,
+			AllowRenew:         &trueVal,
+			ExtraConfig:        extra,
+		})
+		if err != nil {
+			t.Fatalf("create conn %s: %v", name, err)
+		}
+		if activate {
+			if err := connSvc.SetStatus(c.ID, constants.ConnectionStatusActive); err != nil {
+				t.Fatalf("activate conn %s: %v", name, err)
+			}
+		} else {
+			if err := connSvc.SetStatus(c.ID, constants.ConnectionStatusDisabled); err != nil {
+				t.Fatalf("disable conn %s: %v", name, err)
+			}
+		}
+		return c
+	}
+
+	connReady := createConn("ipdeep-bw-ready", constants.ConnectionProtocolIPDeep, jsonmap.JSON{
+		"static_ip_pricing": map[string]any{
+			"base_bandwidth_mbps":           10,
+			"bandwidth_step_mbps":           5,
+			"bandwidth_step_upstream_price": 2.0,
+		},
+	}, true)
+	connNoStepPrice := createConn("ipdeep-bw-noprice", constants.ConnectionProtocolIPDeep, jsonmap.JSON{
+		"static_ip_pricing": map[string]any{
+			"base_bandwidth_mbps":           10,
+			"bandwidth_step_mbps":           5,
+			"bandwidth_step_upstream_price": 0,
+		},
+	}, true)
+	connDisabled := createConn("ipdeep-bw-disabled", constants.ConnectionProtocolIPDeep, jsonmap.JSON{
+		"static_ip_pricing": map[string]any{
+			"base_bandwidth_mbps":           10,
+			"bandwidth_step_mbps":           5,
+			"bandwidth_step_upstream_price": 2.0,
+		},
+	}, false)
+	connUnsupported := createConn("dujiao-bw-unsupported", constants.ConnectionProtocolDujiaoNext, jsonmap.JSON{
+		"static_ip_pricing": map[string]any{
+			"base_bandwidth_mbps":           10,
+			"bandwidth_step_mbps":           5,
+			"bandwidth_step_upstream_price": 2.0,
+		},
+	}, true)
+
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key")
+	countingGW := &countingProviderGateway{inner: staticipprovider.New(connSvc)}
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  countingGW,
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+		Operations:       store,
+		OrderCreator:     staticiporderadapter.New(store, stubExpireMinutesReader{minutes: 15}, 15, nil),
+	})
+
+	if err := db.Create(&staticipdomain.RenewPlan{
+		ConnectionID:     connReady.ID,
+		LocalSKUID:       0,
+		SpecKey:          "res_pro_bw:US:LAX:20m",
+		ProviderPlanID:   "201",
+		Name:             "30D-20M",
+		DurationDays:     30,
+		UpstreamPrice:    money.FromDecimal(decimal.RequireFromString("10.00")),
+		UpstreamCurrency: "USD",
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("90.00")),
+		Currency:         "CNY",
+		IsActive:         true,
+	}).Error; err != nil {
+		t.Fatalf("seed 20m plan: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	exp15d := now.Add(15*24*time.Hour - 30*time.Minute)
+	exp1h := now.Add(1 * time.Hour)
+	expPast := now.Add(-1 * time.Hour)
+
+	seedInst := func(extID string, connID uint, protocol, status string, mbps int, expireAt *time.Time) *staticipdomain.Instance {
+		t.Helper()
+		inst := &staticipdomain.Instance{
+			UserID: 501, OrderID: 1, OrderNo: "Q-" + extID, ProcurementOrderID: 1,
+			ConnectionID: connID, ProviderProtocol: protocol,
+			LocalProductID: 1, LocalSKUID: 10, SpecKey: "res_pro_bw:US:LAX:10m",
+			ExternalInstanceID: extID, Status: status, Mbps: mbps, ExpireAt: expireAt,
+		}
+		if err := store.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+			t.Fatalf("seed inst %s: %v", extID, err)
+		}
+		return inst
+	}
+
+	instReady := seedInst("bw-ready", connReady.ID, constants.ConnectionProtocolIPDeep, constants.StaticIPStatusActive, 10, &exp15d)
+	instShort := seedInst("bw-short", connReady.ID, constants.ConnectionProtocolIPDeep, constants.StaticIPStatusExpiringSoon, 10, &exp1h)
+	instExpiredClock := seedInst("bw-expclock", connReady.ID, constants.ConnectionProtocolIPDeep, constants.StaticIPStatusActive, 10, &expPast)
+	instExpiredStatus := seedInst("bw-expstatus", connReady.ID, constants.ConnectionProtocolIPDeep, constants.StaticIPStatusExpired, 10, &exp15d)
+	instNoPrice := seedInst("bw-noprice", connNoStepPrice.ID, constants.ConnectionProtocolIPDeep, constants.StaticIPStatusActive, 10, &exp15d)
+	instDisabled := seedInst("bw-disabled", connDisabled.ID, constants.ConnectionProtocolIPDeep, constants.StaticIPStatusActive, 10, &exp15d)
+	instUnsupported := seedInst("bw-unsup", connUnsupported.ID, constants.ConnectionProtocolDujiaoNext, constants.StaticIPStatusActive, 10, &exp15d)
+
+	if _, err := svc.QuoteBandwidthChange(999, instReady.ID, 20); !errors.Is(err, staticipcontract.ErrNotFound) {
+		t.Fatalf("wrong owner: got %v, want ErrNotFound", err)
+	}
+	if _, err := svc.QuoteBandwidthChange(501, instExpiredClock.ID, 20); !errors.Is(err, staticipcontract.ErrBandwidthChangeNotAllowed) {
+		t.Fatalf("expired clock: got %v, want ErrBandwidthChangeNotAllowed", err)
+	}
+	if _, err := svc.QuoteBandwidthChange(501, instExpiredStatus.ID, 20); !errors.Is(err, staticipcontract.ErrBandwidthChangeNotAllowed) {
+		t.Fatalf("expired status: got %v, want ErrBandwidthChangeNotAllowed", err)
+	}
+	if _, err := svc.QuoteBandwidthChange(501, instDisabled.ID, 20); !errors.Is(err, staticipcontract.ErrBandwidthChangeNotAllowed) {
+		t.Fatalf("disabled conn: got %v, want ErrBandwidthChangeNotAllowed", err)
+	}
+	if _, err := svc.QuoteBandwidthChange(501, instUnsupported.ID, 20); !errors.Is(err, staticipcontract.ErrBandwidthChangeUnsupported) {
+		t.Fatalf("unsupported protocol: got %v, want ErrBandwidthChangeUnsupported", err)
+	}
+	if _, err := svc.QuoteBandwidthChange(501, instNoPrice.ID, 20); !errors.Is(err, staticipcontract.ErrBandwidthStepNotConfigured) {
+		t.Fatalf("zero step price: got %v, want ErrBandwidthStepNotConfigured", err)
+	}
+	if _, err := svc.QuoteBandwidthChange(501, instReady.ID, 10); !errors.Is(err, staticipcontract.ErrBandwidthTargetInvalid) {
+		t.Fatalf("equal target mbps: got %v, want ErrBandwidthTargetInvalid", err)
+	}
+	if _, err := svc.QuoteBandwidthChange(501, instReady.ID, 13); !errors.Is(err, staticipcontract.ErrBandwidthTargetInvalid) {
+		t.Fatalf("misaligned target mbps: got %v, want ErrBandwidthTargetInvalid", err)
+	}
+	if _, err := svc.QuoteBandwidthChange(501, instReady.ID, 30); !errors.Is(err, staticipcontract.ErrBandwidthTargetPlanMissing) {
+		t.Fatalf("missing target plan: got %v, want ErrBandwidthTargetPlanMissing", err)
+	}
+
+	quote, err := svc.QuoteBandwidthChange(501, instReady.ID, 20)
+	if err != nil {
+		t.Fatalf("QuoteBandwidthChange valid: %v", err)
+	}
+	if quote.InstanceID != instReady.ID || quote.CurrentMbps != 10 || quote.TargetMbps != 20 || quote.Steps != 2 || quote.RemainingDays != 15 {
+		t.Fatalf("unexpected quote fields: %+v", quote)
+	}
+	if quote.NextSpecKey != "res_pro_bw:US:LAX:20m" {
+		t.Fatalf("NextSpecKey = %q, want res_pro_bw:US:LAX:20m", quote.NextSpecKey)
+	}
+	if !quote.UpstreamPrice.Decimal.Equal(decimal.RequireFromString("2.00")) || quote.UpstreamCurrency != "USD" {
+		t.Fatalf("unexpected upstream price: %s %s", quote.UpstreamPrice.Decimal, quote.UpstreamCurrency)
+	}
+	if !quote.PriceAmount.Decimal.Equal(decimal.RequireFromString("18.00")) || quote.Currency != "CNY" {
+		t.Fatalf("unexpected local price: %s %s, want 18.00 CNY", quote.PriceAmount.Decimal, quote.Currency)
+	}
+
+	shortQuote, err := svc.QuoteBandwidthChange(501, instShort.ID, 20)
+	if err != nil {
+		t.Fatalf("QuoteBandwidthChange short remaining: %v", err)
+	}
+	if shortQuote.RemainingDays != 1 {
+		t.Fatalf("short remaining days = %d, want 1", shortQuote.RemainingDays)
+	}
+
+	var sqlQueries atomic.Int64
+	if err := db.Callback().Query().Before("gorm:query").Register("count_quote_bw_sql", func(_ *gorm.DB) {
+		sqlQueries.Add(1)
+	}); err != nil {
+		t.Fatalf("register query counter: %v", err)
+	}
+
+	const perfRuns = 5
+	durations := make([]time.Duration, 0, perfRuns)
+	for i := 0; i < perfRuns; i++ {
+		sqlBefore := sqlQueries.Load()
+		httpBefore := countingGW.calls.Load()
+		t0 := time.Now()
+		q, qErr := svc.QuoteBandwidthChange(501, instReady.ID, 20)
+		elapsed := time.Since(t0)
+		if qErr != nil || q == nil || !q.PriceAmount.Decimal.Equal(decimal.RequireFromString("18.00")) {
+			t.Fatalf("perf run %d failed: q=%+v err=%v", i, q, qErr)
+		}
+		if gotHTTP := countingGW.calls.Load() - httpBefore; gotHTTP != 0 {
+			t.Fatalf("perf run %d triggered %d upstream provider calls, want 0", i, gotHTTP)
+		}
+		gotSQL := sqlQueries.Load() - sqlBefore
+		if gotSQL > 4 {
+			t.Fatalf("perf run %d ran %d SQL queries, want <= 4", i, gotSQL)
+		}
+		durations = append(durations, elapsed)
+		t.Logf("quote_bw_run[%d]: elapsed=%s sql_queries=%d upstream_http=0 price=%s %s", i+1, elapsed, gotSQL, q.PriceAmount.Decimal, q.Currency)
+	}
+
+	if countingGW.calls.Load() != 0 {
+		t.Fatalf("expected 0 total provider calls across all QuoteBandwidthChange calls, got %d", countingGW.calls.Load())
+	}
+
+	sorted := append([]time.Duration(nil), durations...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	median := sorted[perfRuns/2]
+	minDur := sorted[0]
+	maxDur := sorted[perfRuns-1]
+	t.Logf("quote_bw_perf_summary: runs=%d median=%s min=%s max=%s upstream_http=0", perfRuns, median, minDur, maxDur)
+	if median >= 15*time.Millisecond || maxDur >= 15*time.Millisecond {
+		t.Fatalf("QuoteBandwidthChange latency exceeded 15ms: median=%s max=%s", median, maxDur)
+	}
+}
+
+func TestBandwidthChangeFulfillmentSpecMigrationAndSubsequentRenew(t *testing.T) {
+	db := setupFileSQLiteTestDB(t, "bw_fulfillment")
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-bw-fulfill", BaseURL: "https://mock.local", ApiKey: "k-bf", ApiSecret: "s-bf",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate conn: %v", err)
+	}
+
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku10 := seedProductAndSKU(t, db, "bw-10m-sku", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	price10 := decimal.RequireFromString("50.00")
+	plans10, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID: conn.ID, LocalProductID: prod.ID, LocalSKUID: sku10.ID, SpecKey: "res_pro_bw:US:LAX:10m",
+		RenewPlans: []staticipdomain.RenewPlanInput{{
+			ProviderPlanID: "101", Name: "30D-10M", DurationDays: 30, PriceAmount: &price10, Currency: "CNY",
+		}},
+	})
+	if err != nil || len(plans10) != 1 {
+		t.Fatalf("SaveRenewPlans 10M: len=%d err=%v", len(plans10), err)
+	}
+
+	plan20 := &staticipdomain.RenewPlan{
+		ConnectionID:     conn.ID,
+		LocalProductID:   prod.ID,
+		LocalSKUID:       0,
+		SpecKey:          "res_pro_bw:US:LAX:20m",
+		ProviderPlanID:   "201",
+		Name:             "30D-20M",
+		DurationDays:     30,
+		UpstreamPrice:    money.FromDecimal(decimal.RequireFromString("10.00")),
+		UpstreamCurrency: "USD",
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("90.00")),
+		Currency:         "CNY",
+		IsActive:         true,
+	}
+	if err := db.Create(plan20).Error; err != nil {
+		t.Fatalf("seed 20M renew plan: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	exp := now.Add(20 * 24 * time.Hour)
+	inst := &staticipdomain.Instance{
+		UserID: 601, OrderID: 11, OrderNo: "BW-F-1", ProcurementOrderID: 11,
+		ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+		LocalProductID: prod.ID, LocalSKUID: sku10.ID, SpecKey: "res_pro_bw:US:LAX:10m",
+		ExternalInstanceID: "bw-ext-1", Status: constants.StaticIPStatusActive,
+		Mbps: 10, ExpireAt: &exp,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+		t.Fatalf("seed inst: %v", err)
+	}
+
+	op := &staticipdomain.Operation{
+		UserID: 601, LocalOrderID: 7001, LocalOrderNo: "DJ-BW-7001", ConnectionID: conn.ID,
+		ActionType: constants.ProcurementActionChangeBandwidth, Quantity: 1,
+		TargetInstanceIDs:   staticipdomain.UintSlice{inst.ID},
+		ExternalInstanceIDs: []string{inst.ExternalInstanceID},
+		Status:              constants.StaticIPOperationStatusPending,
+	}
+	if err := db.Create(op).Error; err != nil {
+		t.Fatalf("create bw op: %v", err)
+	}
+	if err := db.Model(&staticipdomain.Instance{}).Where("id = ?", inst.ID).Update("pending_operation_id", op.ID).Error; err != nil {
+		t.Fatalf("occupy instance: %v", err)
+	}
+
+	completedAt := now.Add(2 * time.Minute)
+	cmd := staticipcontract.ApplyBandwidthChangeFulfillmentCommand{
+		OperationID:        op.ID,
+		LocalOrderID:       op.LocalOrderID,
+		ProcurementOrderID: 8801,
+		InstanceID:         inst.ID,
+		TargetMbps:         20,
+		NextSpecKey:        staticipdomain.BuildMigratedSpecKey(inst.SpecKey, 20),
+		CompletedAt:        completedAt,
+		Receipt: jsonmap.JSON{
+			"previous_mbps": 10,
+			"target_mbps":   20,
+			"next_spec_key": "res_pro_bw:US:LAX:20m",
+		},
+		FulfillmentPayload: "Bandwidth upgraded 10 -> 20 Mbps",
+		FulfillmentDeliveryData: jsonmap.JSON{
+			"schema": "static_ip_v1",
+			"action": constants.ProcurementActionChangeBandwidth,
+			"change_bandwidth_receipt": jsonmap.JSON{
+				"previous_mbps": 10,
+				"target_mbps":   20,
+			},
+		},
+	}
+
+	applied, err := store.ApplyBandwidthChangeFulfillment(cmd)
+	if err != nil {
+		t.Fatalf("ApplyBandwidthChangeFulfillment: %v", err)
+	}
+	if applied.Status != constants.StaticIPOperationStatusCompleted || applied.CompletedAt == nil {
+		t.Fatalf("unexpected applied op: %+v", applied)
+	}
+
+	replayed, err := store.ApplyBandwidthChangeFulfillment(cmd)
+	if err != nil {
+		t.Fatalf("ApplyBandwidthChangeFulfillment replay: %v", err)
+	}
+	if replayed.Status != constants.StaticIPOperationStatusCompleted {
+		t.Fatalf("unexpected replayed op status: %q", replayed.Status)
+	}
+
+	reloaded, err := store.GetByID(inst.ID)
+	if err != nil || reloaded == nil {
+		t.Fatalf("reload inst: %v", err)
+	}
+	if reloaded.Mbps != 20 || reloaded.SpecKey != "res_pro_bw:US:LAX:20m" || reloaded.LocalSKUID != 0 || reloaded.PendingOperationID != 0 {
+		t.Fatalf("unexpected inst after fulfillment: mbps=%d spec=%q sku=%d pending=%d",
+			reloaded.Mbps, reloaded.SpecKey, reloaded.LocalSKUID, reloaded.PendingOperationID)
+	}
+
+	view, err := staticIPSvc.GetUserInstance(601, inst.ID)
+	if err != nil {
+		t.Fatalf("GetUserInstance: %v", err)
+	}
+	if len(view.RenewPlans) != 1 || view.RenewPlans[0].ID != plan20.ID || !view.RenewPlans[0].PriceAmount.Decimal.Equal(decimal.RequireFromString("90.00")) {
+		t.Fatalf("expected 20M renew plan after upgrade, got %+v", view.RenewPlans)
+	}
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 601, InstanceIDs: []uint{inst.ID}, RenewPlanID: plans10[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrRenewPlanMismatch) {
+		t.Fatalf("expected old 10M plan rejected after upgrade, got %v", err)
+	}
+	renewView, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID: 601, InstanceIDs: []uint{inst.ID}, RenewPlanID: plan20.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateRenewOrder with new 20M plan: %v", err)
+	}
+	if !renewView.TotalAmount.Decimal.Equal(decimal.RequireFromString("90.00")) {
+		t.Fatalf("renew total = %s, want 90.00", renewView.TotalAmount.Decimal)
+	}
+
+	instLegacy := &staticipdomain.Instance{
+		UserID: 601, OrderID: 12, OrderNo: "BW-F-2", ProcurementOrderID: 12,
+		ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+		LocalProductID: prod.ID, LocalSKUID: sku10.ID, SpecKey: "staticresidential:NA:US:LAX:1:10",
+		ExternalInstanceID: "bw-ext-legacy", Status: constants.StaticIPStatusActive,
+		Mbps: 10, ExpireAt: &exp,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{instLegacy}); err != nil {
+		t.Fatalf("seed legacy inst: %v", err)
+	}
+	opLegacy := &staticipdomain.Operation{
+		UserID: 601, LocalOrderID: 7002, LocalOrderNo: "DJ-BW-7002", ConnectionID: conn.ID,
+		ActionType: constants.ProcurementActionChangeBandwidth, Quantity: 1,
+		TargetInstanceIDs:   staticipdomain.UintSlice{instLegacy.ID},
+		ExternalInstanceIDs: []string{instLegacy.ExternalInstanceID},
+		Status:              constants.StaticIPOperationStatusPending,
+	}
+	if err := db.Create(opLegacy).Error; err != nil {
+		t.Fatalf("create legacy bw op: %v", err)
+	}
+	if err := db.Model(&staticipdomain.Instance{}).Where("id = ?", instLegacy.ID).Update("pending_operation_id", opLegacy.ID).Error; err != nil {
+		t.Fatalf("occupy legacy instance: %v", err)
+	}
+	if _, err := store.ApplyBandwidthChangeFulfillment(staticipcontract.ApplyBandwidthChangeFulfillmentCommand{
+		OperationID: opLegacy.ID, LocalOrderID: opLegacy.LocalOrderID, ProcurementOrderID: 8802,
+		InstanceID: instLegacy.ID, TargetMbps: 20, CompletedAt: completedAt,
+	}); err != nil {
+		t.Fatalf("ApplyBandwidthChangeFulfillment legacy: %v", err)
+	}
+	reloadedLegacy, _ := store.GetByID(instLegacy.ID)
+	if reloadedLegacy.SpecKey != "staticresidential:NA:US:LAX:1:20" || reloadedLegacy.Mbps != 20 || reloadedLegacy.LocalSKUID != 0 || reloadedLegacy.PendingOperationID != 0 {
+		t.Fatalf("unexpected legacy inst after fulfillment: %+v", reloadedLegacy)
+	}
+}
+
+type hookableSyncGateway struct {
+	inner   staticipcontract.ProviderGateway
+	onGetIP func(extID string) (*upstream.StaticIPItem, error)
+}
+
+func (g *hookableSyncGateway) EnsureStaticProxyConnection(connectionID uint) (*staticipcontract.ConnectionSummary, error) {
+	return g.inner.EnsureStaticProxyConnection(connectionID)
+}
+func (g *hookableSyncGateway) ListStaticPackages(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyPackage, error) {
+	return g.inner.ListStaticPackages(ctx, connectionID, proxyType)
+}
+func (g *hookableSyncGateway) ListStaticProducts(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyProduct, error) {
+	return g.inner.ListStaticProducts(ctx, connectionID, proxyType)
+}
+func (g *hookableSyncGateway) ListStaticAreas(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyAreaNode, error) {
+	return g.inner.ListStaticAreas(ctx, connectionID, proxyType)
+}
+func (g *hookableSyncGateway) GetStaticIP(_ context.Context, _ uint, externalInstanceID string) (*upstream.StaticIPItem, error) {
+	return g.onGetIP(externalInstanceID)
+}
+func (g *hookableSyncGateway) UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error) {
+	return g.inner.UpdateStaticPassword(ctx, connectionID, externalInstanceID)
+}
+
+func TestRemoteSyncBandwidthMigrationAndStaleRollbackGuard(t *testing.T) {
+	db := setupFileSQLiteTestDB(t, "sync_bw_guard")
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-sync-bw", BaseURL: "https://mock.local", ApiKey: "k-sb", ApiSecret: "s-sb",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate conn: %v", err)
+	}
+
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key")
+	gw := &hookableSyncGateway{inner: staticipprovider.New(connSvc)}
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  gw,
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+		Operations:       store,
+	})
+
+	now := time.Now().UTC().Truncate(time.Second)
+	exp := now.Add(20 * 24 * time.Hour)
+
+	t.Run("out_of_band_remote_sync_migrates_spec_key_and_clears_local_sku_id", func(t *testing.T) {
+		instV2 := &staticipdomain.Instance{
+			UserID: 610, OrderID: 21, OrderNo: "SB-1", ProcurementOrderID: 21,
+			ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+			LocalProductID: 1, LocalSKUID: 55, SpecKey: "res_pro_bw:US:LAX:10m",
+			ExternalInstanceID: "sb-v2", Status: constants.StaticIPStatusActive,
+			Mbps: 10, ExpireAt: &exp,
+		}
+		instLegacy := &staticipdomain.Instance{
+			UserID: 610, OrderID: 22, OrderNo: "SB-2", ProcurementOrderID: 22,
+			ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+			LocalProductID: 1, LocalSKUID: 56, SpecKey: "staticresidential:NA:US:LAX:1:10",
+			ExternalInstanceID: "sb-legacy", Status: constants.StaticIPStatusActive,
+			Mbps: 10, ExpireAt: &exp,
+		}
+		if err := store.UpsertBatch([]*staticipdomain.Instance{instV2, instLegacy}); err != nil {
+			t.Fatalf("seed out-of-band instances: %v", err)
+		}
+
+		gw.onGetIP = func(extID string) (*upstream.StaticIPItem, error) {
+			return &upstream.StaticIPItem{
+				ExternalInstanceID: extID,
+				Host:               "synced.example",
+				Mbps:               20,
+				Status:             constants.StaticIPStatusActive,
+				ExpireAt:           &exp,
+			}, nil
+		}
+
+		v2View, err := svc.SyncUserInstance(context.Background(), 610, instV2.ID)
+		if err != nil {
+			t.Fatalf("SyncUserInstance v2: %v", err)
+		}
+		if v2View.Mbps != 20 || v2View.SpecKey != "res_pro_bw:US:LAX:20m" || v2View.LocalSKUID != 0 {
+			t.Fatalf("unexpected v2 synced view: mbps=%d spec=%q sku=%d", v2View.Mbps, v2View.SpecKey, v2View.LocalSKUID)
+		}
+		reloadedV2, _ := store.GetByID(instV2.ID)
+		if reloadedV2.Mbps != 20 || reloadedV2.SpecKey != "res_pro_bw:US:LAX:20m" || reloadedV2.LocalSKUID != 0 {
+			t.Fatalf("unexpected v2 DB after sync: mbps=%d spec=%q sku=%d", reloadedV2.Mbps, reloadedV2.SpecKey, reloadedV2.LocalSKUID)
+		}
+
+		legacyView, err := svc.SyncUserInstance(context.Background(), 610, instLegacy.ID)
+		if err != nil {
+			t.Fatalf("SyncUserInstance legacy: %v", err)
+		}
+		if legacyView.Mbps != 20 || legacyView.SpecKey != "staticresidential:NA:US:LAX:1:20" || legacyView.LocalSKUID != 0 {
+			t.Fatalf("unexpected legacy synced view: mbps=%d spec=%q sku=%d", legacyView.Mbps, legacyView.SpecKey, legacyView.LocalSKUID)
+		}
+	})
+
+	t.Run("stale_sync_returning_old_mbps_does_not_rollback_completed_upgrade", func(t *testing.T) {
+		inst := &staticipdomain.Instance{
+			UserID: 611, OrderID: 23, OrderNo: "SB-3", ProcurementOrderID: 23,
+			ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+			LocalProductID: 1, LocalSKUID: 57, SpecKey: "res_pro_bw:US:LAX:10m",
+			ExternalInstanceID: "sb-stale-same", Status: constants.StaticIPStatusActive,
+			Host: "old-host.example", Mbps: 10, ExpireAt: &exp,
+		}
+		if err := store.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+			t.Fatalf("seed inst: %v", err)
+		}
+		op := &staticipdomain.Operation{
+			UserID: 611, LocalOrderID: 7101, LocalOrderNo: "DJ-STALE-1", ConnectionID: conn.ID,
+			ActionType: constants.ProcurementActionChangeBandwidth, Quantity: 1,
+			TargetInstanceIDs:   staticipdomain.UintSlice{inst.ID},
+			ExternalInstanceIDs: []string{inst.ExternalInstanceID},
+			Status:              constants.StaticIPOperationStatusPending,
+		}
+		if err := db.Create(op).Error; err != nil {
+			t.Fatalf("create op: %v", err)
+		}
+		db.Model(&staticipdomain.Instance{}).Where("id = ?", inst.ID).Update("pending_operation_id", op.ID)
+
+		gw.onGetIP = func(extID string) (*upstream.StaticIPItem, error) {
+			if _, fErr := store.ApplyBandwidthChangeFulfillment(staticipcontract.ApplyBandwidthChangeFulfillmentCommand{
+				OperationID: op.ID, LocalOrderID: op.LocalOrderID, ProcurementOrderID: 9101,
+				InstanceID: inst.ID, TargetMbps: 20, NextSpecKey: "res_pro_bw:US:LAX:20m", CompletedAt: now,
+			}); fErr != nil {
+				return nil, fErr
+			}
+			return &upstream.StaticIPItem{
+				ExternalInstanceID: extID,
+				Host:               "fresh-host.example",
+				Mbps:               10,
+				Status:             constants.StaticIPStatusActive,
+				ExpireAt:           &exp,
+			}, nil
+		}
+
+		synced, err := svc.SyncUserInstance(context.Background(), 611, inst.ID)
+		if err != nil {
+			t.Fatalf("SyncUserInstance stale same: %v", err)
+		}
+		if synced.Host != "fresh-host.example" {
+			t.Fatalf("non-bandwidth column Host = %q, want fresh-host.example", synced.Host)
+		}
+		if synced.Mbps != 20 || synced.SpecKey != "res_pro_bw:US:LAX:20m" || synced.LocalSKUID != 0 {
+			t.Fatalf("stale sync view rolled back upgrade: mbps=%d spec=%q sku=%d", synced.Mbps, synced.SpecKey, synced.LocalSKUID)
+		}
+		reloaded, _ := store.GetByID(inst.ID)
+		if reloaded.Mbps != 20 || reloaded.SpecKey != "res_pro_bw:US:LAX:20m" || reloaded.LocalSKUID != 0 {
+			t.Fatalf("stale sync DB rolled back upgrade: mbps=%d spec=%q sku=%d", reloaded.Mbps, reloaded.SpecKey, reloaded.LocalSKUID)
+		}
+	})
+
+	t.Run("stale_sync_returning_different_intermediate_mbps_loses_conditional_cas", func(t *testing.T) {
+		inst := &staticipdomain.Instance{
+			UserID: 612, OrderID: 24, OrderNo: "SB-4", ProcurementOrderID: 24,
+			ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+			LocalProductID: 1, LocalSKUID: 58, SpecKey: "res_pro_bw:US:LAX:10m",
+			ExternalInstanceID: "sb-stale-diff", Status: constants.StaticIPStatusActive,
+			Mbps: 10, ExpireAt: &exp,
+		}
+		if err := store.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+			t.Fatalf("seed inst: %v", err)
+		}
+		op := &staticipdomain.Operation{
+			UserID: 612, LocalOrderID: 7102, LocalOrderNo: "DJ-STALE-2", ConnectionID: conn.ID,
+			ActionType: constants.ProcurementActionChangeBandwidth, Quantity: 1,
+			TargetInstanceIDs:   staticipdomain.UintSlice{inst.ID},
+			ExternalInstanceIDs: []string{inst.ExternalInstanceID},
+			Status:              constants.StaticIPOperationStatusPending,
+		}
+		if err := db.Create(op).Error; err != nil {
+			t.Fatalf("create op: %v", err)
+		}
+		db.Model(&staticipdomain.Instance{}).Where("id = ?", inst.ID).Update("pending_operation_id", op.ID)
+
+		gw.onGetIP = func(extID string) (*upstream.StaticIPItem, error) {
+			if _, fErr := store.ApplyBandwidthChangeFulfillment(staticipcontract.ApplyBandwidthChangeFulfillmentCommand{
+				OperationID: op.ID, LocalOrderID: op.LocalOrderID, ProcurementOrderID: 9102,
+				InstanceID: inst.ID, TargetMbps: 20, NextSpecKey: "res_pro_bw:US:LAX:20m", CompletedAt: now,
+			}); fErr != nil {
+				return nil, fErr
+			}
+			return &upstream.StaticIPItem{
+				ExternalInstanceID: extID,
+				Mbps:               15,
+				Status:             constants.StaticIPStatusActive,
+				ExpireAt:           &exp,
+			}, nil
+		}
+
+		synced, err := svc.SyncUserInstance(context.Background(), 612, inst.ID)
+		if err != nil {
+			t.Fatalf("SyncUserInstance stale diff: %v", err)
+		}
+		if synced.Mbps != 20 || synced.SpecKey != "res_pro_bw:US:LAX:20m" || synced.LocalSKUID != 0 {
+			t.Fatalf("stale diff sync view rolled back upgrade: mbps=%d spec=%q sku=%d", synced.Mbps, synced.SpecKey, synced.LocalSKUID)
+		}
+		reloaded, _ := store.GetByID(inst.ID)
+		if reloaded.Mbps != 20 || reloaded.SpecKey != "res_pro_bw:US:LAX:20m" || reloaded.LocalSKUID != 0 {
+			t.Fatalf("stale diff sync DB rolled back upgrade: mbps=%d spec=%q sku=%d", reloaded.Mbps, reloaded.SpecKey, reloaded.LocalSKUID)
+		}
+	})
+}
+
+func TestConcurrentOrderCreationRowLevelCASMutex(t *testing.T) {
+	db := setupFileSQLiteTestDB(t, "cas_mutex")
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-cas", BaseURL: "https://mock.local", ApiKey: "k-cas", ApiSecret: "s-cas",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate conn: %v", err)
+	}
+
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "cas-sku", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+	p30 := decimal.RequireFromString("35.00")
+	plans, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID: conn.ID, LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "res_pro_bw:US:LAX:10m",
+		RenewPlans: []staticipdomain.RenewPlanInput{{
+			ProviderPlanID: "301", Name: "30D", DurationDays: 30, PriceAmount: &p30, Currency: "CNY",
+		}},
+	})
+	if err != nil || len(plans) != 1 {
+		t.Fatalf("SaveRenewPlans: len=%d err=%v", len(plans), err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	exp := now.Add(20 * 24 * time.Hour)
+	inst := &staticipdomain.Instance{
+		UserID: 700, OrderID: 31, OrderNo: "CAS-1", ProcurementOrderID: 31,
+		ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+		LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "res_pro_bw:US:LAX:10m",
+		ExternalInstanceID: "cas-ext-1", Status: constants.StaticIPStatusActive,
+		Mbps: 10, ExpireAt: &exp,
+	}
+	instFree := &staticipdomain.Instance{
+		UserID: 700, OrderID: 32, OrderNo: "CAS-2", ProcurementOrderID: 32,
+		ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+		LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "res_pro_bw:US:LAX:10m",
+		ExternalInstanceID: "cas-ext-2", Status: constants.StaticIPStatusActive,
+		Mbps: 10, ExpireAt: &exp,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst, instFree}); err != nil {
+		t.Fatalf("seed cas instances: %v", err)
+	}
+
+	const workers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var successCount atomic.Int64
+	var pendingCount atomic.Int64
+	var otherErrors []error
+	var winnerOpID atomic.Uint64
+	var mu sync.Mutex
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			view, callErr := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+				UserID:      700,
+				InstanceIDs: []uint{inst.ID},
+				RenewPlanID: plans[0].ID,
+			})
+			if callErr == nil {
+				successCount.Add(1)
+				winnerOpID.Store(uint64(view.OperationID))
+				return
+			}
+			if errors.Is(callErr, staticipcontract.ErrInstanceOperationPending) {
+				pendingCount.Add(1)
+				return
+			}
+			mu.Lock()
+			otherErrors = append(otherErrors, callErr)
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if len(otherErrors) > 0 {
+		t.Fatalf("unexpected non-CAS errors: %v", otherErrors)
+	}
+	if successCount.Load() != 1 || pendingCount.Load() != workers-1 {
+		t.Fatalf("concurrency result: success=%d pending=%d, want 1 and %d", successCount.Load(), pendingCount.Load(), workers-1)
+	}
+
+	var orderCount, itemCount, opCount int64
+	db.Model(&orderdomain.Order{}).Count(&orderCount)
+	db.Model(&orderdomain.OrderItem{}).Count(&itemCount)
+	db.Model(&staticipdomain.Operation{}).Count(&opCount)
+	if orderCount != 1 || itemCount != 1 || opCount != 1 {
+		t.Fatalf("expected strictly 1 row each after rollback, got orders=%d items=%d ops=%d", orderCount, itemCount, opCount)
+	}
+	reloadedInst, _ := store.GetByID(inst.ID)
+	if reloadedInst.PendingOperationID == 0 || uint64(reloadedInst.PendingOperationID) != winnerOpID.Load() {
+		t.Fatalf("inst.PendingOperationID = %d, want winner %d", reloadedInst.PendingOperationID, winnerOpID.Load())
+	}
+
+	if _, err := staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      700,
+		InstanceIDs: []uint{instFree.ID, inst.ID},
+		RenewPlanID: plans[0].ID,
+	}); !errors.Is(err, staticipcontract.ErrInstanceOperationPending) {
+		t.Fatalf("batch conflict: got %v, want ErrInstanceOperationPending", err)
+	}
+	reloadedFree, _ := store.GetByID(instFree.ID)
+	if reloadedFree.PendingOperationID != 0 {
+		t.Fatalf("partial batch claim leaked on instFree: pending_operation_id=%d, want 0", reloadedFree.PendingOperationID)
+	}
+	db.Model(&orderdomain.Order{}).Count(&orderCount)
+	db.Model(&staticipdomain.Operation{}).Count(&opCount)
+	if orderCount != 1 || opCount != 1 {
+		t.Fatalf("failed batch leaked rows: orders=%d ops=%d, want 1 and 1", orderCount, opCount)
 	}
 }

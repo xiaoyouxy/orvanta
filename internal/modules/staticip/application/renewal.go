@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -170,6 +171,10 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 		SKUSnapshotJSON:     skuSnapshotJSON,
 	})
 	if err != nil {
+		if errors.Is(err, staticipcontract.ErrInstanceOperationPending) ||
+			strings.Contains(err.Error(), staticipcontract.ErrInstanceOperationPending.Error()) {
+			return nil, staticipcontract.ErrInstanceOperationPending
+		}
 		return nil, err
 	}
 
@@ -188,6 +193,118 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 		Currency:       currency,
 		Status:         created.Status,
 		ExpiresAt:      created.ExpiresAt,
+	}, nil
+}
+
+// QuoteBandwidthChange 在纯本地 DB 读取下试算静态 IP 带宽升配差价，零上游 HTTP 调用。
+func (s *Service) QuoteBandwidthChange(userID, instanceID uint, targetMbps int) (*domain.BandwidthChangeQuoteView, error) {
+	if userID == 0 {
+		return nil, staticipcontract.ErrForbidden
+	}
+	if instanceID == 0 || targetMbps <= 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil || inst.UserID != userID {
+		return nil, staticipcontract.ErrNotFound
+	}
+	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
+		return nil, staticipcontract.ErrBandwidthChangeNotAllowed
+	}
+	now := time.Now().UTC()
+	if inst.ExpireAt == nil || inst.ExpireAt.IsZero() || !now.Before(inst.ExpireAt.UTC()) {
+		return nil, staticipcontract.ErrBandwidthChangeNotAllowed
+	}
+	if inst.Mbps <= 0 {
+		return nil, staticipcontract.ErrBandwidthChangeNotAllowed
+	}
+
+	conn, err := s.bindings.GetConnectionSummary(inst.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, staticipcontract.ErrConnectionNotFound
+	}
+	protocol := strings.TrimSpace(inst.ProviderProtocol)
+	if protocol == "" {
+		protocol = strings.TrimSpace(conn.Protocol)
+	}
+	if !upstream.ProtocolCapabilities(protocol).SupportsChangeBandwidth {
+		return nil, staticipcontract.ErrBandwidthChangeUnsupported
+	}
+	if conn.Status != constants.ConnectionStatusActive {
+		return nil, staticipcontract.ErrBandwidthChangeNotAllowed
+	}
+
+	cfg := conn.PricingConfig
+	if cfg.BandwidthStepMbps <= 0 || !cfg.BandwidthStepUpstreamPrice.GreaterThan(decimal.Zero) {
+		return nil, staticipcontract.ErrBandwidthStepNotConfigured
+	}
+	if targetMbps <= inst.Mbps || (targetMbps-inst.Mbps)%cfg.BandwidthStepMbps != 0 {
+		return nil, staticipcontract.ErrBandwidthTargetInvalid
+	}
+
+	nextSpecKey := domain.BuildMigratedSpecKey(inst.SpecKey, targetMbps)
+	if nextSpecKey == "" || nextSpecKey == strings.TrimSpace(inst.SpecKey) {
+		return nil, staticipcontract.ErrBandwidthTargetPlanMissing
+	}
+	targetPlans, err := s.renewPlans.ListActiveByConnectionAndSpecKey(inst.ConnectionID, nextSpecKey)
+	if err != nil {
+		return nil, err
+	}
+	var validPlan *domain.RenewPlan
+	for i := range targetPlans {
+		if targetPlans[i].DurationDays > 0 && targetPlans[i].PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+			validPlan = &targetPlans[i]
+			break
+		}
+	}
+	if validPlan == nil {
+		return nil, staticipcontract.ErrBandwidthTargetPlanMissing
+	}
+
+	steps, remainingDays, upstreamPrice, localPrice := CalculateBandwidthUpgradeQuote(
+		inst.Mbps,
+		targetMbps,
+		cfg.BandwidthStepMbps,
+		cfg.BandwidthStepUpstreamPrice,
+		inst.ExpireAt.UTC(),
+		now,
+		conn.ExchangeRate,
+		conn.PriceMarkupPercent,
+		conn.PriceRoundingMode,
+	)
+	if !localPrice.GreaterThan(decimal.Zero) {
+		return nil, staticipcontract.ErrBandwidthStepNotConfigured
+	}
+
+	upstreamCurrency := strings.ToUpper(strings.TrimSpace(validPlan.UpstreamCurrency))
+	if upstreamCurrency == "" {
+		upstreamCurrency = "USD"
+	}
+	currency := strings.ToUpper(strings.TrimSpace(validPlan.Currency))
+	if currency == "" {
+		currency = s.resolveSiteCurrency()
+	}
+
+	return &domain.BandwidthChangeQuoteView{
+		InstanceID:       inst.ID,
+		ConnectionID:     inst.ConnectionID,
+		CurrentMbps:      inst.Mbps,
+		TargetMbps:       targetMbps,
+		StepMbps:         cfg.BandwidthStepMbps,
+		Steps:            steps,
+		NextSpecKey:      nextSpecKey,
+		RemainingDays:    remainingDays,
+		UpstreamPrice:    money.FromDecimal(upstreamPrice),
+		UpstreamCurrency: upstreamCurrency,
+		PriceAmount:      money.FromDecimal(localPrice),
+		Currency:         currency,
 	}, nil
 }
 

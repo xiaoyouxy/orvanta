@@ -20,6 +20,7 @@ type InstanceRepository interface {
 	Update(instance *domain.Instance) error
 	UpdatePasswordColumn(id uint, newPassword string, now time.Time) error
 	UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword string, now time.Time) (bool, error)
+	UpdateBandwidthIfUnchanged(id uint, expectedMbps, newMbps int, nextSpecKey string, now time.Time) (bool, error)
 	UpdateStatusIfCurrent(id uint, fromStatus, toStatus string, now time.Time) (bool, error)
 	ClaimExpiryReminder(id uint, expireAt time.Time, tierDays int, now time.Time) (bool, error)
 }
@@ -29,6 +30,7 @@ type RenewPlanRepository interface {
 	GetByID(id uint) (*domain.RenewPlan, error)
 	ListByConnectionAndSKU(connectionID, localSKUID uint, activeOnly bool) ([]domain.RenewPlan, error)
 	ListActiveByConnectionIDs(connectionIDs []uint) ([]domain.RenewPlan, error)
+	ListActiveByConnectionAndSpecKey(connectionID uint, specKey string) ([]domain.RenewPlan, error)
 	ReplaceForConnectionSKU(connectionID, localSKUID uint, plans []domain.RenewPlan) error
 }
 
@@ -36,6 +38,7 @@ type RenewPlanRepository interface {
 type OperationRepository interface {
 	GetByOrderID(orderID uint) (*domain.Operation, error)
 	ApplyRenewFulfillment(cmd ApplyRenewFulfillmentCommand) (*domain.Operation, error)
+	ApplyBandwidthChangeFulfillment(cmd ApplyBandwidthChangeFulfillmentCommand) (*domain.Operation, error)
 	MarkTerminatedByOrderID(localOrderID uint, status, reason string, now time.Time) error
 	ReopenCanceledForOrder(orderID uint, now time.Time) (*domain.Operation, bool, error)
 }

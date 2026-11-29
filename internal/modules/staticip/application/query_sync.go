@@ -306,6 +306,8 @@ func (s *Service) acquirePasswordResetSlot(ctx context.Context, instanceID uint,
 
 func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Instance) (*domain.Instance, error) {
 	beforePassword := inst.Password
+	beforeMbps := inst.Mbps
+	beforeSpecKey := inst.SpecKey
 	remote, err := s.providerGateway.GetStaticIP(ctx, inst.ConnectionID, inst.ExternalInstanceID)
 	if err != nil {
 		return nil, err
@@ -319,15 +321,40 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 	if err := s.instances.Update(inst); err != nil {
 		return nil, err
 	}
+	needReload := false
 	if remotePassword := strings.TrimSpace(remote.Password); remotePassword != "" {
 		changed, err := s.instances.UpdatePasswordIfUnchanged(inst.ID, beforePassword, remotePassword, now)
 		if err != nil {
 			return nil, err
 		}
 		if !changed {
-			if fresh, loadErr := s.instances.GetByID(inst.ID); loadErr == nil && fresh != nil {
-				inst.Password = fresh.Password
+			needReload = true
+		}
+	}
+	if remote.Mbps > 0 && remote.Mbps != beforeMbps {
+		nextSpecKey := domain.BuildMigratedSpecKey(beforeSpecKey, remote.Mbps)
+		changed, err := s.instances.UpdateBandwidthIfUnchanged(inst.ID, beforeMbps, remote.Mbps, nextSpecKey, now)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			inst.Mbps = remote.Mbps
+			if nextSpecKey != "" {
+				inst.SpecKey = nextSpecKey
 			}
+			inst.LocalSKUID = 0
+		} else {
+			needReload = true
+		}
+	} else {
+		needReload = true
+	}
+	if needReload {
+		if fresh, loadErr := s.instances.GetByID(inst.ID); loadErr == nil && fresh != nil {
+			inst.Password = fresh.Password
+			inst.Mbps = fresh.Mbps
+			inst.SpecKey = fresh.SpecKey
+			inst.LocalSKUID = fresh.LocalSKUID
 		}
 	}
 	return inst, nil
@@ -379,8 +406,12 @@ func applyRemoteStaticIP(inst *domain.Instance, remote *upstream.StaticIPItem, n
 	if remote.NativeType > 0 {
 		inst.NativeType = remote.NativeType
 	}
-	if remote.Mbps > 0 {
+	if remote.Mbps > 0 && remote.Mbps != inst.Mbps {
 		inst.Mbps = remote.Mbps
+		if nextSpecKey := domain.BuildMigratedSpecKey(inst.SpecKey, remote.Mbps); nextSpecKey != "" {
+			inst.SpecKey = nextSpecKey
+		}
+		inst.LocalSKUID = 0
 	}
 	if remote.IsSpecialOffer {
 		inst.IsSpecialOffer = true
