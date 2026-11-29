@@ -2,14 +2,26 @@ package application
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/upstream"
 )
+
+const passwordResetCooldown = 60 * time.Second
+
+type passwordResetGuard struct {
+	mu            sync.Mutex
+	inFlight      bool
+	cooldownUntil time.Time
+}
 
 // ListUserInstances 分页查询会员名下的静态 IP 实例，O(1) 批查连接策略与续费方案（零 N+1）。
 func (s *Service) ListUserInstances(userID uint, filter staticipcontract.InstanceListFilter) ([]domain.UserInstanceView, int64, error) {
@@ -87,6 +99,32 @@ func (s *Service) SyncUserInstance(ctx context.Context, userID, instanceID uint)
 	return &views[0], nil
 }
 
+// ResetUserInstancePassword 会员自助重置单条静态 IP 随机密码（免费、同步、事务外调上游）。
+func (s *Service) ResetUserInstancePassword(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error) {
+	if userID == 0 {
+		return nil, staticipcontract.ErrForbidden
+	}
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil || inst.UserID != userID {
+		return nil, staticipcontract.ErrNotFound
+	}
+	updated, err := s.resetInstancePassword(ctx, inst, "user", userID)
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildUserInstanceViews([]domain.Instance{*updated})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
 // ListAdminInstances 分页查询后台全部静态 IP 实例，O(1) 批查连接与续费方案（零 N+1）。
 func (s *Service) ListAdminInstances(filter staticipcontract.InstanceListFilter) ([]domain.AdminInstanceView, int64, error) {
 	instances, total, err := s.instances.List(filter)
@@ -145,7 +183,129 @@ func (s *Service) SyncAdminInstance(ctx context.Context, instanceID uint) (*doma
 	return &views[0], nil
 }
 
+// ResetAdminInstancePassword 管理员重置单条静态 IP 随机密码（免费、同步、事务外调上游）。
+func (s *Service) ResetAdminInstancePassword(ctx context.Context, adminID, instanceID uint) (*domain.AdminInstanceView, error) {
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil {
+		return nil, staticipcontract.ErrNotFound
+	}
+	updated, err := s.resetInstancePassword(ctx, inst, "admin", adminID)
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildAdminInstanceViews([]domain.Instance{*updated})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+func (s *Service) resetInstancePassword(ctx context.Context, inst *domain.Instance, actorType string, actorID uint) (*domain.Instance, error) {
+	now := time.Now().UTC()
+	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
+		return nil, staticipcontract.ErrPasswordResetNotAllowed
+	}
+	if inst.ExpireAt != nil && !inst.ExpireAt.IsZero() && !now.Before(inst.ExpireAt.UTC()) {
+		return nil, staticipcontract.ErrPasswordResetNotAllowed
+	}
+
+	conn, err := s.bindings.GetConnectionSummary(inst.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, staticipcontract.ErrConnectionNotFound
+	}
+	protocol := strings.TrimSpace(inst.ProviderProtocol)
+	if protocol == "" {
+		protocol = strings.TrimSpace(conn.Protocol)
+	}
+	if !upstream.ProtocolCapabilities(protocol).SupportsChangePassword {
+		return nil, staticipcontract.ErrPasswordResetUnsupported
+	}
+	if conn.Status != constants.ConnectionStatusActive {
+		return nil, staticipcontract.ErrPasswordResetNotAllowed
+	}
+
+	release, err := s.acquirePasswordResetSlot(ctx, inst.ID, now)
+	if err != nil {
+		return nil, err
+	}
+	succeeded := false
+	defer func() {
+		release(succeeded)
+	}()
+
+	newPassword, err := s.providerGateway.UpdateStaticPassword(ctx, inst.ConnectionID, inst.ExternalInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	newPassword = strings.TrimSpace(newPassword)
+	if newPassword == "" {
+		return nil, staticipcontract.ErrProviderUnavailable
+	}
+
+	updatedAt := time.Now().UTC()
+	if err := s.instances.UpdatePasswordColumn(inst.ID, newPassword, updatedAt); err != nil {
+		return nil, err
+	}
+	succeeded = true
+
+	inst.Password = newPassword
+	inst.LastSyncedAt = &updatedAt
+	inst.UpdatedAt = updatedAt
+
+	logger.Infow("static_ip_password_reset",
+		"actor_type", actorType,
+		"actor_id", actorID,
+		"instance_id", inst.ID,
+		"connection_id", inst.ConnectionID,
+		"external_instance_id", inst.ExternalInstanceID,
+	)
+	return inst, nil
+}
+
+func (s *Service) acquirePasswordResetSlot(ctx context.Context, instanceID uint, now time.Time) (func(success bool), error) {
+	if s.periodicLock != nil || cache.Enabled() {
+		key := fmt.Sprintf("static_ip:password_reset:%d", instanceID)
+		claimed, err := s.claimPeriodicLock(ctx, key, passwordResetCooldown)
+		if err == nil {
+			if !claimed {
+				return nil, staticipcontract.ErrPasswordResetCooldown
+			}
+			return func(bool) {}, nil
+		}
+		logger.Warnw("static_ip_password_reset_lock_fallback", "instance_id", instanceID, "error", err)
+	}
+
+	raw, _ := s.passwordResetGuards.LoadOrStore(instanceID, &passwordResetGuard{})
+	guard := raw.(*passwordResetGuard)
+	guard.mu.Lock()
+	if guard.inFlight || now.Before(guard.cooldownUntil) {
+		guard.mu.Unlock()
+		return nil, staticipcontract.ErrPasswordResetCooldown
+	}
+	guard.inFlight = true
+	guard.mu.Unlock()
+
+	return func(success bool) {
+		guard.mu.Lock()
+		guard.inFlight = false
+		if success {
+			guard.cooldownUntil = time.Now().UTC().Add(passwordResetCooldown)
+		}
+		guard.mu.Unlock()
+	}, nil
+}
+
 func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Instance) (*domain.Instance, error) {
+	beforePassword := inst.Password
 	remote, err := s.providerGateway.GetStaticIP(ctx, inst.ConnectionID, inst.ExternalInstanceID)
 	if err != nil {
 		return nil, err
@@ -154,10 +314,21 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 		return nil, staticipcontract.ErrProviderUnavailable
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	applyRemoteStaticIP(inst, remote, now)
 	if err := s.instances.Update(inst); err != nil {
 		return nil, err
+	}
+	if remotePassword := strings.TrimSpace(remote.Password); remotePassword != "" {
+		changed, err := s.instances.UpdatePasswordIfUnchanged(inst.ID, beforePassword, remotePassword, now)
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			if fresh, loadErr := s.instances.GetByID(inst.ID); loadErr == nil && fresh != nil {
+				inst.Password = fresh.Password
+			}
+		}
 	}
 	return inst, nil
 }

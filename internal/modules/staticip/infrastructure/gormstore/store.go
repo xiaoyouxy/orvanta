@@ -332,7 +332,6 @@ func (s *Store) Update(instance *domain.Instance) error {
 			"exit_ip":          instance.ExitIP,
 			"port":             instance.Port,
 			"username":         instance.Username,
-			"password":         instance.Password,
 			"protocol":         instance.Protocol,
 			"status":           instance.Status,
 			"native_type":      instance.NativeType,
@@ -345,6 +344,49 @@ func (s *Store) Update(instance *domain.Instance) error {
 			"provider_meta":    instance.ProviderMeta,
 			"updated_at":       instance.UpdatedAt,
 		}).Error
+}
+
+func (s *Store) UpdatePasswordColumn(id uint, newPassword string, now time.Time) error {
+	if id == 0 || strings.TrimSpace(newPassword) == "" {
+		return staticipcontract.ErrInvalidInput
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	res := s.db.Model(&domain.Instance{}).
+		Where("id = ? AND deleted_at IS NULL", id).
+		Updates(map[string]any{
+			"password":       newPassword,
+			"last_synced_at": &now,
+			"updated_at":     now,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return staticipcontract.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword string, now time.Time) (bool, error) {
+	if id == 0 || strings.TrimSpace(newPassword) == "" {
+		return false, staticipcontract.ErrInvalidInput
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	res := s.db.Model(&domain.Instance{}).
+		Where("id = ? AND password = ? AND deleted_at IS NULL", id, expectedPassword).
+		Updates(map[string]any{
+			"password":   newPassword,
+			"updated_at": now,
+		})
+	return res.RowsAffected > 0, res.Error
 }
 
 func (s *RenewPlanStore) GetByID(id uint) (*domain.RenewPlan, error) {

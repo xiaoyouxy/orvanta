@@ -1854,6 +1854,8 @@
       "hidePassword": "Hide password",
       "sync": "Sync",
       "syncing": "Syncing...",
+      "resetPassword": "Reset Password",
+      "resettingPassword": "Resetting...",
       "renew": "Renew",
       "renewNow": "Renew Now",
       "batchRenew": "Batch Renew",
@@ -1894,7 +1896,8 @@
       "itemCount": "{count} IP(s)",
       "renewBadge": "Renewed",
       "renewSummary": "Renewed {count} instance(s) for +{days} days",
-      "emptyItems": "No static IP items available to display"
+      "emptyItems": "No static IP items available to display",
+      "passwordChangedNotice": "If you reset the random password in My Static IPs, the initial password in this order snapshot will become invalid. Always use the latest password in My Static IPs."
     },
     "batch": {
       "selectedCount": "{count} selected",
@@ -1920,10 +1923,21 @@
       "confirm": "Create Order & Pay",
       "submitting": "Creating order..."
     },
+    "resetPasswordModal": {
+      "title": "Confirm Password Reset",
+      "subtitle": "A new random password will be generated synchronously by the provider. This action is free and takes effect immediately.",
+      "warning": "The previous password will stop working immediately and all proxy clients must be updated. Each instance can be reset once every 60 seconds.",
+      "targetInstance": "Target Instance",
+      "cancel": "Cancel",
+      "confirm": "Reset Password",
+      "submitting": "Resetting password..."
+    },
     "messages": {
       "loadFailed": "Failed to load static IPs. Please try again.",
       "syncSuccess": "Instance synced successfully",
       "syncFailed": "Failed to sync instance. Please try again.",
+      "resetPasswordSuccess": "Password reset successfully. Plaintext password and copy string have been updated.",
+      "resetPasswordFailed": "Failed to reset password. Please try again.",
       "copyFailed": "Copy failed. Please copy manually.",
       "renewCreateFailed": "Failed to create renewal order. Please try again.",
       "empty": "No static IP instances yet",

@@ -1854,6 +1854,8 @@
       "hidePassword": "隱藏密碼",
       "sync": "同步狀態",
       "syncing": "同步中...",
+      "resetPassword": "重設隨機密碼",
+      "resettingPassword": "重設中...",
       "renew": "續費",
       "renewNow": "立即續費",
       "batchRenew": "批次續費",
@@ -1894,7 +1896,8 @@
       "itemCount": "共 {count} 個 IP",
       "renewBadge": "續費完成",
       "renewSummary": "本次續費 {count} 個實例，延長 {days} 天",
-      "emptyItems": "暫無可展示的靜態 IP 明細"
+      "emptyItems": "暫無可展示的靜態 IP 明細",
+      "passwordChangedNotice": "若您已重設過隨機密碼，訂單快照中的初始密碼將失效，請以「我的靜態 IP」中的最新密碼為準。"
     },
     "batch": {
       "selectedCount": "已選 {count} 個實例",
@@ -1920,10 +1923,21 @@
       "confirm": "建立續費訂單並去支付",
       "submitting": "正在建立訂單..."
     },
+    "resetPasswordModal": {
+      "title": "確認重設隨機密碼",
+      "subtitle": "將向代理供應商同步申請一個新的隨機密碼，此操作免費且立即生效。",
+      "warning": "舊密碼將立即失效，已設定的代理用戶端需更新為新密碼後才能繼續連線。同一實例 60 秒內僅可重設一次。",
+      "targetInstance": "目標實例",
+      "cancel": "取消",
+      "confirm": "確認重設密碼",
+      "submitting": "正在重設密碼..."
+    },
     "messages": {
       "loadFailed": "載入靜態 IP 列表失敗，請稍後重試",
       "syncSuccess": "實例狀態已同步",
       "syncFailed": "同步失敗，請稍後重試",
+      "resetPasswordSuccess": "隨機密碼已重設，目前明文密碼與複製字串已更新",
+      "resetPasswordFailed": "重設密碼失敗，請稍後重試",
       "copyFailed": "複製失敗，請手動複製",
       "renewCreateFailed": "建立續費訂單失敗，請稍後重試",
       "empty": "暫無靜態 IP 實例",

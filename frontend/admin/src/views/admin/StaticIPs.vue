@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Copy, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type {
   AdminProduct,
@@ -21,7 +21,7 @@ import ListPagination from '@/components/ListPagination.vue'
 import TableSkeleton from '@/components/TableSkeleton.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogHeader, DialogScrollContent, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogHeader, DialogScrollContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -63,12 +63,16 @@ const authStore = useAdminAuthStore()
 const canBindSKU = computed(() => authStore.hasPermission('POST:/admin/static-ips/bindings'))
 const canSaveRenewPlans = computed(() => authStore.hasPermission('PUT:/admin/static-ips/renew-plans'))
 const canSyncInstance = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/sync'))
+const canResetPassword = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/reset-password'))
 const canRunExpiryScan = computed(() => authStore.hasPermission('POST:/admin/static-ips/expiry-scan'))
 
 const loading = ref(true)
 const instances = ref<AdminStaticIPInstance[]>([])
 const connections = ref<AdminSiteConnection[]>([])
 const syncingId = ref<number | null>(null)
+const resettingPasswordId = ref<number | null>(null)
+const showResetPasswordDialog = ref(false)
+const resetPasswordTarget = ref<AdminStaticIPInstance | null>(null)
 const scanningExpiry = ref(false)
 
 const pagination = reactive({
@@ -181,6 +185,50 @@ const handleSyncInstance = async (item: AdminStaticIPInstance) => {
     notifyUnhandledError(err)
   } finally {
     syncingId.value = null
+  }
+}
+
+const canResetInstancePassword = (item: AdminStaticIPInstance | null | undefined): boolean => {
+  if (!item || !canResetPassword.value) return false
+  if (!item.capabilities?.supports_change_password) return false
+  if (item.status !== 'active' && item.status !== 'expiring_soon') return false
+  if (item.expire_at) {
+    const expireMs = Date.parse(item.expire_at)
+    if (!Number.isNaN(expireMs) && expireMs <= Date.now()) {
+      return false
+    }
+  }
+  return true
+}
+
+const openResetPasswordDialog = (item: AdminStaticIPInstance) => {
+  resetPasswordTarget.value = item
+  showResetPasswordDialog.value = true
+}
+
+const handleConfirmResetPassword = async () => {
+  const target = resetPasswordTarget.value
+  if (!target || resettingPasswordId.value !== null) return
+  resettingPasswordId.value = target.id
+  try {
+    const res = await adminAPI.resetStaticIPPassword(target.id)
+    const updated = res.data?.data as AdminStaticIPInstance | undefined
+    if (updated) {
+      const idx = instances.value.findIndex((row) => row.id === target.id)
+      if (idx >= 0) {
+        instances.value[idx] = updated
+      }
+      if (detailInstance.value?.id === target.id) {
+        detailInstance.value = updated
+      }
+    }
+    showResetPasswordDialog.value = false
+    resetPasswordTarget.value = null
+    notifySuccess(t('staticIps.messages.resetPasswordSuccess'))
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    resettingPasswordId.value = null
   }
 }
 
@@ -1001,6 +1049,17 @@ onMounted(async () => {
                 >
                   {{ syncingId === item.id ? t('staticIps.syncing') : t('staticIps.sync') }}
                 </Button>
+                <Button
+                  v-if="canResetInstancePassword(item)"
+                  size="sm"
+                  variant="outline"
+                  :disabled="resettingPasswordId === item.id"
+                  data-testid="admin-static-ip-reset-password-btn"
+                  @click="openResetPasswordDialog(item)"
+                >
+                  <KeyRound class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ resettingPasswordId === item.id ? t('staticIps.resettingPassword') : t('staticIps.resetPassword') }}
+                </Button>
               </div>
             </TableCell>
           </TableRow>
@@ -1032,10 +1091,24 @@ onMounted(async () => {
               <span class="text-xs font-medium text-muted-foreground">
                 {{ t('staticIps.detailDialog.connectionString') }}
               </span>
-              <Button size="sm" variant="outline" class="h-7 text-xs" @click="copyText(detailConnectionString)">
-                <Copy class="mr-1 h-3.5 w-3.5" />
-                {{ t('staticIps.copy') }}
-              </Button>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <Button
+                  v-if="canResetInstancePassword(detailInstance)"
+                  size="sm"
+                  variant="outline"
+                  class="h-7 text-xs"
+                  :disabled="resettingPasswordId === detailInstance.id"
+                  data-testid="admin-detail-reset-password-btn"
+                  @click="openResetPasswordDialog(detailInstance)"
+                >
+                  <KeyRound class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ resettingPasswordId === detailInstance.id ? t('staticIps.resettingPassword') : t('staticIps.resetPassword') }}
+                </Button>
+                <Button size="sm" variant="outline" class="h-7 text-xs" @click="copyText(detailConnectionString)">
+                  <Copy class="mr-1 h-3.5 w-3.5" />
+                  {{ t('staticIps.copy') }}
+                </Button>
+              </div>
             </div>
             <div class="break-all font-mono text-xs text-foreground">{{ detailConnectionString }}</div>
           </div>
@@ -1666,6 +1739,51 @@ onMounted(async () => {
               @click="handleSaveBindingAndPlans"
             >
               {{ savingBinding ? t('staticIps.bindingDialog.saving') : t('staticIps.bindingDialog.saveBindingAndPlans') }}
+            </Button>
+          </div>
+        </div>
+      </DialogScrollContent>
+    </Dialog>
+
+    <Dialog v-model:open="showResetPasswordDialog">
+      <DialogScrollContent
+        class="w-[calc(100vw-1rem)] max-w-md p-4 sm:p-6"
+        data-testid="admin-reset-password-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{{ t('staticIps.resetPasswordDialog.title') }}</DialogTitle>
+          <DialogDescription v-if="resetPasswordTarget" class="text-xs leading-relaxed">
+            {{
+              t('staticIps.resetPasswordDialog.description', {
+                id: resetPasswordTarget.id,
+                endpoint: formatStaticIPEndpoint(resetPasswordTarget),
+              })
+            }}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div v-if="resetPasswordTarget" class="space-y-4 text-sm">
+          <div class="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              autofocus
+              :disabled="resettingPasswordId !== null"
+              @click="showResetPasswordDialog = false"
+            >
+              {{ t('staticIps.resetPasswordDialog.cancel') }}
+            </Button>
+            <Button
+              type="button"
+              :disabled="resettingPasswordId !== null"
+              data-testid="admin-reset-password-confirm"
+              @click="handleConfirmResetPassword"
+            >
+              {{
+                resettingPasswordId !== null
+                  ? t('staticIps.resetPasswordDialog.submitting')
+                  : t('staticIps.resetPasswordDialog.confirm')
+              }}
             </Button>
           </div>
         </div>

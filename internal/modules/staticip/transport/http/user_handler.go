@@ -17,6 +17,7 @@ type UserService interface {
 	SummarizeUserInstances(userID uint) (staticipcontract.UserInstanceSummary, error)
 	GetUserInstance(userID, instanceID uint) (*domain.UserInstanceView, error)
 	SyncUserInstance(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error)
+	ResetUserInstancePassword(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error)
 	CreateRenewOrder(ctx context.Context, input staticipcontract.CreateRenewOrderInput) (*domain.RenewOrderView, error)
 }
 
@@ -106,6 +107,27 @@ func (h *UserHandler) SyncMyInstance(c *gin.Context) {
 	view, err := h.service.SyncUserInstance(ctx, userID, id)
 	if err != nil {
 		respondStaticIPError(c, err, "error.static_ip_sync_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+func (h *UserHandler) ResetMyInstancePassword(c *gin.Context) {
+	userID, ok := ginutil.GetUserID(c)
+	if !ok {
+		return
+	}
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), providerCallTimeout)
+	defer cancel()
+
+	view, err := h.service.ResetUserInstancePassword(ctx, userID, id)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_password_reset_failed")
 		return
 	}
 	response.Success(c, view)

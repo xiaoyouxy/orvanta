@@ -1,12 +1,19 @@
 package contract
 
 import (
+	"errors"
 	"time"
 
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
+)
+
+var (
+	ErrPasswordResetUnsupported = errors.New("static ip provider does not support password reset")
+	ErrPasswordResetNotAllowed  = errors.New("static ip instance or connection does not allow password reset")
+	ErrPasswordResetCooldown    = errors.New("static ip password reset cooldown active")
 )
 
 // ConnectionSummary 是 staticip 模块读取 site_connections 所需的最小字段集。

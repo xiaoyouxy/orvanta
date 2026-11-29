@@ -1854,6 +1854,8 @@
       "hidePassword": "隐藏密码",
       "sync": "同步状态",
       "syncing": "同步中...",
+      "resetPassword": "重置随机密码",
+      "resettingPassword": "重置中...",
       "renew": "续费",
       "renewNow": "立即续费",
       "batchRenew": "批量续费",
@@ -1894,7 +1896,8 @@
       "itemCount": "共 {count} 个 IP",
       "renewBadge": "续费完成",
       "renewSummary": "本次续费 {count} 个实例，延长 {days} 天",
-      "emptyItems": "暂无可展示的静态 IP 明细"
+      "emptyItems": "暂无可展示的静态 IP 明细",
+      "passwordChangedNotice": "若您已重置过随机密码，订单快照中的初始密码将失效，请以“我的静态 IP”中的最新密码为准。"
     },
     "batch": {
       "selectedCount": "已选 {count} 个实例",
@@ -1920,10 +1923,21 @@
       "confirm": "创建续费订单并去支付",
       "submitting": "正在创建订单..."
     },
+    "resetPasswordModal": {
+      "title": "确认重置随机密码",
+      "subtitle": "将向代理供应商同步申请一个新的随机密码，此操作免费且立即生效。",
+      "warning": "旧密码将立即失效，已配置的代理客户端需更新为新密码后才能继续连接。同一实例 60 秒内仅可重置一次。",
+      "targetInstance": "目标实例",
+      "cancel": "取消",
+      "confirm": "确认重置密码",
+      "submitting": "正在重置密码..."
+    },
     "messages": {
       "loadFailed": "加载静态 IP 列表失败，请稍后重试",
       "syncSuccess": "实例状态已同步",
       "syncFailed": "同步失败，请稍后重试",
+      "resetPasswordSuccess": "随机密码已重置，当前明文密码与复制串已更新",
+      "resetPasswordFailed": "重置密码失败，请稍后重试",
       "copyFailed": "复制失败，请手动复制",
       "renewCreateFailed": "创建续费订单失败，请稍后重试",
       "empty": "暂无静态 IP 实例",

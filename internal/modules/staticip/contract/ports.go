@@ -18,6 +18,8 @@ type InstanceRepository interface {
 	ListForExpiryScan(afterID uint, expiringBefore time.Time, limit int) ([]domain.Instance, error)
 	UpsertBatch(instances []*domain.Instance) error
 	Update(instance *domain.Instance) error
+	UpdatePasswordColumn(id uint, newPassword string, now time.Time) error
+	UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword string, now time.Time) (bool, error)
 	UpdateStatusIfCurrent(id uint, fromStatus, toStatus string, now time.Time) (bool, error)
 	ClaimExpiryReminder(id uint, expireAt time.Time, tierDays int, now time.Time) (bool, error)
 }
@@ -76,6 +78,7 @@ type ProviderGateway interface {
 	ListStaticProducts(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyProduct, error)
 	ListStaticAreas(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyAreaNode, error)
 	GetStaticIP(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticIPItem, error)
+	UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error)
 }
 
 // OrderReader 读取本地订单归属与商品/SKU 元数据。

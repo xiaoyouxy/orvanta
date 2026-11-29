@@ -685,6 +685,7 @@ export const adminAPI = {
   getStaticIPInstances: (params?: Record<string, unknown>) => api.get('/admin/static-ips', { params }),
   getStaticIPInstance: (id: number) => api.get(`/admin/static-ips/${id}`),
   syncStaticIPInstance: (id: number) => api.post(`/admin/static-ips/${id}/sync`, {}),
+  resetStaticIPPassword: (id: number) => api.post(`/admin/static-ips/${id}/reset-password`, {}),
   triggerStaticIPExpiryScan: () => api.post('/admin/static-ips/expiry-scan', {}),
 
   // 对账管理

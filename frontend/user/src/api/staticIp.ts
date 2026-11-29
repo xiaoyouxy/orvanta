@@ -104,6 +104,8 @@ export const staticIPAPI = {
         userApi.get(`/static-ips/${id}`),
     sync: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceData> }> =>
         userApi.post(`/static-ips/${id}/sync`),
+    resetPassword: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceData> }> =>
+        userApi.post(`/static-ips/${id}/reset-password`),
     createRenewOrder: (
         payload: CreateStaticIPRenewOrderPayload,
     ): Promise<{ data: ApiResponse<StaticIPRenewOrderData> }> =>

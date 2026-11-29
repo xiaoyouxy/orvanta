@@ -241,7 +241,10 @@
 
         <template v-if="hasProxyString(inst)">
           <div class="mt-3 rounded-xl border bg-secondary/45 p-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-            <code class="min-w-0 flex-1 break-all px-1.5 py-0.5 font-mono text-xs text-foreground select-all">
+            <code
+              class="min-w-0 flex-1 break-all px-1.5 py-0.5 font-mono text-xs text-foreground select-all"
+              data-testid="static-ip-proxy-string"
+            >
               {{ displayProxyString(inst) }}
             </code>
 
@@ -348,6 +351,20 @@
             >
               <RefreshCw class="h-3.5 w-3.5" :class="syncingIds[inst.id] ? 'animate-spin' : ''" />
               {{ syncingIds[inst.id] ? t('staticIp.actions.syncing') : t('staticIp.actions.sync') }}
+            </Button>
+
+            <Button
+              v-if="canChangePasswordPanelInstance(inst)"
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 px-2.5 text-xs"
+              :disabled="Boolean(resettingPasswordIds[inst.id])"
+              data-testid="static-ip-reset-password-btn"
+              @click="openResetPasswordModal(inst)"
+            >
+              <KeyRound class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ resettingPasswordIds[inst.id] ? t('staticIp.actions.resettingPassword') : t('staticIp.actions.resetPassword') }}
             </Button>
 
             <template v-if="canRenewPanelInstance(inst)">
@@ -624,6 +641,86 @@
         </div>
       </Transition>
     </Teleport>
+
+    <dialog
+      ref="resetPasswordDialogRef"
+      aria-labelledby="reset-password-dialog-title"
+      data-testid="static-ip-reset-password-dialog"
+      class="static-ip-native-dialog m-auto w-[calc(100vw-2rem)] max-w-md rounded-2xl border bg-card p-6 text-foreground shadow-2xl max-h-[90vh] overflow-y-auto"
+      @cancel="handleResetPasswordDialogCancel"
+      @close="handleResetPasswordDialogClose"
+    >
+      <div v-if="resetPasswordTarget">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h1 id="reset-password-dialog-title" class="text-lg font-bold text-foreground">
+              {{ t('staticIp.resetPasswordModal.title') }}
+            </h1>
+            <p class="mt-1 text-xs text-muted-foreground">
+              {{ t('staticIp.resetPasswordModal.subtitle') }}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="h-8 w-8 shrink-0"
+            :disabled="resetPasswordSubmitting"
+            :aria-label="t('staticIp.resetPasswordModal.cancel')"
+            @click="closeResetPasswordModal"
+          >
+            <X class="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </div>
+
+        <Alert
+          v-if="resetPasswordModalError"
+          class="mt-4"
+          variant="destructive"
+          role="alert"
+        >
+          <AlertDescription>{{ resetPasswordModalError }}</AlertDescription>
+        </Alert>
+
+        <div class="mt-4 rounded-xl border bg-secondary/40 px-3.5 py-2.5 text-xs">
+          <div class="font-semibold text-muted-foreground">
+            {{ t('staticIp.resetPasswordModal.targetInstance') }}
+          </div>
+          <div class="mt-1 font-mono font-semibold text-foreground break-all">
+            {{ resetPasswordTarget.exit_ip || resetPasswordTarget.host || resetPasswordTarget.external_instance_id }}
+          </div>
+          <div class="mt-0.5 text-muted-foreground">
+            {{ formatStaticIPRegion(resetPasswordTarget) }}
+          </div>
+        </div>
+
+        <div class="mt-3 flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2.5 text-xs text-warning">
+          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{{ t('staticIp.resetPasswordModal.warning') }}</span>
+        </div>
+
+        <div class="mt-5 flex justify-end gap-2.5">
+          <Button
+            type="button"
+            variant="outline"
+            autofocus
+            :disabled="resetPasswordSubmitting"
+            @click="closeResetPasswordModal"
+          >
+            {{ t('staticIp.resetPasswordModal.cancel') }}
+          </Button>
+          <Button
+            type="button"
+            class="font-bold"
+            :disabled="resetPasswordSubmitting"
+            data-testid="static-ip-reset-password-confirm"
+            @click="submitResetPassword"
+          >
+            {{ resetPasswordSubmitting ? t('staticIp.resetPasswordModal.submitting') : t('staticIp.resetPasswordModal.confirm') }}
+          </Button>
+        </div>
+      </div>
+    </dialog>
   </div>
 </template>
 
@@ -767,6 +864,10 @@ export function resolveInstanceActions(
   const statusRenewable = status !== 'failed'
     && status !== 'released'
     && !(status === 'expired' && caps.supports_expired_renew === false)
+  const statusPasswordResettable = status === 'active' || status === 'expiring_soon'
+  const expireRaw = String(inst.expire_at ?? '').trim()
+  const expireMs = expireRaw ? Date.parse(expireRaw) : Number.NaN
+  const notExpiredByClock = Number.isNaN(expireMs) || expireMs > nowMs
 
   const canRenew = Boolean(
     inst.can_renew
@@ -776,7 +877,11 @@ export function resolveInstanceActions(
     && inst.renew_plans.length > 0
     && cutoff.state !== 'closed',
   )
-  const canChangePassword = Boolean(caps.supports_change_password)
+  const canChangePassword = Boolean(
+    caps.supports_change_password
+    && statusPasswordResettable
+    && notExpiredByClock,
+  )
   const canCustomPassword = Boolean(caps.supports_custom_password)
   const canManageWhitelist = Boolean(caps.supports_per_ip_whitelist || caps.supports_ip_whitelist)
   const canChangeBandwidth = Boolean(caps.supports_change_bandwidth)
@@ -784,7 +889,7 @@ export function resolveInstanceActions(
 
   const visibleCapabilityKeys: string[] = []
   if (caps.supports_renew) visibleCapabilityKeys.push('supports_renew')
-  if (canChangePassword) visibleCapabilityKeys.push('supports_change_password')
+  if (caps.supports_change_password) visibleCapabilityKeys.push('supports_change_password')
   if (canCustomPassword) visibleCapabilityKeys.push('supports_custom_password')
   if (canChangeBandwidth) visibleCapabilityKeys.push('supports_change_bandwidth')
   if (canReplaceIp) visibleCapabilityKeys.push('supports_replace_ip')
@@ -803,7 +908,7 @@ export function resolveInstanceActions(
 </script>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -816,6 +921,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  KeyRound,
   MapPin,
   RefreshCw,
   RotateCw,
@@ -879,6 +985,7 @@ const selectedFormatMode = ref<ProxyCopyFormatMode>('auto')
 const revealedPasswords = ref<Record<number, boolean>>({})
 const expandedIds = ref<Record<number, boolean>>({})
 const syncingIds = ref<Record<number, boolean>>({})
+const resettingPasswordIds = ref<Record<number, boolean>>({})
 const copiedId = ref<number | null>(null)
 const selectedIds = ref<number[]>([])
 const nowMs = ref(Date.now())
@@ -892,6 +999,11 @@ const renewModalPlans = ref<StaticIPRenewPlanData[]>([])
 const selectedRenewPlanId = ref<number | null>(null)
 const renewSubmitting = ref(false)
 const renewModalError = ref('')
+
+const resetPasswordDialogRef = ref<HTMLDialogElement | null>(null)
+const resetPasswordTarget = ref<StaticIPInstanceData | null>(null)
+const resetPasswordSubmitting = ref(false)
+const resetPasswordModalError = ref('')
 
 const statusOptions = computed(() => [
   { value: '', label: t('staticIp.status.all') },
@@ -1171,6 +1283,9 @@ const renewCutoffStatus = (inst: StaticIPInstanceData) =>
 const canRenewPanelInstance = (inst: StaticIPInstanceData) =>
   resolveInstanceActions(inst, nowMs.value).canRenew
 
+const canChangePasswordPanelInstance = (inst: StaticIPInstanceData) =>
+  resolveInstanceActions(inst, nowMs.value).canChangePassword
+
 const renewCutoffWarningText = (inst: StaticIPInstanceData) => {
   const cutoff = renewCutoffStatus(inst)
   if (cutoff.hours > 0) {
@@ -1256,6 +1371,74 @@ const closeRenewModal = () => {
   renewModalError.value = ''
 }
 
+const openResetPasswordModal = async (inst: StaticIPInstanceData) => {
+  resetPasswordTarget.value = inst
+  resetPasswordModalError.value = ''
+  await nextTick()
+  const dialog = resetPasswordDialogRef.value
+  if (dialog && !dialog.open) {
+    dialog.showModal()
+  }
+}
+
+const closeResetPasswordModal = () => {
+  if (resetPasswordSubmitting.value) return
+  const dialog = resetPasswordDialogRef.value
+  if (dialog?.open) {
+    dialog.close()
+  } else {
+    resetPasswordTarget.value = null
+    resetPasswordModalError.value = ''
+  }
+}
+
+const handleResetPasswordDialogCancel = (event: Event) => {
+  if (resetPasswordSubmitting.value) {
+    event.preventDefault()
+  }
+}
+
+const handleResetPasswordDialogClose = () => {
+  const dialog = resetPasswordDialogRef.value
+  if (dialog) {
+    dialog.returnValue = ''
+  }
+  resetPasswordTarget.value = null
+  resetPasswordModalError.value = ''
+}
+
+const submitResetPassword = async () => {
+  const target = resetPasswordTarget.value
+  if (!target || resetPasswordSubmitting.value) return
+  resetPasswordSubmitting.value = true
+  resetPasswordModalError.value = ''
+  resettingPasswordIds.value = { ...resettingPasswordIds.value, [target.id]: true }
+  panelAlert.value = null
+  try {
+    const response = await staticIPAPI.resetPassword(target.id)
+    const updated = response.data.data
+    if (updated) {
+      instances.value = instances.value.map((item) => (item.id === target.id ? updated : item))
+      revealedPasswords.value = {
+        ...revealedPasswords.value,
+        [target.id]: true,
+      }
+    }
+    resetPasswordDialogRef.value?.close()
+    panelAlert.value = {
+      level: 'success',
+      message: t('staticIp.messages.resetPasswordSuccess'),
+    }
+  } catch (err: any) {
+    resetPasswordModalError.value = err?.message || t('staticIp.messages.resetPasswordFailed')
+  } finally {
+    resetPasswordSubmitting.value = false
+    const next = { ...resettingPasswordIds.value }
+    delete next[target.id]
+    resettingPasswordIds.value = next
+  }
+}
+
 const submitRenewOrder = async () => {
   if (!selectedRenewPlan.value || renewModalInstances.value.length === 0) return
   renewSubmitting.value = true
@@ -1315,6 +1498,17 @@ onUnmounted(() => {
 .static-ip-card-selected {
   outline: 2px solid var(--ui-accent);
   outline-offset: -2px;
+}
+
+dialog.static-ip-native-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.static-ip-native-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(4px);
 }
 
 .fade-enter-active,

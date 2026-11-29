@@ -701,6 +701,8 @@ const messages = {
       refresh: '刷新',
       sync: '同步',
       syncing: '同步中...',
+      resetPassword: '重置随机密码',
+      resettingPassword: '重置中...',
       detail: '详情',
       copy: '复制',
       copied: '已复制到剪贴板',
@@ -752,6 +754,7 @@ const messages = {
       },
       messages: {
         syncSuccess: '实例同步成功',
+        resetPasswordSuccess: '随机密码已重置，连接串与密码已立即更新',
         expiryScanSuccess: '扫描完成：共扫描 {scanned} 条，到期 {expired} 条，临期 {expiringSoon} 条，已发送提醒 {reminders} 条',
         expiryScanSkipped: '已有到期扫描任务正在执行，本次已跳过',
         bindSaveSuccess: 'SKU 绑定与续费方案已保存',
@@ -813,6 +816,13 @@ const messages = {
         yes: '是',
         no: '否',
         noRenewPlans: '暂无可用续费方案',
+      },
+      resetPasswordDialog: {
+        title: '确认重置静态 IP 随机密码',
+        description: '将为实例 #{id}（{endpoint}）向上游供应商同步申请新的随机密码。旧密码将立即失效，同一实例 60 秒内仅可重置一次。',
+        cancel: '取消',
+        confirm: '确认重置密码',
+        submitting: '正在重置...',
       },
       bindingDialog: {
         title: '绑定本地 SKU 与方案 2A 续费定价',
@@ -5944,6 +5954,8 @@ const messages = {
       refresh: '重新整理',
       sync: '同步',
       syncing: '同步中...',
+      resetPassword: '重設隨機密碼',
+      resettingPassword: '重設中...',
       detail: '詳情',
       copy: '複製',
       copied: '已複製到剪貼簿',
@@ -5995,6 +6007,7 @@ const messages = {
       },
       messages: {
         syncSuccess: '實例同步成功',
+        resetPasswordSuccess: '隨機密碼已重設，連線字串與密碼已立即更新',
         expiryScanSuccess: '掃描完成：共掃描 {scanned} 筆，到期 {expired} 筆，臨期 {expiringSoon} 筆，已發送提醒 {reminders} 筆',
         expiryScanSkipped: '已有到期掃描任務正在執行，本次已略過',
         bindSaveSuccess: 'SKU 綁定與續費方案已儲存',
@@ -6056,6 +6069,13 @@ const messages = {
         yes: '是',
         no: '否',
         noRenewPlans: '暫無可用續費方案',
+      },
+      resetPasswordDialog: {
+        title: '確認重設靜態 IP 隨機密碼',
+        description: '將為實例 #{id}（{endpoint}）向上游供應商同步申請新的隨機密碼。舊密碼將立即失效，同一實例 60 秒內僅可重設一次。',
+        cancel: '取消',
+        confirm: '確認重設密碼',
+        submitting: '正在重設...',
       },
       bindingDialog: {
         title: '綁定本地 SKU 與方案 2A 續費定價',
@@ -11187,6 +11207,8 @@ const messages = {
       refresh: 'Refresh',
       sync: 'Sync',
       syncing: 'Syncing...',
+      resetPassword: 'Reset Password',
+      resettingPassword: 'Resetting...',
       detail: 'Details',
       copy: 'Copy',
       copied: 'Copied to clipboard',
@@ -11238,6 +11260,7 @@ const messages = {
       },
       messages: {
         syncSuccess: 'Instance synced successfully',
+        resetPasswordSuccess: 'Password reset successfully. Credentials and connection string updated.',
         expiryScanSuccess: 'Scan complete: scanned {scanned}, expired {expired}, expiring soon {expiringSoon}, reminders sent {reminders}',
         expiryScanSkipped: 'Expiry scan skipped because another scan is already running',
         bindSaveSuccess: 'SKU binding and renewal plans saved',
@@ -11299,6 +11322,13 @@ const messages = {
         yes: 'Yes',
         no: 'No',
         noRenewPlans: 'No renewal plans configured',
+      },
+      resetPasswordDialog: {
+        title: 'Confirm Static IP Password Reset',
+        description: 'Request a new random password from the upstream provider for instance #{id} ({endpoint}). The previous password will stop working immediately. Limited to once every 60 seconds per instance.',
+        cancel: 'Cancel',
+        confirm: 'Reset Password',
+        submitting: 'Resetting...',
       },
       bindingDialog: {
         title: 'Bind Local SKU & Scheme 2A Renewal Plans',

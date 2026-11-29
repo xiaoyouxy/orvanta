@@ -79,6 +79,14 @@ func (g *Gateway) GetStaticIP(ctx context.Context, connectionID uint, externalIn
 	return provider.GetStaticIP(ctx, externalInstanceID)
 }
 
+func (g *Gateway) UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error) {
+	_, provider, err := g.openStaticProvider(connectionID)
+	if err != nil {
+		return "", err
+	}
+	return provider.UpdateStaticPassword(ctx, externalInstanceID)
+}
+
 func (g *Gateway) ListImportSpecs(ctx context.Context, connectionID uint) ([]upstream.StaticProxyOffer, error) {
 	_, provider, err := g.openStaticProvider(connectionID)
 	if err != nil {
