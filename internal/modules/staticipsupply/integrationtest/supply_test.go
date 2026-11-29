@@ -1,18 +1,22 @@
 package integrationtest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/dujiao-next/internal/authz"
 	staticipsupplybootstrap "github.com/dujiao-next/internal/bootstrap/staticipsupply"
 	"github.com/dujiao-next/internal/constants"
 	productcontract "github.com/dujiao-next/internal/modules/catalog/product/contract"
@@ -24,6 +28,7 @@ import (
 	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
+	staticipdomain "github.com/dujiao-next/internal/modules/staticip/domain"
 	staticipsupplyapp "github.com/dujiao-next/internal/modules/staticipsupply/application"
 	staticipsupplycontract "github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	staticipsupplydomain "github.com/dujiao-next/internal/modules/staticipsupply/domain"
@@ -117,6 +122,7 @@ func newSupplyFixture(t testing.TB) *supplyTestFixture {
 		&settingsstore.SettingRecord{},
 		&staticipsupplydomain.ProductLine{},
 		&staticipsupplydomain.SKURoute{},
+		&staticipdomain.RenewPlan{},
 		&userdomain.User{},
 		&memberleveldomain.MemberLevel{},
 		&memberleveldomain.MemberLevelPrice{},
@@ -696,5 +702,351 @@ func TestStaticIPSupplyLayoutGuard(t *testing.T) {
 	}
 	if bsGoCount > 4 {
 		t.Fatalf("internal/bootstrap/staticipsupply has %d Go files (budget 4)", bsGoCount)
+	}
+}
+
+func TestStaticIPSupplySyncOffersInitializesRenewPlansAndProtectsManualLock(t *testing.T) {
+	f := newSupplyFixture(t)
+	connID := f.seedConnection(t, "IPDeepRenewInit", constants.ConnectionProtocolIPDeep, 7.0, 50, true)
+
+	line, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_std",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "静态住宅", "zh-TW": "靜態住宅", "en-US": "Static Residential"},
+	})
+	if err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	f.gateway.offers[connID] = []upstream.StaticProxyOffer{
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "p-us-la", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LA", Price: "3.00", Currency: "USD",
+			},
+			Package:    upstream.StaticProxyPackage{ID: "30", Name: "30 Days", Type: "staticResidential", DurationDays: 30},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "p-us-la", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LA", Price: "3.00", Currency: "USD",
+			},
+			Package:    upstream.StaticProxyPackage{ID: "180", Name: "180 Days", Type: "staticResidential", DurationDays: 180},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "p-us-ny", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "NYC", Price: "4.00", Currency: "USD",
+			},
+			Package:    upstream.StaticProxyPackage{ID: "", Name: "30 Days", Type: "staticResidential", DurationDays: 30},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+	}
+
+	if _, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{
+		ConnectionID: connID,
+	}); err != nil {
+		t.Fatalf("SyncOffers first run: %v", err)
+	}
+
+	var plans []staticipdomain.RenewPlan
+	if err := f.db.Where("deleted_at IS NULL AND connection_id = ?", connID).Order("duration_days ASC, id ASC").Find(&plans).Error; err != nil {
+		t.Fatalf("query renew plans: %v", err)
+	}
+	if len(plans) != 2 {
+		t.Fatalf("expected 2 auto-initialized renew plans (30d & 180d, skipping empty setmeal_id), got %d: %+v", len(plans), plans)
+	}
+	if plans[0].LocalSKUID != 0 || plans[0].SpecKey != "res_std:US:LAX:10m" || plans[0].ProviderPlanID != "30" || plans[0].DurationDays != 30 {
+		t.Fatalf("unexpected 30d plan: %+v", plans[0])
+	}
+	if plans[0].LocalProductID != line.LocalProductID || !plans[0].AutoPricing || !plans[0].IsActive {
+		t.Fatalf("unexpected 30d plan flags/product: %+v", plans[0])
+	}
+	if !plans[0].PriceAmount.Decimal.Equal(decimal.RequireFromString("31.50")) {
+		t.Fatalf("expected 30d price 31.50, got %s", plans[0].PriceAmount.String())
+	}
+	if plans[1].LocalSKUID != 0 || plans[1].SpecKey != "res_std:US:LAX:10m" || plans[1].ProviderPlanID != "180" || plans[1].DurationDays != 180 {
+		t.Fatalf("unexpected 180d plan: %+v", plans[1])
+	}
+	if !plans[1].PriceAmount.Decimal.Equal(decimal.RequireFromString("189.00")) {
+		t.Fatalf("expected 180d price 189.00, got %s", plans[1].PriceAmount.String())
+	}
+
+	if err := f.db.Model(&staticipdomain.RenewPlan{}).Where("id = ?", plans[0].ID).Updates(map[string]any{
+		"price_amount": money.FromDecimal(decimal.RequireFromString("88.88")),
+		"auto_pricing": false,
+	}).Error; err != nil {
+		t.Fatalf("lock 30d plan: %v", err)
+	}
+	f.gateway.offers[connID][0].Product.Price = "5.00"
+	f.gateway.offers[connID][1].Product.Price = "5.00"
+
+	if _, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{
+		ConnectionID: connID,
+	}); err != nil {
+		t.Fatalf("SyncOffers second run: %v", err)
+	}
+
+	var reloaded []staticipdomain.RenewPlan
+	if err := f.db.Where("deleted_at IS NULL AND connection_id = ?", connID).Order("duration_days ASC, id ASC").Find(&reloaded).Error; err != nil {
+		t.Fatalf("reload renew plans: %v", err)
+	}
+	if len(reloaded) != 2 {
+		t.Fatalf("expected 2 renew plans after re-sync (no duplicates), got %d", len(reloaded))
+	}
+	if reloaded[0].ID != plans[0].ID || reloaded[0].AutoPricing || !reloaded[0].PriceAmount.Decimal.Equal(decimal.RequireFromString("88.88")) {
+		t.Fatalf("expected locked 30d plan preserved at 88.88 (id=%d), got %+v", plans[0].ID, reloaded[0])
+	}
+	if reloaded[1].ID != plans[1].ID || !reloaded[1].AutoPricing || !reloaded[1].PriceAmount.Decimal.Equal(decimal.RequireFromString("315.00")) {
+		t.Fatalf("expected auto 180d plan updated to 315.00 (id=%d), got %+v", plans[1].ID, reloaded[1])
+	}
+}
+
+func TestStaticIPSupplySyncOffersConcurrentNoDuplicateRenewPlans(t *testing.T) {
+	f := newSupplyFixture(t)
+	connID := f.seedConnection(t, "IPDeepConcurrent", constants.ConnectionProtocolIPDeep, 7.2, 50, true)
+
+	if _, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_conc",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "并发测试", "zh-TW": "併發測試", "en-US": "Concurrent Test"},
+	}); err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	f.gateway.offers[connID] = []upstream.StaticProxyOffer{
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "p-us-la", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LAX", Price: "3.00", Currency: "USD",
+			},
+			Package:    upstream.StaticProxyPackage{ID: "30", Name: "30 Days", Type: "staticResidential", DurationDays: 30},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "p-us-la", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LAX", Price: "3.00", Currency: "USD",
+			},
+			Package:    upstream.StaticProxyPackage{ID: "90", Name: "90 Days", Type: "staticResidential", DurationDays: 90},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{
+				ConnectionID: connID,
+			})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent SyncOffers returned error: %v", err)
+		}
+	}
+
+	var count int64
+	if err := f.db.Model(&staticipdomain.RenewPlan{}).Where("deleted_at IS NULL AND connection_id = ? AND local_sku_id = 0", connID).Count(&count).Error; err != nil {
+		t.Fatalf("count renew plans: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("expected exactly 2 renew plans after concurrent SyncOffers, got %d", count)
+	}
+}
+
+func TestStaticIPSupplyRenewPlansAdminEndpointsAndRBAC(t *testing.T) {
+	f := newSupplyFixture(t)
+	connID := f.seedConnection(t, "IPDeepRenewAdmin", constants.ConnectionProtocolIPDeep, 7.0, 50, true)
+
+	line, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_adm",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "后台管理线", "zh-TW": "後台管理線", "en-US": "Admin Line"},
+	})
+	if err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	legacyPlan := &staticipdomain.RenewPlan{
+		ConnectionID:   connID,
+		LocalProductID: line.LocalProductID,
+		LocalSKUID:     999,
+		SpecKey:        "res_adm:US:LAX:10m",
+		ProviderPlanID: "legacy-30",
+		Name:           "Legacy 30d",
+		DurationDays:   30,
+		UpstreamPrice:  money.FromDecimal(decimal.RequireFromString("3.00")),
+		PriceAmount:    money.FromDecimal(decimal.RequireFromString("40.00")),
+		Currency:       "CNY",
+		AutoPricing:    false,
+		IsActive:       true,
+	}
+	if err := f.db.Create(legacyPlan).Error; err != nil {
+		t.Fatalf("seed legacy renew plan: %v", err)
+	}
+
+	authzSvc, err := authz.NewService(f.db)
+	if err != nil {
+		t.Fatalf("init authz: %v", err)
+	}
+	if err := authzSvc.BootstrapBuiltinRoles(); err != nil {
+		t.Fatalf("bootstrap roles: %v", err)
+	}
+	roleAdminIDs := map[string]uint{
+		"integration":      201,
+		"operations":       202,
+		"support":          203,
+		"readonly_auditor": 204,
+	}
+	for role, id := range roleAdminIDs {
+		if err := authzSvc.SetAdminRoles(id, []string{role}); err != nil {
+			t.Fatalf("assign role %s: %v", role, err)
+		}
+	}
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	adminGroup := engine.Group("/api/v1/admin")
+	adminGroup.Use(func(c *gin.Context) {
+		adminID, ok := roleAdminIDs[c.GetHeader("X-Test-Role")]
+		if !ok {
+			adminID = 204
+		}
+		obj := strings.TrimPrefix(c.FullPath(), "/api/v1")
+		allowed, enforceErr := authzSvc.EnforceAdmin(adminID, obj, c.Request.Method)
+		if enforceErr != nil || !allowed {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"status_code": 403, "msg": "forbidden"})
+			return
+		}
+		c.Next()
+	})
+	staticipsupplyhttp.RegisterAdminRoutes(adminGroup, staticipsupplyhttp.NewAdminHandler(f.svc))
+
+	doReq := func(role, method, path string, body any) *httptest.ResponseRecorder {
+		var reader *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			reader = bytes.NewReader(raw)
+		} else {
+			reader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-Role", role)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec
+	}
+
+	createPayload := map[string]any{
+		"connection_id":     connID,
+		"product_line_id":   line.ID,
+		"spec_key":          "res_adm:US:LAX:10m",
+		"provider_plan_id":  "30",
+		"name":              "30 Days Manual",
+		"duration_days":     30,
+		"upstream_price":    "3.00",
+		"upstream_currency": "USD",
+		"price_amount":      "55.00",
+		"currency":          "CNY",
+		"auto_pricing":      false,
+		"is_active":         false,
+		"sort_order":        30,
+	}
+	createRec := doReq("integration", http.MethodPost, "/api/v1/admin/static-ips/supply/renew-plans", createPayload)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("integration POST create expected 200, got %d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		StatusCode int                                             `json:"status_code"`
+		Data       staticipsupplycontract.SupplyRenewPlanAdminView `json:"data"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	createdID := createResp.Data.ID
+	if createdID == 0 || createResp.Data.LocalSKUID != 0 || createResp.Data.IsActive || createResp.Data.AutoPricing {
+		t.Fatalf("expected created supply plan with local_sku_id=0, is_active=false, auto_pricing=false, got %+v", createResp.Data)
+	}
+
+	var dbPlan staticipdomain.RenewPlan
+	if err := f.db.First(&dbPlan, createdID).Error; err != nil {
+		t.Fatalf("load created plan from DB: %v", err)
+	}
+	if dbPlan.IsActive || dbPlan.AutoPricing || dbPlan.LocalSKUID != 0 {
+		t.Fatalf("expected DB is_active=false, auto_pricing=false, local_sku_id=0, got %+v", dbPlan)
+	}
+
+	listRec := doReq("operations", http.MethodGet, fmt.Sprintf("/api/v1/admin/static-ips/supply/renew-plans?connection_id=%d&spec_key=US:LAX", connID), nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("operations GET list expected 200, got %d body=%s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		StatusCode int                                               `json:"status_code"`
+		Data       []staticipsupplycontract.SupplyRenewPlanAdminView `json:"data"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	if len(listResp.Data) != 1 || listResp.Data[0].ID != createdID {
+		t.Fatalf("expected only supply renew plan id=%d (excluding legacy local_sku_id=999), got %+v", createdID, listResp.Data)
+	}
+
+	updateRec := doReq("operations", http.MethodPut, fmt.Sprintf("/api/v1/admin/static-ips/supply/renew-plans/%d", createdID), map[string]any{
+		"price_amount": "66.66",
+		"is_active":    true,
+		"auto_pricing": false,
+	})
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("operations PUT update expected 200, got %d body=%s", updateRec.Code, updateRec.Body.String())
+	}
+	var updateResp struct {
+		StatusCode int                                             `json:"status_code"`
+		Data       staticipsupplycontract.SupplyRenewPlanAdminView `json:"data"`
+	}
+	if err := json.Unmarshal(updateRec.Body.Bytes(), &updateResp); err != nil {
+		t.Fatalf("decode update response: %v", err)
+	}
+	if updateResp.Data.ID != createdID || !updateResp.Data.PriceAmount.Decimal.Equal(decimal.RequireFromString("66.66")) || !updateResp.Data.IsActive || updateResp.Data.AutoPricing {
+		t.Fatalf("unexpected updated plan: %+v", updateResp.Data)
+	}
+	legacyUpdateRec := doReq("integration", http.MethodPut, fmt.Sprintf("/api/v1/admin/static-ips/supply/renew-plans/%d", legacyPlan.ID), map[string]any{
+		"price_amount": "12.34",
+	})
+	if legacyUpdateRec.Code == http.StatusOK {
+		var env struct {
+			StatusCode int `json:"status_code"`
+		}
+		_ = json.Unmarshal(legacyUpdateRec.Body.Bytes(), &env)
+		if env.StatusCode == 0 {
+			t.Fatalf("supply PUT must not modify legacy local_sku_id!=0 plan %d", legacyPlan.ID)
+		}
+	}
+
+	for _, deniedRole := range []string{"support", "readonly_auditor"} {
+		for _, tc := range []struct {
+			method string
+			path   string
+			body   any
+		}{
+			{http.MethodGet, "/api/v1/admin/static-ips/supply/renew-plans", nil},
+			{http.MethodPost, "/api/v1/admin/static-ips/supply/renew-plans", createPayload},
+			{http.MethodPut, fmt.Sprintf("/api/v1/admin/static-ips/supply/renew-plans/%d", createdID), map[string]any{"price_amount": "77.00"}},
+		} {
+			rec := doReq(deniedRole, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("role %s on %s %s expected 403 Forbidden, got %d body=%s", deniedRole, tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }

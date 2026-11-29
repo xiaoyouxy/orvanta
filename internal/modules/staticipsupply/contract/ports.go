@@ -40,6 +40,14 @@ type Repository interface {
 	UpdateRoute(route *domain.SKURoute) error
 	ResetRouteCircuit(routeID uint, now time.Time) (*domain.SKURoute, error)
 	RecordRouteFailureAtomic(routeID uint, failureCode string, threshold int, cooldown time.Duration, now time.Time) (*domain.SKURoute, error)
+
+	LockConnectionForUpdate(connectionID uint) error
+	ListSupplyRenewPlans(filter SupplyRenewPlanListFilter) ([]SupplyRenewPlan, int64, error)
+	ListSupplyRenewPlansByConnectionID(connectionID uint) ([]SupplyRenewPlan, error)
+	GetSupplyRenewPlanByID(id uint) (*SupplyRenewPlan, error)
+	GetSupplyRenewPlanByKey(connectionID uint, specKey string, durationDays int) (*SupplyRenewPlan, error)
+	CreateSupplyRenewPlan(plan *SupplyRenewPlan) error
+	UpdateSupplyRenewPlan(plan *SupplyRenewPlan) error
 }
 
 // SettingsStore reads and persists site setting JSON blobs.

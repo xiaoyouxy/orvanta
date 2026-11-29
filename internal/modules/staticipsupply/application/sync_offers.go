@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
@@ -22,6 +24,7 @@ type preparedOfferSync struct {
 	cityCode         string
 	bandwidthMbps    int
 	durationDays     int
+	packageName      string
 	skuCode          string
 	renewSpecKey     string
 	providerOfferKey string
@@ -33,6 +36,11 @@ type preparedOfferSync struct {
 	stockQuantity    int
 	localCost        decimal.Decimal
 	localRetail      decimal.Decimal
+}
+
+type supplyRenewPlanKey struct {
+	specKey      string
+	durationDays int
 }
 
 // SyncOffers pulls standardized offers from a supplier connection and synchronizes local SKUs and routes.
@@ -121,6 +129,7 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 			cityCode:         cityCode,
 			bandwidthMbps:    bw,
 			durationDays:     offer.Package.DurationDays,
+			packageName:      strings.TrimSpace(offer.Package.Name),
 			skuCode:          skuCode,
 			renewSpecKey:     renewSpecKey,
 			providerOfferKey: offerKey,
@@ -139,8 +148,27 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 		return result, nil
 	}
 
+	// Pre-read site currency outside the transaction to avoid SQLite MaxOpenConns=1 deadlocks.
+	siteCurrency := s.resolveSiteCurrency()
 	syncedAt := s.now()
 	err = s.repo.WithinTransaction(func(tx contract.Repository) error {
+		if err := tx.LockConnectionForUpdate(input.ConnectionID); err != nil {
+			return err
+		}
+		existingPlans, err := tx.ListSupplyRenewPlansByConnectionID(input.ConnectionID)
+		if err != nil {
+			return err
+		}
+		planByKey := make(map[supplyRenewPlanKey]*contract.SupplyRenewPlan, len(existingPlans))
+		for i := range existingPlans {
+			plan := existingPlans[i]
+			key := supplyRenewPlanKey{
+				specKey:      strings.TrimSpace(plan.SpecKey),
+				durationDays: plan.DurationDays,
+			}
+			planByKey[key] = &plan
+		}
+
 		for _, item := range prepared {
 			sku, err := tx.GetSKUByProductAndCode(item.line.LocalProductID, item.skuCode)
 			if err != nil {
@@ -213,15 +241,21 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 			// Single primary anchor pricing rule (R7):
 			// Only the highest-priority active route updates an auto-priced SKU;
 			// backup routes and fixed-price SKUs never overwrite retail price and pause on negative margin.
-			routesForSKU, err := tx.ListRoutesBySKUID(sku.ID)
-			if err != nil {
-				return err
-			}
 			var primaryActiveID uint
-			for _, candidate := range routesForSKU {
-				if candidate.RouteStatus == domain.RouteStatusActive {
-					primaryActiveID = candidate.ID
-					break
+			if isNewSKU {
+				if route.RouteStatus == domain.RouteStatusActive {
+					primaryActiveID = route.ID
+				}
+			} else {
+				routesForSKU, err := tx.ListRoutesBySKUID(sku.ID)
+				if err != nil {
+					return err
+				}
+				for _, candidate := range routesForSKU {
+					if candidate.RouteStatus == domain.RouteStatusActive {
+						primaryActiveID = candidate.ID
+						break
+					}
 				}
 			}
 			skuPricingMode := strings.ToLower(readJSONString(sku.SpecValuesJSON, "pricing_mode"))
@@ -249,6 +283,10 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 					result.PausedNegativeMargin++
 				}
 			}
+
+			if err := upsertSyncedRenewPlan(tx, planByKey, input.ConnectionID, item, route, siteCurrency, syncedAt, result); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -256,6 +294,113 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 		return nil, err
 	}
 	return result, nil
+}
+
+func upsertSyncedRenewPlan(
+	tx contract.Repository,
+	planByKey map[supplyRenewPlanKey]*contract.SupplyRenewPlan,
+	connectionID uint,
+	item preparedOfferSync,
+	route *domain.SKURoute,
+	siteCurrency string,
+	syncedAt time.Time,
+	result *contract.SyncOffersResult,
+) error {
+	specKey := strings.TrimSpace(route.RenewSpecKey)
+	providerPlanID := readJSONString(route.ProviderSpecJSON, "setmeal_id")
+	if specKey == "" || providerPlanID == "" || item.durationDays <= 0 {
+		logger.Warnw(
+			"static_ip_sync_renew_plan_skipped",
+			"connection_id", connectionID,
+			"route_id", route.ID,
+			"spec_key", specKey,
+			"duration_days", item.durationDays,
+			"reason", "missing_provider_plan_id",
+		)
+		result.SkippedRenewPlans++
+		return nil
+	}
+	if !item.localRetail.GreaterThan(decimal.Zero) {
+		logger.Warnw(
+			"static_ip_sync_renew_plan_skipped",
+			"connection_id", connectionID,
+			"route_id", route.ID,
+			"spec_key", specKey,
+			"duration_days", item.durationDays,
+			"reason", "non_positive_price",
+		)
+		result.SkippedRenewPlans++
+		return nil
+	}
+
+	planName := item.packageName
+	if planName == "" {
+		planName = fmt.Sprintf("%d Days", item.durationDays)
+	}
+	key := supplyRenewPlanKey{
+		specKey:      specKey,
+		durationDays: item.durationDays,
+	}
+
+	existing, found := planByKey[key]
+	if !found {
+		plan := &contract.SupplyRenewPlan{
+			ConnectionID:     connectionID,
+			LocalProductID:   item.line.LocalProductID,
+			LocalSKUID:       0,
+			SpecKey:          specKey,
+			ProviderPlanID:   providerPlanID,
+			Name:             planName,
+			DurationDays:     item.durationDays,
+			UpstreamPrice:    money.FromDecimal(item.upstreamPrice),
+			UpstreamCurrency: item.upstreamCurrency,
+			PriceAmount:      money.FromDecimal(item.localRetail),
+			Currency:         siteCurrency,
+			AutoPricing:      true,
+			IsActive:         true,
+			SortOrder:        item.durationDays,
+			CreatedAt:        syncedAt,
+			UpdatedAt:        syncedAt,
+		}
+		if err := tx.CreateSupplyRenewPlan(plan); err != nil {
+			return err
+		}
+		planByKey[key] = plan
+		result.CreatedRenewPlans++
+		return nil
+	}
+
+	if !existing.AutoPricing {
+		result.SkippedRenewPlans++
+		return nil
+	}
+
+	changed := existing.LocalProductID != item.line.LocalProductID ||
+		existing.ProviderPlanID != providerPlanID ||
+		!existing.UpstreamPrice.Decimal.Equal(item.upstreamPrice) ||
+		existing.UpstreamCurrency != item.upstreamCurrency ||
+		!existing.PriceAmount.Decimal.Equal(item.localRetail) ||
+		existing.Currency != siteCurrency ||
+		strings.TrimSpace(existing.Name) == ""
+	if !changed {
+		return nil
+	}
+
+	existing.LocalProductID = item.line.LocalProductID
+	existing.ProviderPlanID = providerPlanID
+	if strings.TrimSpace(existing.Name) == "" {
+		existing.Name = planName
+	}
+	existing.UpstreamPrice = money.FromDecimal(item.upstreamPrice)
+	existing.UpstreamCurrency = item.upstreamCurrency
+	existing.PriceAmount = money.FromDecimal(item.localRetail)
+	existing.Currency = siteCurrency
+	existing.UpdatedAt = syncedAt
+	if err := tx.UpdateSupplyRenewPlan(existing); err != nil {
+		return err
+	}
+	result.UpdatedRenewPlans++
+	return nil
 }
 
 func (s *Service) resolveSyncTargetLines(input contract.SyncOffersInput) ([]domain.ProductLine, error) {

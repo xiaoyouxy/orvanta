@@ -32,6 +32,9 @@ type AdminService interface {
 	SyncOffers(ctx context.Context, input contract.SyncOffersInput) (*contract.SyncOffersResult, error)
 	PreviewReprice(input application.RepriceInput) (*application.RepricePreviewResult, error)
 	ApplyReprice(input application.RepriceInput) (*application.RepriceApplyResult, error)
+	ListSupplyRenewPlans(filter contract.SupplyRenewPlanListFilter) ([]contract.SupplyRenewPlanAdminView, int64, error)
+	CreateSupplyRenewPlan(input contract.CreateSupplyRenewPlanInput) (*contract.SupplyRenewPlanAdminView, error)
+	UpdateSupplyRenewPlan(input contract.UpdateSupplyRenewPlanInput) (*contract.SupplyRenewPlanAdminView, error)
 }
 
 // AdminHandler serves admin static IP product line, hot-country, route, and offer sync endpoints.
@@ -248,6 +251,87 @@ func (h *AdminHandler) ApplyReprice(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
+}
+
+func (h *AdminHandler) ListRenewPlans(c *gin.Context) {
+	page, pageSize := ginutil.ParsePagination(c)
+	connectionID, ok := parseOptionalQueryUint(c, "connection_id")
+	if !ok {
+		return
+	}
+	productLineID, ok := parseOptionalQueryUint(c, "product_line_id")
+	if !ok {
+		return
+	}
+	isActive, ok := parseOptionalQueryBool(c, "is_active")
+	if !ok {
+		return
+	}
+	autoPricing, ok := parseOptionalQueryBool(c, "auto_pricing")
+	if !ok {
+		return
+	}
+	items, total, err := h.service.ListSupplyRenewPlans(contract.SupplyRenewPlanListFilter{
+		ConnectionID:  connectionID,
+		ProductLineID: productLineID,
+		SpecKey:       strings.TrimSpace(c.Query("spec_key")),
+		IsActive:      isActive,
+		AutoPricing:   autoPricing,
+		Page:          page,
+		PageSize:      pageSize,
+	})
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_renew_plan_fetch_failed")
+		return
+	}
+	response.SuccessWithPage(c, items, response.BuildPagination(page, pageSize, total))
+}
+
+func (h *AdminHandler) CreateRenewPlan(c *gin.Context) {
+	var req contract.CreateSupplyRenewPlanInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	plan, err := h.service.CreateSupplyRenewPlan(req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_renew_plan_save_failed")
+		return
+	}
+	response.Success(c, plan)
+}
+
+func (h *AdminHandler) UpdateRenewPlan(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req contract.UpdateSupplyRenewPlanInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	req.ID = id
+	plan, err := h.service.UpdateSupplyRenewPlan(req)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_renew_plan_save_failed")
+		return
+	}
+	response.Success(c, plan)
+}
+
+func parseOptionalQueryBool(c *gin.Context, key string) (*bool, bool) {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return nil, true
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return nil, false
+	}
+	return &parsed, true
 }
 
 func parseOptionalQueryUint(c *gin.Context, key string) (uint, bool) {

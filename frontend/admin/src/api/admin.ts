@@ -676,8 +676,10 @@ export const adminAPI = {
   getStaticIPBinding: (skuId: number) =>
     api.get(`/admin/static-ips/bindings/${skuId}`, { silentStatuses: [404] }),
   bindStaticIPSKU: (data: AdminStaticIPBindSKUPayload) => api.post('/admin/static-ips/bindings', data),
-  getStaticIPRenewPlans: (params: { connection_id: number | string; local_sku_id: number | string }) =>
-    api.get('/admin/static-ips/renew-plans', { params }),
+  getStaticIPRenewPlans: (
+    params: { connection_id: number | string; local_sku_id: number | string },
+    silentStatuses?: number[],
+  ) => api.get('/admin/static-ips/renew-plans', { params, silentStatuses }),
   saveStaticIPRenewPlans: (data: AdminStaticIPSaveRenewPlansPayload) =>
     api.put('/admin/static-ips/renew-plans', data),
   getStaticIPInstances: (params?: Record<string, unknown>) => api.get('/admin/static-ips', { params }),

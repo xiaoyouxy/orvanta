@@ -11,6 +11,7 @@ import type {
   AdminStaticIPBindingView,
   AdminStaticIPExpiryScanResult,
   AdminStaticIPInstance,
+  AdminStaticIPRenewPlan,
   AdminStaticProxyAreaNode,
   AdminStaticProxyPackage,
   AdminStaticProxyProduct,
@@ -246,13 +247,22 @@ const showBindingDialog = ref(false)
 const loadingProducts = ref(false)
 const loadingSkus = ref(false)
 const loadingBinding = ref(false)
+const loadingRenewPlans = ref(false)
 const loadingCatalog = ref(false)
 const savingBinding = ref(false)
 const savingPlansOnly = ref(false)
 
 const products = ref<AdminProduct[]>([])
+const productSearchKeyword = ref('')
+const productPagination = reactive({
+  page: 1,
+  page_size: 20,
+  total: 0,
+  total_page: 1,
+})
 const productSkus = ref<AdminProductSKU[]>([])
 const existingBinding = ref<AdminStaticIPBindingView | null>(null)
+const loadedRenewPlansSpecKey = ref('')
 
 const catalogPackages = ref<AdminStaticProxyPackage[]>([])
 const catalogProducts = ref<AdminStaticProxyProduct[]>([])
@@ -319,8 +329,79 @@ const previewRenewPlanPrice = (plan: StaticIPRenewPlanDraft) => {
   )
 }
 
+const mapRenewPlansToDrafts = (plans: AdminStaticIPRenewPlan[]): StaticIPRenewPlanDraft[] =>
+  plans.map((plan, idx) => ({
+    provider_plan_id: plan.provider_plan_id || '',
+    name: plan.name || '',
+    duration_days: plan.duration_days ?? 30,
+    upstream_price: plan.upstream_price !== undefined && plan.upstream_price !== null ? String(plan.upstream_price) : '',
+    upstream_currency: plan.upstream_currency || 'USD',
+    price_amount: plan.price_amount !== undefined && plan.price_amount !== null ? String(plan.price_amount) : '',
+    currency: plan.currency || '',
+    auto_pricing: Boolean(plan.auto_pricing),
+    is_active: plan.is_active !== false,
+    sort_order: plan.sort_order ?? idx,
+  }))
+
+const computeSpecKeyFromForm = (): string => {
+  const proxyType = bindingForm.spec.proxy_type.trim().toLowerCase()
+  const areaCode = bindingForm.spec.area_code.trim()
+  const countryCode = bindingForm.spec.country_code.trim()
+  const cityCode = bindingForm.spec.city_code.trim()
+  if (!areaCode && !countryCode && !cityCode) {
+    return ''
+  }
+  const nativeType = Math.max(0, Math.trunc(Number(bindingForm.spec.native_type) || 0))
+  const mbps = Math.max(0, Math.trunc(Number(bindingForm.spec.mbps) || 0))
+  return `${proxyType}:${areaCode}:${countryCode}:${cityCode}:${nativeType}:${mbps}`
+}
+
+const resolveBindingSpecKey = (): string | undefined => {
+  const computedKey = computeSpecKeyFromForm()
+  if (existingBinding.value?.spec_key) {
+    const existing = existingBinding.value.spec
+    const unchanged =
+      existing &&
+      (existing.proxy_type || '').trim().toLowerCase() === bindingForm.spec.proxy_type.trim().toLowerCase() &&
+      (existing.area_code || '').trim() === bindingForm.spec.area_code.trim() &&
+      (existing.country_code || '').trim() === bindingForm.spec.country_code.trim() &&
+      (existing.city_code || '').trim() === bindingForm.spec.city_code.trim() &&
+      (existing.native_type ?? 0) === Math.max(0, Math.trunc(Number(bindingForm.spec.native_type) || 0)) &&
+      (existing.mbps ?? 0) === Math.max(0, Math.trunc(Number(bindingForm.spec.mbps) || 0))
+    if (unchanged || !computedKey) {
+      return existingBinding.value.spec_key
+    }
+  }
+  return computedKey || loadedRenewPlansSpecKey.value || existingBinding.value?.spec_key || undefined
+}
+
+const fetchExistingRenewPlansForBinding = async (connectionId: number, skuId: number) => {
+  if (!connectionId || !skuId) {
+    renewPlanDrafts.value = []
+    loadedRenewPlansSpecKey.value = ''
+    return
+  }
+  loadingRenewPlans.value = true
+  try {
+    const res = await adminAPI.getStaticIPRenewPlans(
+      { connection_id: connectionId, local_sku_id: skuId },
+      [404],
+    )
+    const plans = (res.data?.data || []) as AdminStaticIPRenewPlan[]
+    renewPlanDrafts.value = mapRenewPlansToDrafts(plans)
+    loadedRenewPlansSpecKey.value = plans.find((p) => String(p.spec_key || '').trim())?.spec_key?.trim() || ''
+  } catch (err: any) {
+    if (err?.statusCode !== 404) {
+      notifyUnhandledError(err)
+    }
+  } finally {
+    loadingRenewPlans.value = false
+  }
+}
+
 const resetBindingSpecAndPlans = () => {
   existingBinding.value = null
+  loadedRenewPlansSpecKey.value = ''
   Object.assign(bindingForm.spec, {
     proxy_type: '',
     area_code: '',
@@ -373,29 +454,51 @@ const applyBindingView = (view: AdminStaticIPBindingView) => {
   bindingForm.local_cost_price_amount = view.local_cost_price_amount !== undefined && view.local_cost_price_amount !== null ? String(view.local_cost_price_amount) : ''
   bindingForm.auto_pricing = false
 
-  renewPlanDrafts.value = (view.renew_plans || []).map((plan, idx) => ({
-    provider_plan_id: plan.provider_plan_id || '',
-    name: plan.name || '',
-    duration_days: plan.duration_days ?? 30,
-    upstream_price: plan.upstream_price !== undefined && plan.upstream_price !== null ? String(plan.upstream_price) : '',
-    upstream_currency: plan.upstream_currency || 'USD',
-    price_amount: plan.price_amount !== undefined && plan.price_amount !== null ? String(plan.price_amount) : '',
-    currency: plan.currency || '',
-    auto_pricing: Boolean(plan.auto_pricing),
-    is_active: plan.is_active !== false,
-    sort_order: plan.sort_order ?? idx,
-  }))
+  renewPlanDrafts.value = mapRenewPlansToDrafts(view.renew_plans || [])
+  loadedRenewPlansSpecKey.value = view.spec_key || ''
 }
 
-const fetchProductsForBinding = async () => {
+const fetchProductsForBinding = async (page = 1) => {
   loadingProducts.value = true
   try {
-    const res = await adminAPI.getProducts({ page: 1, page_size: 100 })
+    const keyword = productSearchKeyword.value.trim()
+    const res = await adminAPI.getProducts({
+      page,
+      page_size: productPagination.page_size,
+      search: keyword || undefined,
+    })
     products.value = (res.data?.data || []) as AdminProduct[]
-  } catch {
+    const p = res.data?.pagination
+    if (p) {
+      productPagination.page = p.page
+      productPagination.page_size = p.page_size
+      productPagination.total = p.total
+      productPagination.total_page = Math.max(1, p.total_page || 1)
+    } else {
+      productPagination.page = page
+      productPagination.total = products.value.length
+      productPagination.total_page = 1
+    }
+  } catch (err: any) {
     products.value = []
+    notifyUnhandledError(err)
   } finally {
     loadingProducts.value = false
+  }
+}
+
+const handleProductSearchEnter = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void fetchProductsForBinding(1)
+}
+
+const handleBindingConnectionChange = async (connIdStr: string) => {
+  selectedConnectionId.value = connIdStr
+  const connId = Number(connIdStr)
+  const skuId = Number(selectedSkuId.value)
+  if (connId && skuId) {
+    await fetchExistingRenewPlansForBinding(connId, skuId)
   }
 }
 
@@ -446,12 +549,18 @@ const handleSelectSku = async (skuIdStr: string) => {
   } finally {
     loadingBinding.value = false
   }
+
+  const activeConnectionId = Number(selectedConnectionId.value)
+  if (activeConnectionId) {
+    await fetchExistingRenewPlansForBinding(activeConnectionId, skuId)
+  }
 }
 
 const openBindingDialog = async () => {
   showBindingDialog.value = true
   selectedProductId.value = ''
   selectedSkuId.value = ''
+  productSearchKeyword.value = ''
   productSkus.value = []
   catalogPackages.value = []
   catalogProducts.value = []
@@ -466,9 +575,7 @@ const openBindingDialog = async () => {
       ? String(sortedConnections.value[0].id)
       : ''
 
-  if (products.value.length === 0) {
-    await fetchProductsForBinding()
-  }
+  await fetchProductsForBinding(1)
 }
 
 const handleLoadCatalog = async () => {
@@ -646,14 +753,21 @@ const handleSaveRenewPlansOnly = async () => {
 
   savingPlansOnly.value = true
   try {
+    const resolvedSpecKey = resolveBindingSpecKey()
     const payload = buildSaveRenewPlansPayload({
       connection_id: selectedConnectionId.value,
       local_product_id: selectedProductId.value || undefined,
       local_sku_id: selectedSkuId.value,
-      spec_key: existingBinding.value?.spec_key,
+      spec_key: resolvedSpecKey,
       renew_plans: renewPlanDrafts.value,
     })
-    await adminAPI.saveStaticIPRenewPlans(payload)
+    const res = await adminAPI.saveStaticIPRenewPlans(payload)
+    const savedPlans = (res.data?.data || []) as AdminStaticIPRenewPlan[]
+    if (Array.isArray(savedPlans)) {
+      renewPlanDrafts.value = mapRenewPlansToDrafts(savedPlans)
+      loadedRenewPlansSpecKey.value =
+        savedPlans.find((p) => String(p.spec_key || '').trim())?.spec_key?.trim() || resolvedSpecKey || ''
+    }
     notifySuccess(t('staticIps.messages.renewPlansSaveSuccess'))
     fetchInstances(pagination.page)
   } catch (err: any) {
@@ -1082,10 +1196,30 @@ onMounted(async () => {
           </div>
 
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">
+            <div class="space-y-2">
+              <label class="block text-xs font-medium text-muted-foreground">
                 {{ t('staticIps.bindingDialog.localProduct') }}
               </label>
+              <div class="flex items-center gap-2">
+                <Input
+                  v-model="productSearchKeyword"
+                  class="h-8 flex-1 text-xs"
+                  data-testid="binding-product-search-input"
+                  :placeholder="t('staticIps.bindingDialog.productSearchPlaceholder')"
+                  @keydown.enter="handleProductSearchEnter"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  class="h-8 text-xs"
+                  data-testid="binding-product-search-btn"
+                  :disabled="loadingProducts"
+                  @click="fetchProductsForBinding(1)"
+                >
+                  {{ t('staticIps.bindingDialog.productSearchBtn') }}
+                </Button>
+              </div>
               <Select :model-value="selectedProductId" :disabled="loadingProducts" @update:model-value="handleSelectProduct(String($event))">
                 <SelectTrigger class="h-9 w-full">
                   <SelectValue :placeholder="t('staticIps.bindingDialog.selectProduct')" />
@@ -1096,6 +1230,39 @@ onMounted(async () => {
                   </SelectItem>
                 </SelectContent>
               </Select>
+              <div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>
+                  {{
+                    t('staticIps.bindingDialog.productPageInfo', {
+                      page: productPagination.page,
+                      totalPage: productPagination.total_page,
+                      total: productPagination.total,
+                    })
+                  }}
+                </span>
+                <div class="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 px-2 text-xs"
+                    :disabled="loadingProducts || productPagination.page <= 1"
+                    @click="fetchProductsForBinding(productPagination.page - 1)"
+                  >
+                    {{ t('staticIps.bindingDialog.prevPage') }}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 px-2 text-xs"
+                    :disabled="loadingProducts || productPagination.page >= productPagination.total_page"
+                    @click="fetchProductsForBinding(productPagination.page + 1)"
+                  >
+                    {{ t('staticIps.bindingDialog.nextPage') }}
+                  </Button>
+                </div>
+              </div>
             </div>
 
             <div>
@@ -1145,7 +1312,7 @@ onMounted(async () => {
                 <label class="mb-1.5 block text-xs font-medium text-muted-foreground">
                   {{ t('staticIps.bindingDialog.connection') }}
                 </label>
-                <Select v-model="selectedConnectionId">
+                <Select :model-value="selectedConnectionId" @update:model-value="handleBindingConnectionChange(String($event))">
                   <SelectTrigger class="h-9 w-full">
                     <SelectValue :placeholder="t('staticIps.bindingDialog.selectConnection')" />
                   </SelectTrigger>
@@ -1366,7 +1533,14 @@ onMounted(async () => {
             </div>
 
             <div
-              v-if="renewPlanDrafts.length === 0"
+              v-if="loadingRenewPlans"
+              class="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground"
+            >
+              {{ t('staticIps.bindingDialog.loadingRenewPlans') }}
+            </div>
+
+            <div
+              v-else-if="renewPlanDrafts.length === 0"
               class="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground"
             >
               {{ t('staticIps.bindingDialog.noRenewPlansHint') }}
