@@ -238,6 +238,7 @@ const statusClass = (status: string) => orderStatusClass(status)
 onMounted(() => {
   const initialUserId = toQueryText(route.query.user_id)
   filters.userId = initialUserId
+  filters.orderNo = toQueryText(route.query.order_no)
 
   fetchRefundConfig()
   fetchOrders()
@@ -262,6 +263,16 @@ watch(
   () => route.query.user_id,
   (value) => {
     filters.userId = toQueryText(value)
+    fetchOrders(1)
+  }
+)
+
+watch(
+  () => route.query.order_no,
+  (value) => {
+    const nextOrderNo = toQueryText(value)
+    if (nextOrderNo === filters.orderNo) return
+    filters.orderNo = nextOrderNo
     fetchOrders(1)
   }
 )

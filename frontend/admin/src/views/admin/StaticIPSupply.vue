@@ -166,12 +166,9 @@ const routeEditForm = reactive({
 })
 
 const sortedConnections = computed(() =>
-  [...connections.value].sort((a, b) => {
-    const aStatic = isStaticProxyProtocol(a.protocol) ? 0 : 1
-    const bStatic = isStaticProxyProtocol(b.protocol) ? 0 : 1
-    if (aStatic !== bStatic) return aStatic - bStatic
-    return a.id - b.id
-  }),
+  connections.value
+    .filter((conn) => isStaticProxyProtocol(conn.protocol))
+    .sort((a, b) => a.id - b.id),
 )
 
 const hotCountryCodes = computed(() =>
@@ -793,6 +790,24 @@ const routeStatusLabel = (status: string) => {
   return t(key)
 }
 
+const stockStatusVariant = (status?: string): 'default' | 'secondary' | 'destructive' | 'outline' => {
+  switch (status) {
+    case 'in_stock':
+      return 'default'
+    case 'low_stock':
+      return 'secondary'
+    case 'out_of_stock':
+      return 'destructive'
+    default:
+      return 'outline'
+  }
+}
+
+const stockStatusLabel = (status?: string) => {
+  const normalized = status && ['in_stock', 'low_stock', 'out_of_stock', 'unknown'].includes(status) ? status : 'unknown'
+  return t(`staticIpSupply.routes.stockStatus.${normalized}`)
+}
+
 const lineDisplayName = (line: StaticIPProductLine) =>
   getLocalizedText(line.name) || line.code
 
@@ -966,8 +981,8 @@ onMounted(async () => {
         </div>
 
         <div class="rounded-xl border border-border bg-card">
-          <TableSkeleton v-if="loadingRoutes" :rows="6" :columns="8" />
-          <div v-else class="overflow-x-auto">
+          <TableSkeleton v-if="loadingRoutes" :rows="6" :columns="10" />
+          <div v-else tabindex="0" role="region" :aria-label="t('staticIpSupply.tabs.routes')" class="overflow-x-auto">
             <Table data-testid="routes-table" class="text-xs [&_th]:px-1.5 [&_td]:px-1.5">
               <TableHeader>
                 <TableRow>
@@ -977,6 +992,7 @@ onMounted(async () => {
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.upstreamPrice') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.localPrice') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.priority') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.stockStatus') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.status') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.circuit') }}</TableHead>
                   <TableHead class="text-right whitespace-nowrap">{{ t('staticIpSupply.routes.columns.actions') }}</TableHead>
@@ -984,7 +1000,7 @@ onMounted(async () => {
               </TableHeader>
               <TableBody>
                 <TableRow v-if="routes.length === 0">
-                  <TableCell colspan="9" class="py-10 text-center text-muted-foreground">
+                  <TableCell colspan="10" class="py-10 text-center text-muted-foreground">
                     {{ t('staticIpSupply.routes.empty') }}
                   </TableCell>
                 </TableRow>
@@ -1036,6 +1052,14 @@ onMounted(async () => {
                   </TableCell>
                   <TableCell class="whitespace-nowrap">
                     <Badge variant="outline">{{ item.priority }}</Badge>
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <Badge
+                      :variant="stockStatusVariant(item.stock_status)"
+                      :data-testid="`route-stock-status-badge-${item.id}`"
+                    >
+                      {{ stockStatusLabel(item.stock_status) }}
+                    </Badge>
                   </TableCell>
                   <TableCell class="whitespace-nowrap">
                     <Badge

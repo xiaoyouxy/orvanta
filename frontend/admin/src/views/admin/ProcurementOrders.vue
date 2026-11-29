@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useDebounceFn } from '@vueuse/core'
 import { adminAPI } from '@/api/admin'
@@ -43,6 +44,7 @@ interface UpstreamRefundRecordRow {
 type ProcurementOrderWithRelations = AdminProcurementOrder & {
   connection?: { name?: string; id?: number; exchange_rate?: number }
   local_order?: LocalOrder
+  parent_order_no?: string
   currency?: string
   upstream_currency?: string
 }
@@ -629,9 +631,26 @@ onMounted(() => {
           <div class="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs md:grid-cols-4 lg:grid-cols-6">
             <div>
               <span class="text-muted-foreground">{{ t('procurement.columns.localOrderNo') }}</span>
-              <div class="mt-0.5 break-all font-mono text-foreground">{{ order.local_order_no || '-' }}</div>
+              <div class="mt-0.5 break-all font-mono text-foreground">
+                <RouterLink
+                  v-if="order.local_order_no"
+                  :to="{ path: '/orders', query: { order_no: order.local_order_no } }"
+                  class="text-primary hover:underline"
+                  @click.stop
+                >
+                  {{ order.local_order_no }}
+                </RouterLink>
+                <span v-else>-</span>
+              </div>
               <div v-if="order.parent_order_no" class="mt-0.5 text-[10px] text-muted-foreground">
-                {{ t('procurement.columns.parentOrderNo') }}: <span class="font-mono">{{ order.parent_order_no }}</span>
+                {{ t('procurement.columns.parentOrderNo') }}:
+                <RouterLink
+                  :to="{ path: '/orders', query: { order_no: order.parent_order_no } }"
+                  class="font-mono text-primary hover:underline"
+                  @click.stop
+                >
+                  {{ order.parent_order_no }}
+                </RouterLink>
               </div>
             </div>
             <div>
@@ -724,9 +743,26 @@ onMounted(() => {
             <div class="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 md:grid-cols-3">
               <div>
                 <div class="text-xs text-muted-foreground">{{ t('procurement.columns.localOrderNo') }}</div>
-                <div class="mt-1 break-all text-sm font-mono font-medium">{{ detailOrder.local_order_no || '-' }}</div>
+                <div class="mt-1 break-all text-sm font-mono font-medium">
+                  <RouterLink
+                    v-if="detailOrder.local_order_no"
+                    :to="{ path: '/orders', query: { order_no: detailOrder.local_order_no } }"
+                    class="text-primary hover:underline"
+                    @click="closeDetail"
+                  >
+                    {{ detailOrder.local_order_no }}
+                  </RouterLink>
+                  <span v-else>-</span>
+                </div>
                 <div v-if="detailOrder.parent_order_no" class="mt-1 text-xs text-muted-foreground">
-                  {{ t('procurement.columns.parentOrderNo') }}: <span class="font-mono">{{ detailOrder.parent_order_no }}</span>
+                  {{ t('procurement.columns.parentOrderNo') }}:
+                  <RouterLink
+                    :to="{ path: '/orders', query: { order_no: detailOrder.parent_order_no } }"
+                    class="font-mono text-primary hover:underline"
+                    @click="closeDetail"
+                  >
+                    {{ detailOrder.parent_order_no }}
+                  </RouterLink>
                 </div>
               </div>
               <div>

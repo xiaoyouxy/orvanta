@@ -49,6 +49,14 @@ import {
 const ALL_VALUE = '__all__'
 const pageSizeOptions = [10, 20, 50, 100]
 
+const DETAIL_BOOLEAN_CAPABILITY_ITEMS = [
+  ...STATIC_IP_CAPABILITY_ITEMS,
+  { key: 'supports_expired_renew', labelKey: 'staticIps.capabilities.supports_expired_renew' },
+  { key: 'supports_live_quote', labelKey: 'staticIps.capabilities.supports_live_quote' },
+  { key: 'supports_live_stock', labelKey: 'staticIps.capabilities.supports_live_stock' },
+  { key: 'supports_custom_password', labelKey: 'staticIps.capabilities.supports_custom_password' },
+] as const
+
 const { t } = useI18n()
 const authStore = useAdminAuthStore()
 
@@ -1108,21 +1116,36 @@ onMounted(async () => {
                   ({{ expiryLabel(detailInstance.expire_at) }})
                 </span>
               </div>
+              <div class="mt-1.5 text-xs text-muted-foreground" data-testid="detail-renew-cutoff-at">
+                {{ t('staticIps.detailDialog.renewCutoffAt') }}:
+                <span class="text-foreground">{{ formatDate(detailInstance.renew_cutoff_at) || '-' }}</span>
+              </div>
             </div>
           </div>
 
-          <div>
+          <div data-testid="detail-capabilities">
             <h3 class="mb-2 text-xs font-medium uppercase text-muted-foreground">
               {{ t('staticIps.detailDialog.capabilities') }}
             </h3>
             <div class="flex flex-wrap gap-1.5">
               <Badge
-                v-for="cap in STATIC_IP_CAPABILITY_ITEMS"
+                v-for="cap in DETAIL_BOOLEAN_CAPABILITY_ITEMS"
                 :key="cap.key"
                 :variant="detailInstance.capabilities?.[cap.key] ? 'default' : 'outline'"
                 :class="detailInstance.capabilities?.[cap.key] ? '' : 'text-muted-foreground opacity-60'"
               >
                 {{ t(cap.labelKey) }}
+              </Badge>
+              <Badge variant="secondary" data-testid="detail-cap-renew-cutoff-minutes">
+                {{ t('staticIps.capabilities.renew_cutoff_minutes') }}:
+                {{
+                  (detailInstance.capabilities?.renew_cutoff_minutes ?? 0) > 0
+                    ? t('staticIps.capabilities.renew_cutoff_minutes_value', { minutes: detailInstance.capabilities?.renew_cutoff_minutes })
+                    : t('staticIps.capabilities.renew_cutoff_none')
+                }}
+              </Badge>
+              <Badge v-if="detailInstance.capabilities?.renew_scope" variant="secondary" data-testid="detail-cap-renew-scope">
+                {{ t('staticIps.capabilities.renew_scope') }}: {{ detailInstance.capabilities.renew_scope }}
               </Badge>
             </div>
           </div>
