@@ -19,6 +19,7 @@ type Instance struct {
 	OrderID            uint         `gorm:"index;not null" json:"order_id"`
 	OrderNo            string       `gorm:"type:varchar(64);index;not null" json:"order_no"`
 	ProcurementOrderID uint         `gorm:"index;not null" json:"procurement_order_id"`
+	PendingOperationID uint         `gorm:"index;not null;default:0" json:"pending_operation_id"`
 	ConnectionID       uint         `gorm:"uniqueIndex:uniq_static_ip_conn_ext;index;not null" json:"connection_id"`
 	ProviderProtocol   string       `gorm:"type:varchar(32);not null" json:"provider_protocol"`
 	LocalProductID     uint         `gorm:"index;not null" json:"local_product_id"`

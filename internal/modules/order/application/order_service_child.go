@@ -119,12 +119,38 @@ func (s *OrderService) cancelOrderWithChildren(order *orderdomain.Order, rollbac
 	order.Status = constants.OrderStatusCanceled
 	order.CanceledAt = &now
 	order.UpdatedAt = now
+	canceledOrderIDs := make([]uint, 0, 1+len(order.Children))
+	if order.ID > 0 {
+		canceledOrderIDs = append(canceledOrderIDs, order.ID)
+	}
 	for i := range order.Children {
 		order.Children[i].Status = constants.OrderStatusCanceled
 		order.Children[i].CanceledAt = &now
 		order.Children[i].UpdatedAt = now
+		if order.Children[i].ID > 0 {
+			canceledOrderIDs = append(canceledOrderIDs, order.Children[i].ID)
+		}
 	}
+	s.notifyOrderCanceled(canceledOrderIDs, "order_canceled")
 	return nil
+}
+
+func (s *OrderService) notifyOrderCanceled(orderIDs []uint, reason string) {
+	if s == nil || s.orderCancelHook == nil {
+		return
+	}
+	for _, orderID := range orderIDs {
+		if orderID == 0 {
+			continue
+		}
+		if err := s.orderCancelHook.OnOrderCanceled(orderID, reason); err != nil {
+			logger.Warnw("order_cancel_hook_failed",
+				"order_id", orderID,
+				"reason", reason,
+				"error", err,
+			)
+		}
+	}
 }
 
 // CancelOrder 用户取消订单
@@ -306,6 +332,9 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*or
 	}
 	if err != nil {
 		return nil, ErrOrderUpdateFailed
+	}
+	if target == constants.OrderStatusCanceled {
+		s.notifyOrderCanceled([]uint{order.ID}, "order_canceled_by_admin")
 	}
 	if target == constants.OrderStatusCanceled && s.affiliateSvc != nil {
 		if err := s.affiliateSvc.HandleOrderCanceled(order.ID, "order_canceled_by_admin"); err != nil {

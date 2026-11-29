@@ -53,6 +53,11 @@ type FulfillmentHook interface {
 	OnProcurementFulfilled(order *procurementdomain.Order, fulfillment *Fulfillment) error
 }
 
+// OperationTerminationHook 在采购单进入终态失败或取消后通知关联操作单收敛状态并释放占位。
+type OperationTerminationHook interface {
+	MarkOperationTerminatedByOrderID(localOrderID uint, status, reason string) error
+}
+
 type ConnectionProvider interface {
 	Open(connectionID uint) (UpstreamConnection, error)
 }

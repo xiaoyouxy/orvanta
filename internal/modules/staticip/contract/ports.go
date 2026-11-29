@@ -33,6 +33,8 @@ type RenewPlanRepository interface {
 type OperationRepository interface {
 	GetByOrderID(orderID uint) (*domain.Operation, error)
 	ApplyRenewFulfillment(cmd ApplyRenewFulfillmentCommand) (*domain.Operation, error)
+	MarkTerminatedByOrderID(localOrderID uint, status, reason string, now time.Time) error
+	ReopenCanceledForOrder(orderID uint, now time.Time) (*domain.Operation, bool, error)
 }
 
 // RenewOrderCreator 负责创建复用于标准支付链路的续费本地订单及操作单。

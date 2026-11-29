@@ -156,6 +156,17 @@ func (s *Service) HandleUpstreamCallback(procurementOrderID uint, upstreamStatus
 			return nil
 		}
 
+		if s.operationTerminationHook != nil {
+			if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusCanceled, "upstream canceled order"); hookErr != nil {
+				logger.Warnw("procurement_operation_termination_hook_failed",
+					"procurement_order_id", procOrder.ID,
+					"local_order_id", procOrder.LocalOrderID,
+					"status", constants.StaticIPOperationStatusCanceled,
+					"error", hookErr,
+				)
+			}
+		}
+
 		// 回退本地订单状态并通知管理员
 		s.rollbackLocalOrderOnProcurementFailure(procOrder, "upstream canceled order")
 
@@ -211,6 +222,16 @@ func (s *Service) HandleUpstreamCallback(procurementOrderID uint, upstreamStatus
 		if !rejected {
 			return nil
 		}
+		if s.operationTerminationHook != nil {
+			if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+				logger.Warnw("procurement_operation_termination_hook_failed",
+					"procurement_order_id", procOrder.ID,
+					"local_order_id", procOrder.LocalOrderID,
+					"status", constants.StaticIPOperationStatusFailed,
+					"error", hookErr,
+				)
+			}
+		}
 		logger.Warnw("procurement_partial_provisioning_suspended",
 			"procurement_order_id", procOrder.ID,
 			"local_order_id", procOrder.LocalOrderID,
@@ -231,6 +252,16 @@ func (s *Service) HandleUpstreamCallback(procurementOrderID uint, upstreamStatus
 		}
 		if !rejected {
 			return nil
+		}
+		if s.operationTerminationHook != nil {
+			if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+				logger.Warnw("procurement_operation_termination_hook_failed",
+					"procurement_order_id", procOrder.ID,
+					"local_order_id", procOrder.LocalOrderID,
+					"status", constants.StaticIPOperationStatusFailed,
+					"error", hookErr,
+				)
+			}
 		}
 		s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
 

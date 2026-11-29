@@ -136,6 +136,14 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		return nil // 永久性错误，不重试
 	}
 
+	if conflict, ok := procOrder.UpstreamSpec["operation_conflict"].(bool); ok && conflict {
+		errMsg := "static ip instance already has another pending operation"
+		if rawReason, ok := procOrder.UpstreamSpec["operation_conflict_reason"].(string); ok && strings.TrimSpace(rawReason) != "" {
+			errMsg = strings.TrimSpace(rawReason)
+		}
+		return s.handleSubmitFailure(procOrder, connection, errMsg, false, "operation_conflict")
+	}
+
 	actionType := strings.TrimSpace(procOrder.ActionType)
 	if actionType == "" {
 		actionType = constants.ProcurementActionPurchase
@@ -231,6 +239,16 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 								"procurement_order_id", procOrder.ID,
 								"local_order_id", procOrder.LocalOrderID,
 								"error", refundErr,
+							)
+						}
+					}
+					if s.operationTerminationHook != nil {
+						if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+							logger.Warnw("procurement_operation_termination_hook_failed",
+								"procurement_order_id", procOrder.ID,
+								"local_order_id", procOrder.LocalOrderID,
+								"status", constants.StaticIPOperationStatusFailed,
+								"error", hookErr,
 							)
 						}
 					}
@@ -433,6 +451,16 @@ func (s *Service) rejectProcurement(procOrder *procurementdomain.Order, errMsg s
 		"procurement_order_id", procOrder.ID,
 		"error", errMsg,
 	)
+	if s.operationTerminationHook != nil {
+		if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+			logger.Warnw("procurement_operation_termination_hook_failed",
+				"procurement_order_id", procOrder.ID,
+				"local_order_id", procOrder.LocalOrderID,
+				"status", constants.StaticIPOperationStatusFailed,
+				"error", hookErr,
+			)
+		}
+	}
 	s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
 }
 
@@ -721,7 +749,7 @@ func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connec
 
 	if !retryable && !failoverLookupFailed {
 		switch code {
-		case "product_out_of_stock", "renew_window_closed", "invalid_request", "product_unavailable", "sku_unavailable":
+		case "product_out_of_stock", "renew_window_closed", "invalid_request", "product_unavailable", "sku_unavailable", "operation_conflict":
 			if orderSnapshot := loadLocalOrder(); orderSnapshot != nil && orderSnapshot.UserID > 0 {
 				failedDefinitive, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusFailedDefinitive, map[string]interface{}{
 					"error_message": errMsg,
@@ -761,6 +789,16 @@ func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connec
 					}
 				}
 
+				if s.operationTerminationHook != nil {
+					if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+						logger.Warnw("procurement_operation_termination_hook_failed",
+							"procurement_order_id", procOrder.ID,
+							"local_order_id", procOrder.LocalOrderID,
+							"status", constants.StaticIPOperationStatusFailed,
+							"error", hookErr,
+						)
+					}
+				}
 				s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
 				return nil
 			}
@@ -784,6 +822,17 @@ func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connec
 		"procurement_order_id", procOrder.ID,
 		"error", errMsg,
 	)
+
+	if s.operationTerminationHook != nil {
+		if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+			logger.Warnw("procurement_operation_termination_hook_failed",
+				"procurement_order_id", procOrder.ID,
+				"local_order_id", procOrder.LocalOrderID,
+				"status", constants.StaticIPOperationStatusFailed,
+				"error", hookErr,
+			)
+		}
+	}
 
 	// 回退本地订单状态并通知管理员
 	s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)

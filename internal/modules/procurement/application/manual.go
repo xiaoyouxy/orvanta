@@ -112,6 +112,17 @@ func (s *Service) CancelManual(id uint) error {
 		return procurementcontract.ErrStatusInvalid
 	}
 
+	if s.operationTerminationHook != nil {
+		if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusCanceled, "manually canceled"); hookErr != nil {
+			logger.Warnw("procurement_operation_termination_hook_failed",
+				"procurement_order_id", procOrder.ID,
+				"local_order_id", procOrder.LocalOrderID,
+				"status", constants.StaticIPOperationStatusCanceled,
+				"error", hookErr,
+			)
+		}
+	}
+
 	logger.Infow("procurement_manual_cancel",
 		"procurement_order_id", procOrder.ID,
 	)

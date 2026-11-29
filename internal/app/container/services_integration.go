@@ -160,18 +160,19 @@ func (c *Container) initIntegrationServices() {
 	}
 	c.StaticIPSupplyService = staticIPSupplyService
 	c.ProcurementOrderService = procurementapp.NewService(procurementapp.Options{
-		Repository:         c.ProcurementOrderRepo,
-		Orders:             procurementorder.New(c.OrderStore),
-		ProductMappings:    procurementmapping.NewProducts(c.ProductMappingRepo),
-		SKUMappings:        procurementmapping.NewSKUs(c.SKUMappingRepo),
-		Connections:        procurementupstream.New(c.SiteConnectionService),
-		Queue:              procurementqueue.New(c.QueueClient),
-		OrderLifecycle:     c.ProcurementOrderRepo.NewLifecycle(c.QueueClient, c.SettingService, c.Config.Email),
-		DownstreamCallback: c.DownstreamCallbackService,
-		BotNotifier:        c.FulfillmentService,
-		Notifications:      procurementnotification.New(c.NotificationService),
-		OperationResolver:  c.StaticIPService,
-		FulfillmentHook:    c.StaticIPService,
+		Repository:               c.ProcurementOrderRepo,
+		Orders:                   procurementorder.New(c.OrderStore),
+		ProductMappings:          procurementmapping.NewProducts(c.ProductMappingRepo),
+		SKUMappings:              procurementmapping.NewSKUs(c.SKUMappingRepo),
+		Connections:              procurementupstream.New(c.SiteConnectionService),
+		Queue:                    procurementqueue.New(c.QueueClient),
+		OrderLifecycle:           c.ProcurementOrderRepo.NewLifecycle(c.QueueClient, c.SettingService, c.Config.Email),
+		DownstreamCallback:       c.DownstreamCallbackService,
+		BotNotifier:              c.FulfillmentService,
+		Notifications:            procurementnotification.New(c.NotificationService),
+		OperationResolver:        c.StaticIPService,
+		FulfillmentHook:          c.StaticIPService,
+		OperationTerminationHook: c.StaticIPService,
 	})
 	c.ReconciliationService = reconciliationapp.NewService(reconciliationapp.Options{
 		Jobs: c.ReconciliationJobRepo, Items: c.ReconciliationItemRepo,

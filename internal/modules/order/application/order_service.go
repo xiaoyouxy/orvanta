@@ -51,6 +51,7 @@ type OrderService struct {
 	resellerAccounting      resellerAccountingTransactions
 	riskControlSvc          orderriskcontract.Controller
 	productMappingService   upstreamStockEnsurer
+	orderCancelHook         ordercontract.OrderCancelHook
 	expireMinutes           int
 }
 
@@ -112,6 +113,14 @@ func (s *OrderService) SetProductMappingService(svc upstreamStockEnsurer) {
 		return
 	}
 	s.productMappingService = svc
+}
+
+// SetOrderCancelHook 注入订单取消后置钩子（仅在取消事务提交后调用）。
+func (s *OrderService) SetOrderCancelHook(hook ordercontract.OrderCancelHook) {
+	if s == nil {
+		return
+	}
+	s.orderCancelHook = hook
 }
 
 // NewOrderService 创建订单服务

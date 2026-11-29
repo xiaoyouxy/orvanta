@@ -368,6 +368,23 @@ func (s *Service) onRenewProcurementFulfilled(procOrder *procurementdomain.Order
 	return err
 }
 
+// MarkOperationTerminatedByOrderID 在采购终态失败或订单取消后收敛关联操作单并释放实例占位。
+func (s *Service) MarkOperationTerminatedByOrderID(localOrderID uint, status string, reason string) error {
+	if localOrderID == 0 || s.operations == nil {
+		return nil
+	}
+	targetStatus := strings.TrimSpace(status)
+	if targetStatus != constants.StaticIPOperationStatusFailed && targetStatus != constants.StaticIPOperationStatusCanceled {
+		return staticipcontract.ErrInvalidInput
+	}
+	return s.operations.MarkTerminatedByOrderID(localOrderID, targetStatus, strings.TrimSpace(reason), time.Now().UTC())
+}
+
+// OnOrderCanceled 实现订单取消后置钩子，收敛静态 IP 操作单并释放实例占位。
+func (s *Service) OnOrderCanceled(orderID uint, reason string) error {
+	return s.MarkOperationTerminatedByOrderID(orderID, constants.StaticIPOperationStatusCanceled, reason)
+}
+
 func computeRenewedExpireAt(currentExpireAt, upstreamExpireAt *time.Time, durationDays int, now time.Time) time.Time {
 	if upstreamExpireAt != nil && !upstreamExpireAt.IsZero() {
 		upUTC := upstreamExpireAt.UTC()

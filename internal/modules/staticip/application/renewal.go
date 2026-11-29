@@ -203,6 +203,29 @@ func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationS
 	if op == nil {
 		return nil, false, nil
 	}
+
+	operationConflict := false
+	conflictReason := ""
+	switch op.Status {
+	case constants.StaticIPOperationStatusCanceled:
+		reopened, conflicted, reopenErr := s.operations.ReopenCanceledForOrder(orderID, time.Now().UTC())
+		if reopenErr != nil {
+			return nil, false, reopenErr
+		}
+		if reopened != nil {
+			op = reopened
+		}
+		if conflicted {
+			operationConflict = true
+			conflictReason = readSpecString(op.ResultMeta, "termination_reason")
+		}
+	case constants.StaticIPOperationStatusFailed:
+		if rawConflict, ok := op.ResultMeta["operation_conflict"].(bool); ok && rawConflict {
+			operationConflict = true
+			conflictReason = readSpecString(op.ResultMeta, "termination_reason")
+		}
+	}
+
 	expectedQty := len(op.ExternalInstanceIDs)
 	if expectedQty <= 0 {
 		expectedQty = op.Quantity
@@ -220,6 +243,12 @@ func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationS
 		"duration_days":         op.DurationDays,
 		"operation_id":          op.ID,
 		"renew_plan_id":         op.RenewPlanID,
+	}
+	if operationConflict {
+		targetSpec["operation_conflict"] = true
+		if conflictReason != "" {
+			targetSpec["operation_conflict_reason"] = conflictReason
+		}
 	}
 
 	var (

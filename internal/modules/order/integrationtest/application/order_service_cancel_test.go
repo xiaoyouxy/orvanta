@@ -10,6 +10,7 @@ import (
 	cardsecretdomain "github.com/dujiao-next/internal/modules/cardsecret/domain"
 	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
 	. "github.com/dujiao-next/internal/modules/order/application"
+	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 
@@ -109,6 +110,14 @@ func TestCancelExpiredOrderExpiresPendingPayments(t *testing.T) {
 		t.Fatalf("create payments failed: %v", err)
 	}
 
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql db failed: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	var hookOrderIDs []uint
 	svc := NewOrderService(OrderServiceOptions{
 		OrderStore:       ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
 		ProductStore:     productgormstore.NewProductStore(db),
@@ -116,12 +125,29 @@ func TestCancelExpiredOrderExpiresPendingPayments(t *testing.T) {
 		CouponStore:      coupongormstore.New(db),
 		CouponUsageStore: coupongormstore.NewUsageStore(db),
 	})
+	svc.SetOrderCancelHook(ordercontract.OrderCancelHookFunc(func(orderID uint, _ string) error {
+		var check orderdomain.Order
+		if qErr := db.First(&check, orderID).Error; qErr != nil {
+			return qErr
+		}
+		if check.Status != constants.OrderStatusCanceled {
+			return fmt.Errorf("hook called before commit: status=%s", check.Status)
+		}
+		if wErr := db.Model(&orderdomain.Order{}).Where("id = ?", orderID).UpdateColumn("updated_at", time.Now()).Error; wErr != nil {
+			return wErr
+		}
+		hookOrderIDs = append(hookOrderIDs, orderID)
+		return nil
+	}))
 	updated, err := svc.CancelExpiredOrder(order.ID)
 	if err != nil {
 		t.Fatalf("cancel expired order failed: %v", err)
 	}
 	if updated == nil || updated.Status != constants.OrderStatusCanceled {
 		t.Fatalf("expected canceled order, got: %+v", updated)
+	}
+	if len(hookOrderIDs) != 1 || hookOrderIDs[0] != order.ID {
+		t.Fatalf("expected cancel hook for order %d, got %v", order.ID, hookOrderIDs)
 	}
 
 	var reloaded []paymentdomain.Payment
@@ -140,6 +166,27 @@ func TestCancelExpiredOrderExpiresPendingPayments(t *testing.T) {
 	if reloaded[2].Status != constants.PaymentStatusSuccess || reloaded[2].ExpiredAt != nil {
 		t.Fatalf("success payment should stay success without expired_at, got status=%s expired_at=%v", reloaded[2].Status, reloaded[2].ExpiredAt)
 	}
+
+	t.Run("lazy_cancel_on_read_without_redis_notifies_hook_after_commit", func(t *testing.T) {
+		lazyExp := time.Now().Add(-30 * time.Minute)
+		const userID uint = 77
+		lazyOrder := newPendingOrderForCancel("LAZY-EXPIRE-001", userID, nil, time.Now())
+		lazyOrder.ExpiresAt = &lazyExp
+		if err := db.Create(lazyOrder).Error; err != nil {
+			t.Fatalf("create lazy expired order: %v", err)
+		}
+		hookOrderIDs = nil
+		got, err := svc.GetOrderByUser(lazyOrder.ID, userID)
+		if err != nil {
+			t.Fatalf("GetOrderByUser lazy cancel failed: %v", err)
+		}
+		if got == nil || got.Status != constants.OrderStatusCanceled {
+			t.Fatalf("expected lazy canceled order, got: %+v", got)
+		}
+		if len(hookOrderIDs) != 1 || hookOrderIDs[0] != lazyOrder.ID {
+			t.Fatalf("expected lazy cancel hook for order %d, got %v", lazyOrder.ID, hookOrderIDs)
+		}
+	})
 }
 
 func setupCancelPaymentTestDB(t *testing.T, namespace string) *gorm.DB {
@@ -215,6 +262,7 @@ func TestCancelOrderExpiresPendingPayments(t *testing.T) {
 		t.Fatalf("create payments failed: %v", err)
 	}
 
+	var userCancelHookIDs []uint
 	svc := NewOrderService(OrderServiceOptions{
 		OrderStore:       ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
 		ProductStore:     productgormstore.NewProductStore(db),
@@ -222,12 +270,19 @@ func TestCancelOrderExpiresPendingPayments(t *testing.T) {
 		CouponStore:      coupongormstore.New(db),
 		CouponUsageStore: coupongormstore.NewUsageStore(db),
 	})
+	svc.SetOrderCancelHook(ordercontract.OrderCancelHookFunc(func(orderID uint, _ string) error {
+		userCancelHookIDs = append(userCancelHookIDs, orderID)
+		return nil
+	}))
 	updated, err := svc.CancelOrder(order.ID, userID)
 	if err != nil {
 		t.Fatalf("cancel order failed: %v", err)
 	}
 	if updated == nil || updated.Status != constants.OrderStatusCanceled {
 		t.Fatalf("expected canceled order, got: %+v", updated)
+	}
+	if len(userCancelHookIDs) != 1 || userCancelHookIDs[0] != order.ID {
+		t.Fatalf("expected user cancel hook for order %d, got %v", order.ID, userCancelHookIDs)
 	}
 
 	var reloaded []paymentdomain.Payment
@@ -259,6 +314,14 @@ func TestUpdateOrderStatusAdminCancelExpiresPendingPaymentsSingleOrder(t *testin
 		t.Fatalf("create payment failed: %v", err)
 	}
 
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql db failed: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	var adminCancelHookIDs []uint
 	emailQueue := &fakeOrderTimeoutQueue{}
 	svc := NewOrderService(OrderServiceOptions{
 		OrderStore:       ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
@@ -268,12 +331,29 @@ func TestUpdateOrderStatusAdminCancelExpiresPendingPaymentsSingleOrder(t *testin
 		CouponUsageStore: coupongormstore.NewUsageStore(db),
 		Queue:            emailQueue,
 	})
+	svc.SetOrderCancelHook(ordercontract.OrderCancelHookFunc(func(orderID uint, _ string) error {
+		var check orderdomain.Order
+		if qErr := db.First(&check, orderID).Error; qErr != nil {
+			return qErr
+		}
+		if check.Status != constants.OrderStatusCanceled {
+			return fmt.Errorf("admin cancel hook called before commit: status=%s", check.Status)
+		}
+		if wErr := db.Model(&orderdomain.Order{}).Where("id = ?", orderID).UpdateColumn("updated_at", time.Now()).Error; wErr != nil {
+			return wErr
+		}
+		adminCancelHookIDs = append(adminCancelHookIDs, orderID)
+		return nil
+	}))
 	updated, err := svc.UpdateOrderStatus(order.ID, constants.OrderStatusCanceled)
 	if err != nil {
 		t.Fatalf("update order status failed: %v", err)
 	}
 	if updated == nil || updated.Status != constants.OrderStatusCanceled {
 		t.Fatalf("expected canceled order, got: %+v", updated)
+	}
+	if len(adminCancelHookIDs) != 1 || adminCancelHookIDs[0] != order.ID {
+		t.Fatalf("expected admin cancel hook for order %d, got %v", order.ID, adminCancelHookIDs)
 	}
 
 	var reloaded paymentdomain.Payment
@@ -317,6 +397,7 @@ func TestCancelExpiredOrderExpiresPaymentsForParentAndChildren(t *testing.T) {
 		t.Fatalf("create payments failed: %v", err)
 	}
 
+	var parentChildHookIDs []uint
 	svc := NewOrderService(OrderServiceOptions{
 		OrderStore:       ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
 		ProductStore:     productgormstore.NewProductStore(db),
@@ -324,12 +405,25 @@ func TestCancelExpiredOrderExpiresPaymentsForParentAndChildren(t *testing.T) {
 		CouponStore:      coupongormstore.New(db),
 		CouponUsageStore: coupongormstore.NewUsageStore(db),
 	})
+	svc.SetOrderCancelHook(ordercontract.OrderCancelHookFunc(func(orderID uint, _ string) error {
+		parentChildHookIDs = append(parentChildHookIDs, orderID)
+		return nil
+	}))
 	updated, err := svc.CancelExpiredOrder(parent.ID)
 	if err != nil {
 		t.Fatalf("cancel expired parent failed: %v", err)
 	}
 	if updated == nil || updated.Status != constants.OrderStatusCanceled {
 		t.Fatalf("expected canceled parent, got: %+v", updated)
+	}
+	wantHookIDs := map[uint]bool{parent.ID: true, childA.ID: true, childB.ID: true}
+	if len(parentChildHookIDs) != 3 {
+		t.Fatalf("expected cancel hook for parent + 2 children, got %v", parentChildHookIDs)
+	}
+	for _, id := range parentChildHookIDs {
+		if !wantHookIDs[id] {
+			t.Fatalf("unexpected cancel hook order_id=%d, got %v", id, parentChildHookIDs)
+		}
 	}
 
 	for _, pid := range []uint{parentPayment.ID, childAPayment.ID, childBPayment.ID} {
