@@ -31,6 +31,14 @@ func (s *Service) ListUserInstances(userID uint, filter staticipcontract.Instanc
 	return views, total, nil
 }
 
+// SummarizeUserInstances 返回会员名下全部静态 IP 实例的状态汇总计数。
+func (s *Service) SummarizeUserInstances(userID uint) (staticipcontract.UserInstanceSummary, error) {
+	if userID == 0 {
+		return staticipcontract.UserInstanceSummary{}, staticipcontract.ErrForbidden
+	}
+	return s.instances.SummarizeByUser(userID)
+}
+
 // GetUserInstance 查询会员单条静态 IP 实例详情。
 func (s *Service) GetUserInstance(userID, instanceID uint) (*domain.UserInstanceView, error) {
 	if userID == 0 {

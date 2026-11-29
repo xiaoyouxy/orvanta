@@ -14,6 +14,7 @@ import (
 // UserService 定义用户中心静态 IP HTTP 处理器依赖的窄应用接口。
 type UserService interface {
 	ListUserInstances(userID uint, filter staticipcontract.InstanceListFilter) ([]domain.UserInstanceView, int64, error)
+	SummarizeUserInstances(userID uint) (staticipcontract.UserInstanceSummary, error)
 	GetUserInstance(userID, instanceID uint) (*domain.UserInstanceView, error)
 	SyncUserInstance(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error)
 	CreateRenewOrder(ctx context.Context, input staticipcontract.CreateRenewOrderInput) (*domain.RenewOrderView, error)
@@ -53,6 +54,20 @@ func (h *UserHandler) ListMyInstances(c *gin.Context) {
 		return
 	}
 	response.SuccessWithPage(c, items, response.BuildPagination(page, pageSize, total))
+}
+
+// GetMySummary 返回当前会员名下静态 IP 实例的全量状态汇总计数。
+func (h *UserHandler) GetMySummary(c *gin.Context) {
+	userID, ok := ginutil.GetUserID(c)
+	if !ok {
+		return
+	}
+	summary, err := h.service.SummarizeUserInstances(userID)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_fetch_failed")
+		return
+	}
+	response.Success(c, summary)
 }
 
 // GetMyInstance 查询当前会员单条静态 IP 实例详情。

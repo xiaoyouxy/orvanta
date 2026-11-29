@@ -46,6 +46,7 @@
         type="button"
         role="tab"
         :aria-selected="filters.status === tab.status"
+        :data-testid="`static-ip-summary-tab-${tab.status || 'all'}`"
         class="rounded-2xl border bg-card px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition-all cursor-pointer hover:bg-secondary/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         :class="filters.status === tab.status ? 'static-ip-tab-active' : ''"
         @click="selectStatusTab(tab.status)"
@@ -59,7 +60,10 @@
             {{ t(tab.labelKey) }}
           </span>
         </span>
-        <span class="font-mono text-base font-bold tabular-nums text-foreground">
+        <span
+          class="font-mono text-base font-bold tabular-nums text-foreground"
+          :data-testid="`static-ip-summary-count-${tab.status || 'all'}`"
+        >
           {{ summaryCounts[tab.countKey] }}
         </span>
       </button>
@@ -657,6 +661,33 @@ export interface StaticIPRenewCutoffStatus {
   minutes: number
 }
 
+export interface StaticIPSummaryCounts {
+  total: number
+  active: number
+  expiringSoon: number
+  expired: number
+}
+
+export function normalizeStaticIPSummaryCounts(
+  raw: {
+    total?: unknown
+    active?: unknown
+    expiring_soon?: unknown
+    expired?: unknown
+  } | null | undefined,
+): StaticIPSummaryCounts {
+  const toNonNegInt = (value: unknown) => {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0
+  }
+  return {
+    total: toNonNegInt(raw?.total),
+    active: toNonNegInt(raw?.active),
+    expiringSoon: toNonNegInt(raw?.expiring_soon),
+    expired: toNonNegInt(raw?.expired),
+  }
+}
+
 export interface StaticIPInstanceActions {
   canRenew: boolean
   canChangePassword: boolean
@@ -820,17 +851,10 @@ import PanelHeading from './shared/PanelHeading.vue'
 
 type PrimaryStatusTab = '' | 'active' | 'expiring_soon' | 'expired'
 
-interface SummaryCounts {
-  total: number
-  active: number
-  expiringSoon: number
-  expired: number
-}
-
 interface StatusTabDescriptor {
   status: PrimaryStatusTab
   labelKey: string
-  countKey: keyof SummaryCounts
+  countKey: keyof StaticIPSummaryCounts
   dotClass: string
 }
 
@@ -847,7 +871,8 @@ const { t } = useI18n()
 const loading = ref(true)
 const instances = ref<StaticIPInstanceData[]>([])
 const pagination = ref({ page: 1, page_size: 20, total: 0, total_page: 1 })
-const summaryCounts = ref<SummaryCounts>({ total: 0, active: 0, expiringSoon: 0, expired: 0 })
+const summaryCounts = ref<StaticIPSummaryCounts>({ total: 0, active: 0, expiringSoon: 0, expired: 0 })
+const summaryLoaded = ref(false)
 const filters = reactive({ keyword: '', status: '' })
 const panelAlert = ref<PageAlert | null>(null)
 const selectedFormatMode = ref<ProxyCopyFormatMode>('auto')
@@ -929,10 +954,26 @@ const refreshSummaryFromUnfilteredPage = () => {
   }
 }
 
-const loadInstances = async (page = 1) => {
+const loadSummary = async (): Promise<boolean> => {
+  try {
+    const response = await staticIPAPI.summary()
+    if (response.data.data) {
+      summaryCounts.value = normalizeStaticIPSummaryCounts(response.data.data)
+      summaryLoaded.value = true
+      return true
+    }
+    return false
+  } catch (err) {
+    console.error('Failed to load static IP summary', err)
+    return false
+  }
+}
+
+const loadInstances = async (page = 1, includeSummary = false) => {
   loading.value = true
   panelAlert.value = null
   const isUnfiltered = !filters.status && !filters.keyword.trim()
+  const summaryPromise = includeSummary ? loadSummary() : null
   try {
     const response = await staticIPAPI.list({
       page,
@@ -944,7 +985,12 @@ const loadInstances = async (page = 1) => {
     if (response.data.pagination) {
       pagination.value = response.data.pagination
     }
-    if (isUnfiltered) {
+    if (summaryPromise) {
+      const ok = await summaryPromise
+      if (!ok && !summaryLoaded.value && isUnfiltered) {
+        refreshSummaryFromUnfilteredPage()
+      }
+    } else if (!summaryLoaded.value && isUnfiltered) {
       refreshSummaryFromUnfilteredPage()
     }
     const validIds = new Set(instances.value.map((item) => item.id))
@@ -967,7 +1013,7 @@ const applyFilters = () => {
   debouncedLoadInstances.cancel()
   loadInstances(1)
 }
-const refreshCurrentPage = () => loadInstances(pagination.value.page)
+const refreshCurrentPage = () => loadInstances(pagination.value.page, true)
 
 const clearKeyword = () => {
   filters.keyword = ''
@@ -988,7 +1034,7 @@ const resetFilters = () => {
   filters.status = ''
   selectedIds.value = []
   debouncedLoadInstances.cancel()
-  loadInstances(1)
+  loadInstances(1, true)
 }
 
 const statusProxy = computed({
@@ -1167,9 +1213,7 @@ const handleSyncInstance = async (inst: StaticIPInstanceData) => {
     const updated = response.data.data
     if (updated) {
       instances.value = instances.value.map((item) => (item.id === inst.id ? updated : item))
-      if (!filters.status && !filters.keyword.trim()) {
-        refreshSummaryFromUnfilteredPage()
-      }
+      void loadSummary()
     }
     panelAlert.value = {
       level: 'success',
@@ -1242,7 +1286,7 @@ const handleKeydown = (event: KeyboardEvent) => {
 }
 
 onMounted(() => {
-  loadInstances(1)
+  void loadInstances(1, true)
   countdownTimer = setInterval(() => {
     nowMs.value = Date.now()
   }, 30_000)

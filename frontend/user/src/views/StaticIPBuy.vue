@@ -1,5 +1,9 @@
 <template>
-  <div class="min-h-screen bg-background text-foreground pt-24 pb-16 overflow-x-clip" data-testid="static-ip-buy-page">
+  <div
+    class="min-h-screen bg-background text-foreground pb-16 overflow-x-clip"
+    :class="pageTopPaddingClass"
+    data-testid="static-ip-buy-page"
+  >
     <div class="container mx-auto px-4">
       <BreadcrumbNav
         class="mb-5"
@@ -412,7 +416,8 @@
           </div>
 
           <aside
-            class="theme-float min-w-0 rounded-[22px] bg-card p-5 md:rounded-[28px] md:p-6 lg:sticky lg:top-24 lg:col-span-4 space-y-5"
+            class="theme-float min-w-0 rounded-[22px] bg-card p-5 md:rounded-[28px] md:p-6 lg:sticky lg:col-span-4 space-y-5"
+            :class="summaryStickyTopClass"
             data-testid="static-ip-summary-card"
           >
             <div class="flex items-center justify-between gap-2">
@@ -1008,6 +1013,18 @@ export function extractSafeCapabilitySummary(
   return { protocols, capabilityKeys }
 }
 
+export function resolveStaticIPBuyTopPaddingClass(template?: string | null): string {
+  if (template === 'vault') return 'pt-6'
+  if (template === 'atelier') return 'pt-[88px]'
+  return 'pt-24'
+}
+
+export function resolveStaticIPBuyStickyTopClass(template?: string | null): string {
+  if (template === 'vault') return 'lg:top-[90px]'
+  if (template === 'atelier') return 'lg:top-[84px]'
+  return 'lg:top-24'
+}
+
 export function formatCurrencyCompact(amount: string | number | null | undefined, currency: string): string {
   const cents = toCents(amount)
   if (cents === null) return '-'
@@ -1056,6 +1073,7 @@ import { getPublicStaticIPCatalog } from '../api/staticIp'
 import { useCartStore, type CartItem } from '../stores/cart'
 import { useBuyNowStore } from '../stores/buyNow'
 import { useUserAuthStore } from '../stores/userAuth'
+import { getActiveTemplate } from '../templates/registry'
 import { useLocalized } from '../composables/useProduct'
 import { usePageSeo } from '../composables/usePageSeo'
 import { toast } from '../composables/useToast'
@@ -1096,6 +1114,9 @@ const selection = ref<StaticIPBuySelection>({
 })
 
 const catalogCurrency = computed(() => catalog.value?.currency || siteCurrency.value || 'CNY')
+const activeTemplate = computed(() => getActiveTemplate())
+const pageTopPaddingClass = computed(() => resolveStaticIPBuyTopPaddingClass(activeTemplate.value))
+const summaryStickyTopClass = computed(() => resolveStaticIPBuyStickyTopClass(activeTemplate.value))
 
 const showProductLineSwitcher = computed(() => shouldShowProductLineSwitcher(catalog.value))
 
@@ -1315,6 +1336,7 @@ const buildCartItemPayload = (): CartItem | null => {
     skuStockStatus: sku.stock_status,
     skuStockQuantityHidden: true,
     slug: '',
+    productRoute: '/static-ips/buy',
     title: line.name,
     priceAmount: sku.unit_price,
     wholesalePrices: sku.wholesale_tiers?.map((tier) => ({

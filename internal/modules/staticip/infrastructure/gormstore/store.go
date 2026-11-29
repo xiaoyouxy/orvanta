@@ -190,6 +190,43 @@ func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Insta
 	return items, total, nil
 }
 
+func (s *Store) SummarizeByUser(userID uint) (staticipcontract.UserInstanceSummary, error) {
+	var summary staticipcontract.UserInstanceSummary
+	if userID == 0 {
+		return summary, nil
+	}
+	var rows []struct {
+		Status string
+		Count  int64
+	}
+	err := s.db.Model(&domain.Instance{}).
+		Select("status, COUNT(*) AS count").
+		Where("user_id = ? AND deleted_at IS NULL", userID).
+		Group("status").
+		Scan(&rows).Error
+	if err != nil {
+		return summary, err
+	}
+	for _, row := range rows {
+		summary.Total += row.Count
+		switch row.Status {
+		case constants.StaticIPStatusActive:
+			summary.Active += row.Count
+		case constants.StaticIPStatusExpiringSoon:
+			summary.ExpiringSoon += row.Count
+		case constants.StaticIPStatusExpired:
+			summary.Expired += row.Count
+		case constants.StaticIPStatusProvisioning:
+			summary.Provisioning += row.Count
+		case constants.StaticIPStatusFailed:
+			summary.Failed += row.Count
+		case constants.StaticIPStatusReleased:
+			summary.Released += row.Count
+		}
+	}
+	return summary, nil
+}
+
 func (s *Store) UpsertBatch(instances []*domain.Instance) error {
 	if len(instances) == 0 {
 		return nil
@@ -914,7 +951,6 @@ func saveBindingTx(tx *gorm.DB, cmd staticipcontract.SaveBindingCommand, result 
 		return err
 	}
 	now := time.Now()
-	// 1. 强制本地商品为注册会员可购、上游履约且标记已映射。
 	if err := tx.Model(&productdomain.Product{}).
 		Where("id = ? AND deleted_at IS NULL", cmd.LocalProductID).
 		Updates(map[string]any{
@@ -926,7 +962,6 @@ func saveBindingTx(tx *gorm.DB, cmd staticipcontract.SaveBindingCommand, result 
 		return err
 	}
 
-	// 2. 按需更新本地 SKU 售价与成本价，并同步商品展示的最低活跃 SKU 价格。
 	if cmd.UpdateSKUPrice || cmd.UpdateSKUCost {
 		skuUpdates := map[string]any{"updated_at": now}
 		if cmd.UpdateSKUPrice {
@@ -964,7 +999,6 @@ func saveBindingTx(tx *gorm.DB, cmd staticipcontract.SaveBindingCommand, result 
 		}
 	}
 
-	// 3. 幂等写入/复活 product_mappings。
 	var pm mappingdomain.Mapping
 	pmErr := tx.Unscoped().Where("local_product_id = ?", cmd.LocalProductID).First(&pm).Error
 	if errors.Is(pmErr, gorm.ErrRecordNotFound) {
@@ -1003,7 +1037,6 @@ func saveBindingTx(tx *gorm.DB, cmd staticipcontract.SaveBindingCommand, result 
 		}
 	}
 
-	// 4. 幂等写入/复活 sku_mappings，并写入无限库存 -1 以通过下单库存校验。
 	var sm mappingdomain.SKUMapping
 	smErr := tx.Unscoped().Where("local_sku_id = ?", cmd.LocalSKUID).First(&sm).Error
 	if errors.Is(smErr, gorm.ErrRecordNotFound) {
@@ -1042,7 +1075,6 @@ func saveBindingTx(tx *gorm.DB, cmd staticipcontract.SaveBindingCommand, result 
 		}
 	}
 
-	// 5. 按需原子替换当前 (connection_id, local_sku_id) 的方案 2A 续费周期价，不触碰其他连接的历史方案。
 	if cmd.ReplaceRenewPlans {
 		if err := replaceRenewPlansTx(tx, cmd.ConnectionID, cmd.LocalSKUID, cmd.RenewPlans, now); err != nil {
 			return err

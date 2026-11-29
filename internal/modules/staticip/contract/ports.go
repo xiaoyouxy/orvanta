@@ -14,6 +14,7 @@ type InstanceRepository interface {
 	ListByIDs(ids []uint) ([]domain.Instance, error)
 	GetByConnectionAndExternalID(connectionID uint, externalInstanceID string) (*domain.Instance, error)
 	List(filter InstanceListFilter) ([]domain.Instance, int64, error)
+	SummarizeByUser(userID uint) (UserInstanceSummary, error)
 	ListForExpiryScan(afterID uint, expiringBefore time.Time, limit int) ([]domain.Instance, error)
 	UpsertBatch(instances []*domain.Instance) error
 	Update(instance *domain.Instance) error

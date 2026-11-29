@@ -67,6 +67,17 @@ type InstanceListFilter struct {
 	PageSize     int
 }
 
+// UserInstanceSummary 表示会员名下静态 IP 实例的全量状态汇总计数。
+type UserInstanceSummary struct {
+	Total        int64 `json:"total"`
+	Active       int64 `json:"active"`
+	ExpiringSoon int64 `json:"expiring_soon"`
+	Expired      int64 `json:"expired"`
+	Provisioning int64 `json:"provisioning"`
+	Failed       int64 `json:"failed"`
+	Released     int64 `json:"released"`
+}
+
 // BindSKUInput 绑定本地 SKU 到静态代理规格与方案 2A 续费定价。
 type BindSKUInput struct {
 	ConnectionID         uint

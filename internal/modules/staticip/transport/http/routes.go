@@ -28,6 +28,7 @@ func RegisterUserRoutes(user gin.IRoutes, handler *UserHandler) {
 		panic("staticip user routes: required dependency is nil")
 	}
 	user.GET("/static-ips", handler.ListMyInstances)
+	user.GET("/static-ips/summary", handler.GetMySummary)
 	user.GET("/static-ips/:id", handler.GetMyInstance)
 	user.POST("/static-ips/:id/sync", handler.SyncMyInstance)
 	user.POST("/static-ips/renew-orders", handler.CreateRenewOrder)

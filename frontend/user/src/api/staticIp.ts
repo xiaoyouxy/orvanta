@@ -81,6 +81,16 @@ export interface PublicStaticIPCatalogData {
     product_lines: PublicStaticIPProductLine[]
 }
 
+export interface StaticIPSummaryData {
+    total: number
+    active: number
+    expiring_soon: number
+    expired: number
+    provisioning: number
+    failed: number
+    released: number
+}
+
 export const getPublicStaticIPCatalog = (): Promise<{ data: ApiResponse<PublicStaticIPCatalogData> }> =>
     userApi.get('/public/static-ips/catalog')
 
@@ -88,6 +98,8 @@ export const staticIPAPI = {
     getPublicCatalog: getPublicStaticIPCatalog,
     list: (params?: StaticIPListParams): Promise<{ data: ApiResponse<StaticIPInstanceData[]> }> =>
         userApi.get('/static-ips', { params }),
+    summary: (): Promise<{ data: ApiResponse<StaticIPSummaryData> }> =>
+        userApi.get('/static-ips/summary'),
     detail: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceData> }> =>
         userApi.get(`/static-ips/${id}`),
     sync: (id: number): Promise<{ data: ApiResponse<StaticIPInstanceData> }> =>

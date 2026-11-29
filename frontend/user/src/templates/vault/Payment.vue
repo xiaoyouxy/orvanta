@@ -10,13 +10,11 @@
 
     <VaultCheckoutSteps current="payment" />
 
-    <!-- Loading -->
     <div v-if="loading" class="mb-[18px] rounded-xl border bg-card p-[22px]">
       <div class="mb-4 h-5 w-[40%] rounded bg-secondary"></div>
       <div class="h-[180px] rounded-md bg-secondary"></div>
     </div>
 
-    <!-- 游客验证 -->
     <div v-else-if="showGuestAuthForm" class="mb-[18px] rounded-xl border bg-card p-[22px]">
       <h2 class="mb-1.5 text-lg font-bold">{{ t('payment.guestAuthTitle') }}</h2>
       <p class="mb-3.5 text-[13px] text-muted-foreground">{{ t('payment.guestAuthHint') }}</p>
@@ -28,14 +26,12 @@
       <Button size="sm" class="mt-3.5 rounded-full" @click="handleGuestAuthSubmit">{{ t('payment.guestAuthSubmit') }}</Button>
     </div>
 
-    <!-- 订单不存在 -->
     <div v-else-if="!order" class="my-8 flex flex-col items-center gap-3 rounded-xl border border-dashed py-16 text-center text-muted-foreground">
       <AlertCircle class="h-10 w-10 opacity-60" />
       <p>{{ t('payment.orderNotFound') }}</p>
       <Button as-child class="mt-2 rounded-full" size="sm"><RouterLink :to="backLink">{{ t('payment.backToOrders') }}</RouterLink></Button>
     </div>
 
-    <!-- 结果视图 -->
     <div v-else-if="showResultView" class="mb-[18px] rounded-xl border bg-card p-[22px]">
       <div class="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -51,7 +47,6 @@
 
       <div class="mt-5 grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <div>
-          <!-- QR -->
           <div v-if="showQRCode" class="flex flex-col items-center rounded-xl border bg-secondary p-[22px] text-center">
             <div class="mb-3 text-[13px] text-muted-foreground">{{ paymentGuideTitle }}</div>
             <div class="aspect-square w-full max-w-[240px] overflow-hidden rounded-md bg-white p-2"><img :src="qrImageUrl" alt="QR Code" class="h-full w-full object-contain" /></div>
@@ -68,7 +63,6 @@
             </div>
           </div>
 
-          <!-- 跳转链接 -->
           <div v-else class="rounded-xl border bg-secondary p-[22px]">
             <div class="mb-2.5 text-[13px] text-muted-foreground">{{ t('payment.openPayLink') }}</div>
             <Button size="sm" class="rounded-full" @click="handleOpenPayLink">{{ t('payment.openPayLink') }}</Button>
@@ -106,11 +100,26 @@
           <div v-if="paymentResult.expires_at" class="rounded-md border bg-secondary p-3.5 text-xs text-muted-foreground">
             {{ t('payment.expiresAt') }}：{{ formatDate(paymentResult.expires_at) }}
           </div>
+          <div
+            v-if="isStaticIPOrder"
+            class="rounded-md border border-primary/25 bg-primary/5 p-3.5 space-y-2.5"
+            data-testid="payment-static-ip-banner"
+          >
+            <div class="flex items-start gap-2 text-xs font-semibold text-foreground">
+              <Globe class="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+              <span>{{ t('staticIpBuy.orderGuide.paymentHint') }}</span>
+            </div>
+            <Button as-child variant="outline" size="sm" class="w-full rounded-full font-bold">
+              <RouterLink to="/me/static-ips" data-testid="payment-static-ip-link">
+                {{ t('staticIp.actions.manageMyStaticIps') }}
+                <ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
+              </RouterLink>
+            </Button>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- 过期 / 取消 -->
     <div v-else-if="orderExpired || orderCanceled" class="mb-[18px] rounded-xl border bg-card p-[22px]">
       <div class="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -126,10 +135,8 @@
       </div>
     </div>
 
-    <!-- 默认：订单 + 渠道 + 操作 -->
     <div v-else class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
       <div class="grid min-w-0 gap-[18px]">
-        <!-- 订单信息 -->
         <section class="rounded-xl border bg-card p-[22px]">
           <h2 class="mb-3.5 text-lg font-bold">{{ t('payment.orderInfo') }}</h2>
           <div class="flex flex-wrap items-start justify-between gap-[18px]">
@@ -162,7 +169,6 @@
           <div v-if="pollingActive" class="mt-2.5 text-xs text-muted-foreground">{{ t('payment.pollingHint') }}</div>
         </section>
 
-        <!-- 商品 -->
         <section v-if="orderItems.length" class="rounded-xl border bg-card p-[22px]">
           <h2 class="mb-3.5 text-lg font-bold">{{ t('payment.itemsTitle') }}</h2>
           <div class="grid gap-3">
@@ -177,7 +183,6 @@
           </div>
         </section>
 
-        <!-- 渠道选择 -->
         <section class="rounded-xl border bg-card p-[22px]">
           <h2 class="mb-3.5 text-lg font-bold">{{ t('payment.channelTitle') }}</h2>
           <div v-if="!configReady" class="text-[13px] text-muted-foreground">{{ t('common.loading') }}</div>
@@ -214,7 +219,6 @@
           </template>
         </section>
 
-        <!-- 支付信息 -->
         <section v-if="paymentResult" class="rounded-xl border bg-card p-[22px]">
           <h2 class="mb-3.5 text-lg font-bold">{{ t('payment.infoTitle') }}</h2>
           <div class="grid gap-1.5 text-[13px] text-muted-foreground">
@@ -229,7 +233,6 @@
         </section>
       </div>
 
-      <!-- 右栏：操作 -->
       <aside class="sticky top-[90px] rounded-xl border bg-card p-[22px]">
         <h2 class="mb-3.5 text-lg font-bold">{{ t('payment.actionTitle') }}</h2>
         <div v-if="showCountdown" class="mb-3 text-xs text-muted-foreground">{{ t('payment.countdownLabel') }}：<span class="tabular-nums">{{ countdownText }}</span></div>
@@ -244,14 +247,68 @@
           {{ submitting ? t('payment.submitting') : t('payment.submitButton') }}
         </Button>
         <Button variant="outline" class="mt-2.5 h-11 w-full rounded-full font-bold" :disabled="loading" @click="handleRefresh">{{ t('payment.refreshStatus') }}</Button>
+        <div
+          v-if="isStaticIPOrder"
+          class="mt-4 rounded-md border border-primary/25 bg-primary/5 p-3.5 space-y-2.5"
+          data-testid="payment-static-ip-banner"
+        >
+          <div class="flex items-start gap-2 text-xs text-foreground">
+            <Globe class="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span>{{ t('staticIpBuy.orderGuide.paymentHint') }}</span>
+          </div>
+          <Button as-child variant="outline" size="sm" class="w-full rounded-full font-bold">
+            <RouterLink to="/me/static-ips" data-testid="payment-static-ip-link">
+              {{ t('staticIp.actions.manageMyStaticIps') }}
+              <ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
+            </RouterLink>
+          </Button>
+        </div>
       </aside>
     </div>
   </div>
 </template>
 
+<script lang="ts">
+export function isStaticIPOrderItem(item: any): boolean {
+  const snapshot = item?.sku_snapshot
+  if (!snapshot || typeof snapshot !== 'object') return false
+  if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
+  const specValues = snapshot.spec_values
+  if (!specValues || typeof specValues !== 'object') return false
+  if (specValues.renew_spec_key) return true
+  if (specValues.proxy_type || specValues.area_code) return true
+  return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
+}
+
+function hasStaticIPDeliverySchema(fulfillment: any): boolean {
+  if (!fulfillment || typeof fulfillment !== 'object') return false
+  const rawData =
+    fulfillment.delivery_data && typeof fulfillment.delivery_data === 'object'
+      ? fulfillment.delivery_data
+      : fulfillment.logistics && typeof fulfillment.logistics === 'object'
+        ? fulfillment.logistics
+        : null
+  return Boolean(rawData && String(rawData.schema ?? '').trim() === 'static_ip_v1')
+}
+
+export function isStaticIPOrderRecord(order: any, extraItems?: any[]): boolean {
+  if (!order || typeof order !== 'object') return false
+  if (hasStaticIPDeliverySchema(order.fulfillment)) return true
+  if (Array.isArray(order.children)) {
+    if (order.children.some((child: any) => hasStaticIPDeliverySchema(child?.fulfillment))) return true
+    if (order.children.some((child: any) => Array.isArray(child?.items) && child.items.some(isStaticIPOrderItem))) {
+      return true
+    }
+  }
+  if (Array.isArray(order.items) && order.items.some(isStaticIPOrderItem)) return true
+  return Array.isArray(extraItems) && extraItems.some(isStaticIPOrderItem)
+}
+</script>
+
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertCircle } from 'lucide-vue-next'
+import { AlertCircle, ChevronRight, Globe } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import PaymentAmountBreakdown from '../../components/payment/PaymentAmountBreakdown.vue'
@@ -276,4 +333,6 @@ const {
   handleCopyPayLink, handleCopyWalletAddress, handleOpenPayLink, restoreCachedPayment, handleChangePaymentMethod,
   handlePayment, handleGuestAuthSubmit, handleRefresh,
 } = usePayment()
+
+const isStaticIPOrder = computed(() => isStaticIPOrderRecord(order.value, orderItems.value))
 </script>
