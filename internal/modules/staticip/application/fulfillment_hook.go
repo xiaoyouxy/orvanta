@@ -95,7 +95,6 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 	}
 
 	upstreamOrderNo := strings.TrimSpace(procOrder.UpstreamOrderNo)
-	renewCutoffMinutes := upstream.ProtocolCapabilities(providerProtocol).RenewCutoffMinutes
 
 	now := time.Now()
 	instances := make([]*domain.Instance, 0, len(items))
@@ -118,11 +117,7 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 		}
 		isSpecialOffer := item.IsSpecialOffer || fallbackSpec.IsSpecialOffer
 
-		var renewCutoffAt *time.Time
-		if item.ExpireAt.Time != nil && !item.ExpireAt.Time.IsZero() && renewCutoffMinutes > 0 {
-			cutoff := item.ExpireAt.Time.UTC().Add(-time.Duration(renewCutoffMinutes) * time.Minute)
-			renewCutoffAt = &cutoff
-		}
+		renewCutoffAt := computeRenewCutoffAt(item.ExpireAt.Time, providerProtocol)
 		username := strings.TrimSpace(item.Username)
 		password := strings.TrimSpace(item.Password)
 		authMode := firstNonEmpty(
@@ -388,6 +383,18 @@ func computeRenewedExpireAt(currentExpireAt, upstreamExpireAt *time.Time, durati
 		return base
 	}
 	return base.Add(time.Duration(durationDays) * 24 * time.Hour)
+}
+
+func computeRenewCutoffAt(expireAt *time.Time, providerProtocol string) *time.Time {
+	if expireAt == nil || expireAt.IsZero() {
+		return nil
+	}
+	cutoffMinutes := upstream.ProtocolCapabilities(providerProtocol).RenewCutoffMinutes
+	if cutoffMinutes <= 0 {
+		return nil
+	}
+	cutoff := expireAt.UTC().Add(-time.Duration(cutoffMinutes) * time.Minute)
+	return &cutoff
 }
 
 type deliveryStaticIPItem struct {

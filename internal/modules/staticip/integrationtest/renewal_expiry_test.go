@@ -1882,3 +1882,377 @@ func TestUpsertBatchDuplicateDeliveryUpdatesNewColumnsAndUserViewSerializesCutof
 		}
 	}
 }
+
+func TestApplyRenewFulfillmentUpdatesAndClearsRenewCutoffAt(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	trueVal := true
+	connIPDeep, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-cutoff-fulfill", BaseURL: "https://mock.local", ApiKey: "k-cf", ApiSecret: "s-cf",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create ipdeep conn: %v", err)
+	}
+	connNoCutoff, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "dujiao-no-cutoff-fulfill", BaseURL: "https://mock.local", ApiKey: "k-nc", ApiSecret: "s-nc",
+		Protocol: constants.ConnectionProtocolDujiaoNext, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create no-cutoff conn: %v", err)
+	}
+
+	_, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "renew-cutoff-fulfill", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	oldExpire := now.Add(24 * time.Hour)
+	oldCutoff := oldExpire.Add(-720 * time.Minute)
+	newExpireIPDeep := oldExpire.Add(30 * 24 * time.Hour)
+	newExpireNoCutoff := oldExpire.Add(60 * 24 * time.Hour)
+
+	instIPDeep := &staticipdomain.Instance{
+		UserID: 910, OrderID: 11, OrderNo: "DJ-CF-1", ProcurementOrderID: 11,
+		ConnectionID: connIPDeep.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+		LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cf-spec",
+		ExternalInstanceID: "81001", Status: constants.StaticIPStatusExpiringSoon,
+		ExpireAt: &oldExpire, RenewCutoffAt: &oldCutoff,
+	}
+	instNoCutoff := &staticipdomain.Instance{
+		UserID: 910, OrderID: 12, OrderNo: "DJ-CF-2", ProcurementOrderID: 12,
+		ConnectionID: connNoCutoff.ID, ProviderProtocol: constants.ConnectionProtocolDujiaoNext,
+		LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cf-spec-2",
+		ExternalInstanceID: "81002", Status: constants.StaticIPStatusExpiringSoon,
+		ExpireAt: &oldExpire, RenewCutoffAt: &oldCutoff,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{instIPDeep, instNoCutoff}); err != nil {
+		t.Fatalf("seed instances: %v", err)
+	}
+
+	opIPDeep := &staticipdomain.Operation{
+		UserID: 910, LocalOrderID: 9101, LocalOrderNo: "DJ-REN-CF-1", ConnectionID: connIPDeep.ID,
+		ActionType: constants.ProcurementActionRenew, DurationDays: 30,
+		TargetInstanceIDs: staticipdomain.UintSlice{instIPDeep.ID},
+		Status:            constants.StaticIPOperationStatusPending,
+	}
+	opNoCutoff := &staticipdomain.Operation{
+		UserID: 910, LocalOrderID: 9102, LocalOrderNo: "DJ-REN-CF-2", ConnectionID: connNoCutoff.ID,
+		ActionType: constants.ProcurementActionRenew, DurationDays: 60,
+		TargetInstanceIDs: staticipdomain.UintSlice{instNoCutoff.ID},
+		Status:            constants.StaticIPOperationStatusPending,
+	}
+	if err := db.Create(opIPDeep).Error; err != nil {
+		t.Fatalf("create ipdeep op: %v", err)
+	}
+	if err := db.Create(opNoCutoff).Error; err != nil {
+		t.Fatalf("create no-cutoff op: %v", err)
+	}
+
+	if _, err := store.ApplyRenewFulfillment(staticipcontract.ApplyRenewFulfillmentCommand{
+		OperationID:        opIPDeep.ID,
+		LocalOrderID:       opIPDeep.LocalOrderID,
+		ProcurementOrderID: 501,
+		CompletedAt:        now,
+		Updates: []staticipcontract.RenewInstanceUpdate{
+			{InstanceID: instIPDeep.ID, ExpireAt: newExpireIPDeep},
+		},
+	}); err != nil {
+		t.Fatalf("ApplyRenewFulfillment ipdeep: %v", err)
+	}
+
+	reloadedIPDeep, err := store.GetByID(instIPDeep.ID)
+	if err != nil || reloadedIPDeep == nil {
+		t.Fatalf("reload ipdeep instance: inst=%v err=%v", reloadedIPDeep, err)
+	}
+	wantCutoff := newExpireIPDeep.Add(-720 * time.Minute)
+	if reloadedIPDeep.RenewCutoffAt == nil || !reloadedIPDeep.RenewCutoffAt.UTC().Equal(wantCutoff) {
+		t.Fatalf("ipdeep RenewCutoffAt = %v, want %v", reloadedIPDeep.RenewCutoffAt, wantCutoff)
+	}
+
+	if _, err := store.ApplyRenewFulfillment(staticipcontract.ApplyRenewFulfillmentCommand{
+		OperationID:        opNoCutoff.ID,
+		LocalOrderID:       opNoCutoff.LocalOrderID,
+		ProcurementOrderID: 502,
+		CompletedAt:        now,
+		Updates: []staticipcontract.RenewInstanceUpdate{
+			{InstanceID: instNoCutoff.ID, ExpireAt: newExpireNoCutoff},
+		},
+	}); err != nil {
+		t.Fatalf("ApplyRenewFulfillment no-cutoff: %v", err)
+	}
+
+	reloadedNoCutoff, err := store.GetByID(instNoCutoff.ID)
+	if err != nil || reloadedNoCutoff == nil {
+		t.Fatalf("reload no-cutoff instance: inst=%v err=%v", reloadedNoCutoff, err)
+	}
+	if reloadedNoCutoff.RenewCutoffAt != nil {
+		t.Fatalf("no-cutoff protocol RenewCutoffAt = %v, want nil", reloadedNoCutoff.RenewCutoffAt)
+	}
+}
+
+func TestSyncInstanceUpdatesAndPersistsRenewCutoffAt(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	now := time.Now().UTC().Truncate(time.Second)
+	oldExpire := now.Add(48 * time.Hour)
+	oldCutoff := oldExpire.Add(-720 * time.Minute)
+	remoteExpire := now.Add(45 * 24 * time.Hour)
+
+	mockIPDeep := newMockIPDeepServer(t, "k-sync-cf", "s-sync-cf", func(path string, _ string) (bool, string, string, any) {
+		if path == "/openApi/V2/PayOrder/GetStaticIpInfo" {
+			return true, "0", "Success", map[string]any{
+				"InstanceId":  82001,
+				"Host":        "sync-82001.proxy.example",
+				"Ip":          "198.51.100.82",
+				"Port":        1080,
+				"UserName":    "u-sync",
+				"Password":    "p-sync",
+				"Protocol":    "socks5",
+				"Status":      1,
+				"Mbps":        20,
+				"ExpireTime":  remoteExpire.Format("2006-01-02 15:04:05"),
+				"CountryCode": "US",
+				"CountryName": "United States",
+				"CityCode":    "LA",
+				"CityName":    "Los Angeles",
+			}
+		}
+		return false, "60001", "not found", nil
+	})
+	defer mockIPDeep.Close()
+
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-sync-cutoff", BaseURL: mockIPDeep.URL, ApiKey: "k-sync-cf", ApiSecret: "s-sync-cf",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate conn: %v", err)
+	}
+
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "sync-cutoff-sku", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	inst := &staticipdomain.Instance{
+		UserID: 920, OrderID: 21, OrderNo: "DJ-SYNC-CF-1", ProcurementOrderID: 21,
+		ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+		LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "sync-cf-spec",
+		ExternalInstanceID: "82001", Status: constants.StaticIPStatusActive,
+		ExpireAt: &oldExpire, RenewCutoffAt: &oldCutoff,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst}); err != nil {
+		t.Fatalf("seed instance: %v", err)
+	}
+
+	syncedView, err := staticIPSvc.SyncUserInstance(context.Background(), 920, inst.ID)
+	if err != nil {
+		t.Fatalf("SyncUserInstance: %v", err)
+	}
+	wantCutoff := remoteExpire.Add(-720 * time.Minute)
+	if syncedView.RenewCutoffAt == nil || !syncedView.RenewCutoffAt.UTC().Equal(wantCutoff) {
+		t.Fatalf("synced view RenewCutoffAt = %v, want %v", syncedView.RenewCutoffAt, wantCutoff)
+	}
+
+	reloaded, err := store.GetByID(inst.ID)
+	if err != nil || reloaded == nil {
+		t.Fatalf("reload instance after sync: inst=%v err=%v", reloaded, err)
+	}
+	if reloaded.RenewCutoffAt == nil || !reloaded.RenewCutoffAt.UTC().Equal(wantCutoff) {
+		t.Fatalf("persisted DB RenewCutoffAt after sync = %v, want %v", reloaded.RenewCutoffAt, wantCutoff)
+	}
+
+	reloaded.RenewCutoffAt = nil
+	if err := store.Update(reloaded); err != nil {
+		t.Fatalf("store.Update clear RenewCutoffAt: %v", err)
+	}
+	cleared, err := store.GetByID(inst.ID)
+	if err != nil || cleared == nil {
+		t.Fatalf("reload cleared instance: inst=%v err=%v", cleared, err)
+	}
+	if cleared.RenewCutoffAt != nil {
+		t.Fatalf("persisted DB RenewCutoffAt after nil update = %v, want nil", cleared.RenewCutoffAt)
+	}
+}
+
+func TestCanRenewInstanceAlignsWithCreateRenewOrder(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	trueVal := true
+	connActive, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-cr-active", BaseURL: "https://mock.local", ApiKey: "k-cra", ApiSecret: "s-cra",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create active conn: %v", err)
+	}
+	if err := connSvc.SetStatus(connActive.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate connActive: %v", err)
+	}
+
+	connDisabled, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-cr-disabled", BaseURL: "https://mock.local", ApiKey: "k-crd", ApiSecret: "s-crd",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create disabled conn: %v", err)
+	}
+	if err := connSvc.SetStatus(connDisabled.ID, constants.ConnectionStatusDisabled); err != nil {
+		t.Fatalf("disable connDisabled: %v", err)
+	}
+
+	connPending, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-cr-pending", BaseURL: "https://mock.local", ApiKey: "k-crp", ApiSecret: "s-crp",
+		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create pending conn: %v", err)
+	}
+
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
+	prod, sku := seedProductAndSKU(t, db, "can-renew-align-sku", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+	p30 := decimal.RequireFromString("50.00")
+	for _, cid := range []uint{connActive.ID, connDisabled.ID, connPending.ID} {
+		if _, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+			ConnectionID: cid, LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+			RenewPlans: []staticipdomain.RenewPlanInput{{ProviderPlanID: "30", Name: "30天", DurationDays: 30, PriceAmount: &p30}},
+		}); err != nil {
+			t.Fatalf("save renew plans conn=%d: %v", cid, err)
+		}
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	futureExpire := now.Add(48 * time.Hour)
+	futureCutoff := futureExpire.Add(-720 * time.Minute)
+	pastExpire := now.Add(-1 * time.Hour)
+	pastCutoff := now.Add(-10 * time.Minute)
+	insideCutoffExpire := now.Add(2 * time.Hour)
+	insideCutoffAt := insideCutoffExpire.Add(-720 * time.Minute)
+
+	cases := []struct {
+		name      string
+		inst      *staticipdomain.Instance
+		wantRenew bool
+	}{
+		{
+			name: "active connection outside cutoff",
+			inst: &staticipdomain.Instance{
+				UserID: 930, OrderID: 31, OrderNo: "CR-1", ProcurementOrderID: 31,
+				ConnectionID: connActive.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+				LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+				ExternalInstanceID: "83001", Status: constants.StaticIPStatusActive,
+				ExpireAt: &futureExpire, RenewCutoffAt: &futureCutoff,
+			},
+			wantRenew: true,
+		},
+		{
+			name: "disabled connection denies renew",
+			inst: &staticipdomain.Instance{
+				UserID: 930, OrderID: 32, OrderNo: "CR-2", ProcurementOrderID: 32,
+				ConnectionID: connDisabled.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+				LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+				ExternalInstanceID: "83002", Status: constants.StaticIPStatusActive,
+				ExpireAt: &futureExpire, RenewCutoffAt: &futureCutoff,
+			},
+			wantRenew: false,
+		},
+		{
+			name: "pending connection denies renew",
+			inst: &staticipdomain.Instance{
+				UserID: 930, OrderID: 33, OrderNo: "CR-3", ProcurementOrderID: 33,
+				ConnectionID: connPending.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+				LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+				ExternalInstanceID: "83003", Status: constants.StaticIPStatusActive,
+				ExpireAt: &futureExpire, RenewCutoffAt: &futureCutoff,
+			},
+			wantRenew: false,
+		},
+		{
+			name: "expired status on ipdeep denies renew",
+			inst: &staticipdomain.Instance{
+				UserID: 930, OrderID: 34, OrderNo: "CR-4", ProcurementOrderID: 34,
+				ConnectionID: connActive.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+				LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+				ExternalInstanceID: "83004", Status: constants.StaticIPStatusExpired,
+				ExpireAt: &pastExpire, RenewCutoffAt: &pastCutoff,
+			},
+			wantRenew: false,
+		},
+		{
+			name: "active status but clock expired denies renew",
+			inst: &staticipdomain.Instance{
+				UserID: 930, OrderID: 35, OrderNo: "CR-5", ProcurementOrderID: 35,
+				ConnectionID: connActive.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+				LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+				ExternalInstanceID: "83005", Status: constants.StaticIPStatusActive,
+				ExpireAt: &pastExpire,
+			},
+			wantRenew: false,
+		},
+		{
+			name: "inside renew_cutoff_at window denies renew",
+			inst: &staticipdomain.Instance{
+				UserID: 930, OrderID: 36, OrderNo: "CR-6", ProcurementOrderID: 36,
+				ConnectionID: connActive.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+				LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+				ExternalInstanceID: "83006", Status: constants.StaticIPStatusExpiringSoon,
+				ExpireAt: &insideCutoffExpire, RenewCutoffAt: &insideCutoffAt,
+			},
+			wantRenew: false,
+		},
+		{
+			name: "inside cutoff window without persisted renew_cutoff_at denies renew",
+			inst: &staticipdomain.Instance{
+				UserID: 930, OrderID: 37, OrderNo: "CR-7", ProcurementOrderID: 37,
+				ConnectionID: connActive.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+				LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+				ExternalInstanceID: "83007", Status: constants.StaticIPStatusExpiringSoon,
+				ExpireAt: &insideCutoffExpire,
+			},
+			wantRenew: false,
+		},
+		{
+			name: "explicit past renew_cutoff_at denies renew",
+			inst: &staticipdomain.Instance{
+				UserID: 930, OrderID: 38, OrderNo: "CR-8", ProcurementOrderID: 38,
+				ConnectionID: connActive.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep,
+				LocalProductID: prod.ID, LocalSKUID: sku.ID, SpecKey: "cr-spec",
+				ExternalInstanceID: "83008", Status: constants.StaticIPStatusActive,
+				RenewCutoffAt: &pastCutoff,
+			},
+			wantRenew: false,
+		},
+	}
+
+	batch := make([]*staticipdomain.Instance, 0, len(cases))
+	for _, tc := range cases {
+		batch = append(batch, tc.inst)
+	}
+	if err := store.UpsertBatch(batch); err != nil {
+		t.Fatalf("seed can-renew instances: %v", err)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			userView, err := staticIPSvc.GetUserInstance(930, tc.inst.ID)
+			if err != nil {
+				t.Fatalf("GetUserInstance: %v", err)
+			}
+			if userView.CanRenew != tc.wantRenew {
+				t.Fatalf("userView.CanRenew = %v, want %v", userView.CanRenew, tc.wantRenew)
+			}
+			adminView, err := staticIPSvc.GetAdminInstance(tc.inst.ID)
+			if err != nil {
+				t.Fatalf("GetAdminInstance: %v", err)
+			}
+			if adminView.CanRenew != tc.wantRenew {
+				t.Fatalf("adminView.CanRenew = %v, want %v", adminView.CanRenew, tc.wantRenew)
+			}
+		})
+	}
+}

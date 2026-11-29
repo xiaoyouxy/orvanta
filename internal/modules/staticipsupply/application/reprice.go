@@ -535,10 +535,9 @@ func buildRepricePlan(
 		}
 	}
 
-	// Match active RenewPlans on this connection ONLY to primary-anchored auto SKUs (deduplicated by plan ID).
 	renewPlanUpdates := make([]RenewPlanPriceUpdate, 0, len(renewPlans))
 	for _, plan := range renewPlans {
-		if !plan.IsActive {
+		if !plan.IsActive || !plan.AutoPricing {
 			continue
 		}
 		entryIdx := -1

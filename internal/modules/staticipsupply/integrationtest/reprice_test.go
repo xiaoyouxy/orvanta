@@ -282,6 +282,120 @@ func TestStaticIPRepricePrimaryRouteAnchorOnly(t *testing.T) {
 	}
 }
 
+func TestStaticIPRepriceSkipsManualLockedRenewPlans(t *testing.T) {
+	f := newRepriceFixture(t)
+	connA := f.seedConnection(t, "PrimaryLockedPlanConn", constants.ConnectionProtocolIPDeep, 7.0, 50, true)
+
+	line, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_lock_plan",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "锁价续费测试线", "zh-TW": "鎖價續費測試線", "en-US": "Locked Renew Plan Line"},
+	})
+	if err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	autoSKU := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "US-LAX-10M-30D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code":   "US",
+			"city_code":      "LAX",
+			"bandwidth_mbps": 10,
+			"duration_days":  30,
+			"renew_spec_key": "res_lock_plan:US:LAX:10m",
+			"pricing_mode":   "auto",
+		},
+		PriceAmount:     money.FromDecimal(decimal.NewFromFloat(31.50)),
+		CostPriceAmount: money.FromDecimal(decimal.NewFromFloat(21.00)),
+		IsActive:        true,
+	}
+	if err := f.db.Create(autoSKU).Error; err != nil {
+		t.Fatalf("create auto sku: %v", err)
+	}
+
+	p10 := 10
+	price3 := decimal.NewFromFloat(3.00)
+	if _, err := f.svc.UpsertRoute(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID:       autoSKU.ID,
+		ConnectionID:     connA,
+		ProviderOfferKey: "a:US:LAX:30d",
+		RenewSpecKey:     "res_lock_plan:US:LAX:10m",
+		ProviderSpec:     jsonmap.JSON{"setmeal_id": "30d"},
+		UpstreamPrice:    &price3,
+		Priority:         &p10,
+	}); err != nil {
+		t.Fatalf("upsert route: %v", err)
+	}
+
+	autoPlan := &staticipdomain.RenewPlan{
+		ConnectionID:   connA,
+		LocalProductID: line.LocalProductID,
+		LocalSKUID:     autoSKU.ID,
+		SpecKey:        "res_lock_plan:US:LAX:10m",
+		ProviderPlanID: "30",
+		Name:           "Auto-30d",
+		DurationDays:   30,
+		UpstreamPrice:  money.FromDecimal(decimal.NewFromFloat(3.00)),
+		PriceAmount:    money.FromDecimal(decimal.NewFromFloat(31.50)),
+		AutoPricing:    true,
+		IsActive:       true,
+	}
+	lockedPlan := &staticipdomain.RenewPlan{
+		ConnectionID:   connA,
+		LocalProductID: line.LocalProductID,
+		LocalSKUID:     autoSKU.ID,
+		SpecKey:        "res_lock_plan:US:LAX:10m",
+		ProviderPlanID: "60",
+		Name:           "Locked-60d",
+		DurationDays:   60,
+		UpstreamPrice:  money.FromDecimal(decimal.NewFromFloat(6.00)),
+		PriceAmount:    money.FromDecimal(decimal.NewFromFloat(66.66)),
+		AutoPricing:    false,
+		IsActive:       true,
+	}
+	for _, p := range []*staticipdomain.RenewPlan{autoPlan, lockedPlan} {
+		if err := f.db.Create(p).Error; err != nil {
+			t.Fatalf("create renew plan %s: %v", p.Name, err)
+		}
+	}
+
+	f.updateConnPricing(connA, 8.0, 50, "none", nil)
+
+	preview, err := f.svc.PreviewReprice(staticipsupplyapp.RepriceInput{ConnectionID: connA})
+	if err != nil {
+		t.Fatalf("PreviewReprice: %v", err)
+	}
+	if preview.Summary.RenewPlanCount != 1 || preview.Summary.RenewPlanPriceChanged != 1 {
+		t.Fatalf("expected only 1 auto-priced renew plan in preview summary, got %+v", preview.Summary)
+	}
+	if len(preview.PrimaryItems) != 1 || len(preview.PrimaryItems[0].RenewPlans) != 1 || preview.PrimaryItems[0].RenewPlans[0].RenewPlanID != autoPlan.ID {
+		t.Fatalf("expected preview renew plans to contain only autoPlan(%d), got %+v", autoPlan.ID, preview.PrimaryItems[0].RenewPlans)
+	}
+
+	applyRes, err := f.svc.ApplyReprice(staticipsupplyapp.RepriceInput{ConnectionID: connA})
+	if err != nil {
+		t.Fatalf("ApplyReprice: %v", err)
+	}
+	if applyRes.UpdatedSKUs != 1 || applyRes.UpdatedRenewPlans != 1 {
+		t.Fatalf("expected 1 updated SKU and 1 updated renew plan, got %+v", applyRes)
+	}
+
+	var reloadedAuto, reloadedLocked staticipdomain.RenewPlan
+	if err := f.db.First(&reloadedAuto, autoPlan.ID).Error; err != nil {
+		t.Fatalf("reload autoPlan: %v", err)
+	}
+	if err := f.db.First(&reloadedLocked, lockedPlan.ID).Error; err != nil {
+		t.Fatalf("reload lockedPlan: %v", err)
+	}
+	if !reloadedAuto.PriceAmount.Decimal.Equal(decimal.NewFromFloat(36.00)) {
+		t.Fatalf("autoPlan price = %s, want 36.00", reloadedAuto.PriceAmount.String())
+	}
+	if !reloadedLocked.PriceAmount.Decimal.Equal(decimal.NewFromFloat(66.66)) {
+		t.Fatalf("manual locked renew plan price overwritten: got %s, want 66.66", reloadedLocked.PriceAmount.String())
+	}
+}
+
 func TestStaticIPRepriceBackupNegativeMarginAutoPaused(t *testing.T) {
 	f := newRepriceFixture(t)
 	connA := f.seedConnection(t, "PrimaryLowCost", constants.ConnectionProtocolIPDeep, 7.2, 50, true)

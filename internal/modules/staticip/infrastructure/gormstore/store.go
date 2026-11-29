@@ -18,6 +18,7 @@ import (
 	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/upstream"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -278,6 +279,7 @@ func (s *Store) Update(instance *domain.Instance) error {
 	}
 	instance.ActivatedAt = normalizeTimePtrUTC(instance.ActivatedAt)
 	instance.ExpireAt = normalizeTimePtrUTC(instance.ExpireAt)
+	instance.RenewCutoffAt = normalizeTimePtrUTC(instance.RenewCutoffAt)
 	instance.LastSyncedAt = normalizeTimePtrUTC(instance.LastSyncedAt)
 	return s.db.Model(&domain.Instance{}).
 		Where("id = ? AND deleted_at IS NULL", instance.ID).
@@ -301,6 +303,7 @@ func (s *Store) Update(instance *domain.Instance) error {
 			"is_special_offer": instance.IsSpecialOffer,
 			"activated_at":     instance.ActivatedAt,
 			"expire_at":        instance.ExpireAt,
+			"renew_cutoff_at":  instance.RenewCutoffAt,
 			"last_synced_at":   instance.LastSyncedAt,
 			"provider_meta":    instance.ProviderMeta,
 			"updated_at":       instance.UpdatedAt,
@@ -420,13 +423,62 @@ func (s *Store) ApplyRenewFulfillment(cmd staticipcontract.ApplyRenewFulfillment
 			return nil
 		}
 
+		instanceIDs := make([]uint, 0, len(cmd.Updates))
+		for _, u := range cmd.Updates {
+			if u.InstanceID > 0 && !u.ExpireAt.IsZero() {
+				instanceIDs = append(instanceIDs, u.InstanceID)
+			}
+		}
+		protocolByInstID := make(map[uint]string, len(instanceIDs))
+		if len(instanceIDs) > 0 {
+			var rows []struct {
+				ID               uint
+				ProviderProtocol string
+			}
+			if err := tx.Model(&domain.Instance{}).
+				Select("id", "provider_protocol").
+				Where("deleted_at IS NULL AND id IN ?", instanceIDs).
+				Find(&rows).Error; err != nil {
+				return err
+			}
+			for _, row := range rows {
+				protocolByInstID[row.ID] = strings.TrimSpace(row.ProviderProtocol)
+			}
+		}
+		var connProtocol string
+		needConnProtocol := false
+		for _, id := range instanceIDs {
+			if protocolByInstID[id] == "" {
+				needConnProtocol = true
+				break
+			}
+		}
+		if needConnProtocol && op.ConnectionID > 0 {
+			var conn siteconnectiondomain.Connection
+			if err := tx.Select("protocol").Where("deleted_at IS NULL AND id = ?", op.ConnectionID).First(&conn).Error; err == nil {
+				connProtocol = strings.TrimSpace(conn.Protocol)
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+
 		for _, u := range cmd.Updates {
 			if u.InstanceID == 0 || u.ExpireAt.IsZero() {
 				continue
 			}
 			expireUTC := u.ExpireAt.UTC()
+			protocol := protocolByInstID[u.InstanceID]
+			if protocol == "" {
+				protocol = connProtocol
+			}
+			var renewCutoffAt *time.Time
+			if cutoffMinutes := upstream.ProtocolCapabilities(protocol).RenewCutoffMinutes; cutoffMinutes > 0 {
+				cutoff := expireUTC.Add(-time.Duration(cutoffMinutes) * time.Minute)
+				renewCutoffAt = &cutoff
+			}
 			updates := map[string]any{
 				"expire_at":          expireUTC,
+				"renew_cutoff_at":    renewCutoffAt,
 				"status":             constants.StaticIPStatusActive,
 				"last_synced_at":     completedAt,
 				"reminded_tier_days": 0,

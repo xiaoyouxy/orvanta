@@ -209,8 +209,9 @@ func applyRemoteStaticIP(inst *domain.Instance, remote *upstream.StaticIPItem, n
 	if remote.ActivatedAt != nil {
 		inst.ActivatedAt = remote.ActivatedAt
 	}
-	if remote.ExpireAt != nil {
+	if remote.ExpireAt != nil && !remote.ExpireAt.IsZero() {
 		inst.ExpireAt = remote.ExpireAt
+		inst.RenewCutoffAt = computeRenewCutoffAt(remote.ExpireAt, inst.ProviderProtocol)
 	}
 	if len(remote.ProviderMeta) > 0 {
 		inst.ProviderMeta = remote.ProviderMeta
@@ -297,15 +298,16 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 		return nil, err
 	}
 
+	now := time.Now().UTC()
 	views := make([]domain.UserInstanceView, 0, len(instances))
 	for _, inst := range instances {
 		conn := idx.connections[inst.ConnectionID]
 		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
 		matched := idx.matchRenewPlans(inst)
-		canRenew := canRenewInstance(caps, conn.AllowRenew, len(matched), inst.Status)
+		canRenew := canRenewInstance(caps, conn, len(matched), inst, now)
 
 		userPlans := make([]domain.UserRenewPlanView, 0, len(matched))
-		if conn.AllowRenew && caps.SupportsRenew {
+		if conn.Status == constants.ConnectionStatusActive && conn.AllowRenew && caps.SupportsRenew {
 			for _, plan := range matched {
 				userPlans = append(userPlans, domain.UserRenewPlanView{
 					ID:             plan.ID,
@@ -367,12 +369,13 @@ func (s *Service) buildAdminInstanceViews(instances []domain.Instance) ([]domain
 		return nil, err
 	}
 
+	now := time.Now().UTC()
 	views := make([]domain.AdminInstanceView, 0, len(instances))
 	for _, inst := range instances {
 		conn := idx.connections[inst.ConnectionID]
 		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
 		matched := idx.matchRenewPlans(inst)
-		canRenew := canRenewInstance(caps, conn.AllowRenew, len(matched), inst.Status)
+		canRenew := canRenewInstance(caps, conn, len(matched), inst, now)
 		plansCopy := make([]domain.RenewPlan, len(matched))
 		copy(plansCopy, matched)
 
@@ -388,11 +391,30 @@ func (s *Service) buildAdminInstanceViews(instances []domain.Instance) ([]domain
 	return views, nil
 }
 
-func canRenewInstance(caps domain.Capabilities, allowRenew bool, planCount int, status string) bool {
-	if !caps.SupportsRenew || !allowRenew || planCount == 0 {
+func canRenewInstance(caps domain.Capabilities, conn staticipcontract.ConnectionSummary, planCount int, inst domain.Instance, now time.Time) bool {
+	if !caps.SupportsRenew || conn.Status != constants.ConnectionStatusActive || !conn.AllowRenew || planCount == 0 {
 		return false
 	}
-	return status != constants.StaticIPStatusFailed && status != constants.StaticIPStatusReleased
+	if inst.Status == constants.StaticIPStatusFailed || inst.Status == constants.StaticIPStatusReleased {
+		return false
+	}
+	if !caps.SupportsExpiredRenew && inst.Status == constants.StaticIPStatusExpired {
+		return false
+	}
+	nowUTC := now.UTC()
+	if inst.RenewCutoffAt != nil && !inst.RenewCutoffAt.IsZero() && !nowUTC.Before(inst.RenewCutoffAt.UTC()) {
+		return false
+	}
+	if inst.ExpireAt != nil && !inst.ExpireAt.IsZero() {
+		expireAt := inst.ExpireAt.UTC()
+		if !caps.SupportsExpiredRenew && !nowUTC.Before(expireAt) {
+			return false
+		}
+		if caps.RenewCutoffMinutes > 0 && !nowUTC.Add(time.Duration(caps.RenewCutoffMinutes)*time.Minute).Before(expireAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func toDomainCapabilities(caps upstream.ProviderCapabilities) domain.Capabilities {
