@@ -199,6 +199,7 @@ import { useAppStore } from '../../stores/app'
 import { useUserAuthStore } from '../../stores/userAuth'
 import { useTheme } from '../../utils/theme'
 import { getImageUrl } from '../../utils/image'
+import { resolveBrandSiteName } from '../../utils/brand'
 
 defineProps<{
   title: string
@@ -226,10 +227,7 @@ const currentLocaleLabel = computed(() => {
   return '简'
 })
 
-const brandSiteName = computed(() => {
-  const text = String(appStore.config?.brand?.site_name || '').trim()
-  return text !== '' ? text : 'Dujiao-Next'
-})
+const brandSiteName = computed(() => resolveBrandSiteName(appStore.config?.brand?.site_name))
 
 const brandLogo = computed(() => {
   const raw = String(appStore.config?.brand?.site_logo || '').trim()

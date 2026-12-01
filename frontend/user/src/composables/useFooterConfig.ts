@@ -4,6 +4,7 @@ import { useAppStore } from '../stores/app'
 import { useNavConfig } from './useNavConfig'
 import { getImageUrl } from '../utils/image'
 import { getLocalizedText } from '../utils/resellerSiteConfig'
+import { DEFAULT_BRAND_INITIAL, resolveBrandSiteName } from '../utils/brand'
 
 /**
  * 站点页脚与品牌共享配置（classic Footer 与 atelier Layout 共用）。
@@ -42,12 +43,9 @@ export const useFooterConfig = (options: UseFooterConfigOptions = {}) => {
   const config = computed(() => appStore.config)
   const currentYear = new Date().getFullYear()
 
-  const brandSiteName = computed(() => {
-    const siteName = config.value?.brand?.site_name
-    return typeof siteName === 'string' && siteName.trim() ? siteName.trim() : 'Dujiao-Next'
-  })
+  const brandSiteName = computed(() => resolveBrandSiteName(config.value?.brand?.site_name))
 
-  const brandInitial = computed(() => Array.from(brandSiteName.value)[0]?.toUpperCase() || 'D')
+  const brandInitial = computed(() => Array.from(brandSiteName.value)[0]?.toUpperCase() || DEFAULT_BRAND_INITIAL)
 
   const brandLogo = computed(() => {
     const raw = String(config.value?.brand?.site_logo || '').trim()

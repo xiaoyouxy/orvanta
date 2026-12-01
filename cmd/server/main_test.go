@@ -3,7 +3,6 @@ package main
 import (
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -24,29 +23,26 @@ func bannerLinks(banner string) []string {
 	return links
 }
 
-func TestWriteStartupBannerOmitsRetiredFrontendRepositories(t *testing.T) {
+func TestWriteStartupBannerUsesOrvantaWithoutExternalLinks(t *testing.T) {
 	var output strings.Builder
 	writeStartupBanner(&output)
 
 	banner := output.String()
-	for _, removed := range []string{
-		"https://github.com/dujiao-next/user",
-		"https://github.com/dujiao-next/admin",
-	} {
-		if strings.Contains(banner, removed) {
-			t.Errorf("startup banner still contains retired repository: %s", removed)
-		}
+	plain := bannerANSIPattern.ReplaceAllString(banner, "")
+	if !strings.Contains(plain, "ORVANTA") {
+		t.Errorf("startup banner missing ORVANTA brand: %s", plain)
+	}
+	if !strings.Contains(plain, "Version: ") {
+		t.Errorf("startup banner missing version line: %s", plain)
+	}
+	if links := bannerLinks(banner); len(links) != 0 {
+		t.Errorf("startup banner should not contain external links, got %v", links)
 	}
 
-	// 用整 token 相等比较：组织地址是主仓地址的前缀，子串匹配挡不住"只剩主仓"的退化。
-	links := bannerLinks(banner)
-	for _, retained := range []string{
-		"https://github.com/dujiao-next",
-		"https://github.com/dujiao-next/dujiao-next",
-		"https://dujiao-next.com",
-	} {
-		if !slices.Contains(links, retained) {
-			t.Errorf("startup banner is missing retained repository: %s (got %v)", retained, links)
+	lower := strings.ToLower(plain)
+	for _, forbidden := range []string{"dujiao-next", "github.com", "t.me"} {
+		if strings.Contains(lower, forbidden) {
+			t.Errorf("startup banner still contains upstream reference %q", forbidden)
 		}
 	}
 }

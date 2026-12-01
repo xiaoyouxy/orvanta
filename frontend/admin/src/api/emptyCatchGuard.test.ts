@@ -7,8 +7,6 @@ const EMPTY_CATCH_REGEX = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?:(?:\/\/[^\n]*|\/\*
 
 const LEGACY_EMPTY_CATCH_BASELINE: Record<string, number> = {
   'components/ComplianceGuardWrapper.vue': 1,
-  'components/SystemUpdateDialog.vue': 2,
-  'components/admin/DashboardAd.vue': 2,
   'components/admin/MediaPicker.vue': 1,
   'router/index.ts': 1,
   'utils/content.ts': 1,

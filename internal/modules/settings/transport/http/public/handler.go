@@ -130,11 +130,8 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		"languages":                              append([]string(nil), constants.SupportedLocales...),
 		constants.SettingFieldSiteCurrency:       constants.SiteCurrencyDefault,
 		constants.SettingFieldStorefrontTemplate: constants.StorefrontTemplateDefault,
-		"contact": map[string]interface{}{
-			"telegram": "https://telegram.me/dujiaoka",
-			"whatsapp": "https://wa.me/1234567890",
-		},
-		"scripts": make([]interface{}, 0),
+		"contact":                                map[string]interface{}{},
+		"scripts":                                make([]interface{}, 0),
 	}
 
 	tenant, _ := reseller.TenantFromContext(c.Request.Context())

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { configAPI } from '../api'
 import { applyCustomScripts } from '../utils/customScripts'
+import { DEFAULT_SITE_ICON, resolveBrandSiteName } from '../utils/brand'
 import { getImageUrl } from '../utils/image'
 import { getLocalizedText } from '../utils/resellerSiteConfig'
 import { detectLocale, setI18nLocale } from '../i18n'
@@ -17,7 +18,7 @@ export const useAppStore = defineStore('app', () => {
     const serverTimeOffset = ref(0)
     const siteIconHref = computed(() => {
         const siteIcon = String(config.value?.brand?.site_icon || '').trim()
-        return siteIcon ? getImageUrl(siteIcon) : '/dj.svg'
+        return siteIcon ? getImageUrl(siteIcon) : DEFAULT_SITE_ICON
     })
     const isResellerTenant = computed(() => {
         return String(config.value?.tenant?.mode || '').trim().toLowerCase() === 'reseller'
@@ -39,10 +40,9 @@ export const useAppStore = defineStore('app', () => {
         title: () => {
             const seo = config.value?.seo
             const lang = locale.value
-            const localized = getLocalizedText(seo?.title, lang)
-            if (localized) return String(localized).trim() || undefined
-            const siteName = String(config.value?.brand?.site_name || '').trim()
-            return siteName || undefined
+            const localized = String(getLocalizedText(seo?.title, lang) || '').trim()
+            if (localized) return localized
+            return resolveBrandSiteName(config.value?.brand?.site_name)
         },
         link: () => [{ key: 'favicon', rel: 'icon', href: siteIconHref.value }],
         meta: () => {
