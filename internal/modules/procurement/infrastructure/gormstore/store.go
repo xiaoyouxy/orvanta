@@ -44,6 +44,20 @@ func (s *Store) GetByLocalOrderNo(localOrderNo string) (*procurementdomain.Order
 	return s.first("local_order_no = ?", localOrderNo)
 }
 
+func (s *Store) ListByLocalOrderIDs(localOrderIDs []uint) ([]procurementdomain.Order, error) {
+	if len(localOrderIDs) == 0 {
+		return nil, nil
+	}
+	var orders []procurementdomain.Order
+	if err := s.active().
+		Where("local_order_id IN ?", localOrderIDs).
+		Order("id DESC").
+		Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	return orders, nil
+}
+
 func (s *Store) first(query string, argument any) (*procurementdomain.Order, error) {
 	var order procurementdomain.Order
 	if err := preloadProcurement(s.active().Where(query, argument)).First(&order).Error; err != nil {

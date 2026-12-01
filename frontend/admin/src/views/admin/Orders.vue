@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { AdminOrder, AdminOrderItem } from '@/api/types'
 import IdCell from '@/components/IdCell.vue'
-import { Copy } from 'lucide-vue-next'
+import { AlertTriangle, Copy } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -21,6 +21,12 @@ import {
 } from '@/utils/status'
 import { formatDate, formatMoney, getLocalizedText, toRFC3339 } from '@/utils/format'
 import { formatSkuDisplayLabel } from '@/utils/sku'
+import {
+  getFailedProcurementSummary,
+  procurementStatusLabel,
+  resolveOrderListFulfillmentAction,
+  type OrderListFulfillmentAction,
+} from '@/utils/orderFulfillment'
 import OrderDetailDialog from './components/OrderDetailDialog.vue'
 import OrderFulfillmentModal from './components/OrderFulfillmentModal.vue'
 import { adminUrl } from '@/utils/adminBase'
@@ -171,14 +177,24 @@ const markCompleted = async (order: AdminOrder) => {
   fetchOrders(pagination.value.page)
 }
 
-const canCreateFulfillment = (order: AdminOrder | null) => {
-  if (!order) return false
-  if (order.fulfillment) return false
-  if (order.parent_id == null && Array.isArray(order.children) && order.children.length > 0) return false
-  if (Array.isArray(order.items) && order.items.length > 0 && !order.items.every((item: AdminOrderItem) => item.fulfillment_type === 'manual')) {
-    return false
+const orderRows = computed(() =>
+  orders.value.map((order) => ({
+    order,
+    failedProcurement: getFailedProcurementSummary(order),
+    fulfillmentAction: resolveOrderListFulfillmentAction(order),
+  })),
+)
+
+const procurementBadgeLabel = (status?: string) =>
+  t('admin.orders.procurementFailedBadge', { status: procurementStatusLabel(t, status) })
+
+const fulfillmentActionLabel = (action: Exclude<OrderListFulfillmentAction, { kind: 'none' }>) => {
+  if (action.kind === 'detail') {
+    return action.isProcurementFallback
+      ? t('admin.orders.manualFulfillActionCount', { count: action.count })
+      : t('admin.orders.fulfillmentCreateCount', { count: action.count })
   }
-  return order.status === 'paid' || order.status === 'fulfilling'
+  return action.isProcurementFallback ? t('admin.orders.manualFulfillAction') : t('admin.orders.fulfillmentCreate')
 }
 
 const openDetail = (order: AdminOrder) => {
@@ -361,20 +377,25 @@ watch(
       </div>
     </div>
 
-    <div class="rounded-xl border border-border bg-card overflow-x-auto relative">
-      <Table class="min-w-[880px]">
+    <div
+      tabindex="0"
+      role="region"
+      :aria-label="t('admin.orders.title')"
+      class="rounded-xl border border-border bg-card overflow-x-auto relative"
+    >
+      <Table class="min-w-[1040px]">
         <TableHeader class="bg-muted/40 text-xs uppercase text-muted-foreground">
           <TableRow>
-            <TableHead class="px-4 py-3">{{ t('admin.orders.table.id') }}</TableHead>
-            <TableHead class="px-4 py-3 min-w-[140px]">{{ t('admin.orders.table.orderNo') }}</TableHead>
-            <TableHead class="px-4 py-3 min-w-[140px]">{{ t('admin.orders.table.items') }}</TableHead>
-            <TableHead class="px-4 py-3 min-w-[140px]">{{ t('admin.orders.table.user') }}</TableHead>
-            <TableHead class="px-4 py-3 hidden xl:table-cell">{{ t('admin.orders.table.ip') }}</TableHead>
-            <TableHead class="px-4 py-3">{{ t('admin.orders.table.amount') }}</TableHead>
-            <TableHead class="px-4 py-3">{{ t('admin.orders.table.status') }}</TableHead>
-            <TableHead class="px-4 py-3">{{ t('admin.orders.table.createdAt') }}</TableHead>
-            <TableHead class="px-4 py-3">{{ t('admin.orders.table.updatedAt') }}</TableHead>
-            <TableHead class="px-4 py-3 min-w-[140px] text-right sticky right-0 bg-muted/40 z-10">{{ t('admin.orders.table.action') }}</TableHead>
+            <TableHead class="px-4 py-3 whitespace-nowrap">{{ t('admin.orders.table.id') }}</TableHead>
+            <TableHead class="px-4 py-3 min-w-[150px] whitespace-nowrap">{{ t('admin.orders.table.orderNo') }}</TableHead>
+            <TableHead class="px-4 py-3 min-w-[180px]">{{ t('admin.orders.table.items') }}</TableHead>
+            <TableHead class="px-4 py-3 min-w-[150px]">{{ t('admin.orders.table.user') }}</TableHead>
+            <TableHead class="px-4 py-3 hidden xl:table-cell whitespace-nowrap">{{ t('admin.orders.table.ip') }}</TableHead>
+            <TableHead class="px-4 py-3 whitespace-nowrap">{{ t('admin.orders.table.amount') }}</TableHead>
+            <TableHead class="px-4 py-3 whitespace-nowrap">{{ t('admin.orders.table.status') }}</TableHead>
+            <TableHead class="px-4 py-3 whitespace-nowrap">{{ t('admin.orders.table.createdAt') }}</TableHead>
+            <TableHead class="px-4 py-3 whitespace-nowrap">{{ t('admin.orders.table.updatedAt') }}</TableHead>
+            <TableHead class="px-4 py-3 min-w-[208px] text-right whitespace-nowrap sticky right-0 bg-muted/40 z-10 border-l border-border/50">{{ t('admin.orders.table.action') }}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody class="divide-y divide-border">
@@ -386,7 +407,7 @@ watch(
           <TableRow v-else-if="orders.length === 0">
             <TableCell colspan="10" class="px-4 py-8 text-center text-muted-foreground">{{ t('admin.orders.empty') }}</TableCell>
           </TableRow>
-          <TableRow v-for="order in orders" :key="order.id" class="hover:bg-muted/30">
+          <TableRow v-for="{ order, failedProcurement, fulfillmentAction } in orderRows" :key="order.id" class="hover:bg-muted/30">
             <TableCell class="px-4 py-3">
               <IdCell :value="order.id" />
             </TableCell>
@@ -423,44 +444,83 @@ watch(
               <div v-else class="break-all">{{ t('admin.orders.guestLabel') }}: {{ order.guest_email || '-' }}</div>
             </TableCell>
             <TableCell class="px-4 py-3 text-xs text-muted-foreground hidden xl:table-cell">{{ order.client_ip || '-' }}</TableCell>
-            <TableCell class="px-4 py-3 font-mono text-xs text-foreground">{{ formatMoney(order.total_amount, order.currency) }}</TableCell>
-            <TableCell class="px-4 py-3">
-              <span class="inline-flex rounded-full border px-2 py-0.5 text-xs" :class="statusClass(order.status)">
-                {{ statusLabel(order.status) }}
-              </span>
+            <TableCell class="px-4 py-3 font-mono text-xs text-foreground whitespace-nowrap tabular-nums">{{ formatMoney(order.total_amount, order.currency) }}</TableCell>
+            <TableCell class="px-4 py-3 whitespace-nowrap">
+              <div class="flex flex-col items-start gap-1">
+                <span class="inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 text-xs" :class="statusClass(order.status)">
+                  {{ statusLabel(order.status) }}
+                </span>
+                <template v-if="failedProcurement">
+                  <span
+                    class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive"
+                    :title="failedProcurement.error_message || undefined"
+                  >
+                    <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{{ procurementBadgeLabel(failedProcurement.status) }}</span>
+                  </span>
+                  <span
+                    v-if="failedProcurement.error_message"
+                    class="max-w-[180px] truncate text-[11px] text-destructive/90"
+                    :title="failedProcurement.error_message"
+                  >
+                    {{ failedProcurement.error_message }}
+                  </span>
+                </template>
+              </div>
             </TableCell>
             <TableCell class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{{ formatDate(order.created_at) }}</TableCell>
             <TableCell class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{{ formatDate(order.updated_at) }}</TableCell>
-            <TableCell class="min-w-[140px] px-4 py-3 sticky right-0 bg-card z-10">
-              <div class="flex flex-wrap items-center justify-end gap-1.5">
-                <Select v-if="canUpdateStatus(order)" v-model="statusEdits[order.id]">
-                  <SelectTrigger class="h-7 w-[130px] text-xs">
-                    <SelectValue :placeholder="t('admin.orders.filterStatusAll')" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="pending_payment">{{ t('order.status.pending_payment') }}</SelectItem>
-                    <SelectItem value="paid">{{ t('order.status.paid') }}</SelectItem>
-                    <SelectItem value="fulfilling">{{ t('order.status.fulfilling') }}</SelectItem>
-                    <SelectItem value="partially_delivered">{{ t('order.status.partially_delivered') }}</SelectItem>
-                    <SelectItem value="partially_refunded">{{ t('order.status.partially_refunded') }}</SelectItem>
-                    <SelectItem value="delivered">{{ t('order.status.delivered') }}</SelectItem>
-                    <SelectItem value="completed">{{ t('order.status.completed') }}</SelectItem>
-                    <SelectItem v-if="order.status === 'pending_payment'" value="canceled">{{ t('order.status.canceled') }}</SelectItem>
-                    <SelectItem value="refunded">{{ t('order.status.refunded') }}</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button v-if="canUpdateStatus(order)" size="xs" variant="outline" @click="updateStatus(order)">
-                  {{ t('admin.orders.update') }}
-                </Button>
-                <Button v-if="canCreateFulfillment(order)" size="xs" variant="secondary" @click="openFulfillment(order)">
-                  {{ t('admin.orders.fulfillmentCreate') }}
-                </Button>
-                <Button v-if="order.status === 'delivered'" size="xs" variant="outline" @click="markCompleted(order)">
-                  {{ t('admin.orders.markCompleted') }}
-                </Button>
-                <Button size="xs" variant="outline" @click="openDetail(order)">
-                  {{ t('admin.orders.view') }}
-                </Button>
+            <TableCell class="min-w-[208px] px-4 py-3 sticky right-0 bg-card z-10 border-l border-border/50">
+              <div class="flex flex-col items-end gap-1.5">
+                <div v-if="canUpdateStatus(order)" class="flex items-center justify-end gap-1.5">
+                  <Select v-model="statusEdits[order.id]">
+                    <SelectTrigger class="h-7 w-[112px] text-xs">
+                      <SelectValue :placeholder="t('admin.orders.filterStatusAll')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="pending_payment">{{ t('order.status.pending_payment') }}</SelectItem>
+                      <SelectItem value="paid">{{ t('order.status.paid') }}</SelectItem>
+                      <SelectItem value="fulfilling">{{ t('order.status.fulfilling') }}</SelectItem>
+                      <SelectItem value="partially_delivered">{{ t('order.status.partially_delivered') }}</SelectItem>
+                      <SelectItem value="partially_refunded">{{ t('order.status.partially_refunded') }}</SelectItem>
+                      <SelectItem value="delivered">{{ t('order.status.delivered') }}</SelectItem>
+                      <SelectItem value="completed">{{ t('order.status.completed') }}</SelectItem>
+                      <SelectItem v-if="order.status === 'pending_payment'" value="canceled">{{ t('order.status.canceled') }}</SelectItem>
+                      <SelectItem value="refunded">{{ t('order.status.refunded') }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Button type="button" size="xs" variant="outline" class="whitespace-nowrap" @click="updateStatus(order)">
+                    {{ t('admin.orders.update') }}
+                  </Button>
+                </div>
+                <div class="flex items-center justify-end gap-1.5">
+                  <Button
+                    v-if="fulfillmentAction.kind === 'direct'"
+                    type="button"
+                    size="xs"
+                    class="whitespace-nowrap"
+                    :variant="fulfillmentAction.isProcurementFallback ? 'default' : 'secondary'"
+                    @click="openFulfillment(fulfillmentAction.target, fulfillmentAction.parentId)"
+                  >
+                    {{ fulfillmentActionLabel(fulfillmentAction) }}
+                  </Button>
+                  <Button
+                    v-else-if="fulfillmentAction.kind === 'detail'"
+                    type="button"
+                    size="xs"
+                    class="whitespace-nowrap"
+                    :variant="fulfillmentAction.isProcurementFallback ? 'default' : 'secondary'"
+                    @click="openDetail(fulfillmentAction.target)"
+                  >
+                    {{ fulfillmentActionLabel(fulfillmentAction) }}
+                  </Button>
+                  <Button v-if="order.status === 'delivered'" type="button" size="xs" variant="outline" class="whitespace-nowrap" @click="markCompleted(order)">
+                    {{ t('admin.orders.markCompleted') }}
+                  </Button>
+                  <Button type="button" size="xs" variant="outline" class="whitespace-nowrap" @click="openDetail(order)">
+                    {{ t('admin.orders.view') }}
+                  </Button>
+                </div>
               </div>
             </TableCell>
           </TableRow>

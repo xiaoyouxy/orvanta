@@ -32,6 +32,7 @@ type Service struct {
 	defaultEmailConfig    config.EmailConfig
 	downstreamCallbackSvc DownstreamCallbackEnqueuer
 	userOAuthIdentityRepo externalidentitycontract.Store
+	procurementFallback   ProcurementFallback
 }
 
 type BotNotifier interface {
@@ -42,9 +43,20 @@ type DownstreamCallbackEnqueuer interface {
 	EnqueueCallback(orderID uint)
 }
 
+// ProcurementFallback 约束上游采购失败后人工兜底交付的准入校验与采购单状态收敛。
+type ProcurementFallback interface {
+	CanManualFulfill(orderID uint) (bool, error)
+	SettleManualFulfillment(orderID uint, now time.Time) error
+}
+
 // SetDownstreamCallbackService 设置下游回调服务（解决循环依赖）
 func (s *Service) SetDownstreamCallbackService(svc DownstreamCallbackEnqueuer) {
 	s.downstreamCallbackSvc = svc
+}
+
+// SetProcurementFallback 设置上游采购失败后的人工兜底交付适配器。
+func (s *Service) SetProcurementFallback(fallback ProcurementFallback) {
+	s.procurementFallback = fallback
 }
 
 // Options 汇总交付用例依赖。
@@ -111,6 +123,20 @@ func (s *Service) CreateManual(input CreateManualInput) (*fulfillmentdomain.Fulf
 		return nil, ErrOrderStatusInvalid
 	}
 
+	hasUpstreamItems := orderHasUpstreamItems(order)
+	if hasUpstreamItems {
+		if s.procurementFallback == nil {
+			return nil, ErrProcurementNotFailed
+		}
+		allowed, err := s.procurementFallback.CanManualFulfill(order.ID)
+		if err != nil {
+			return nil, ErrOrderFetchFailed
+		}
+		if !allowed {
+			return nil, ErrProcurementNotFailed
+		}
+	}
+
 	now := time.Now()
 	deliveredAt := input.DeliveredAt
 	if deliveredAt == nil {
@@ -169,40 +195,46 @@ func (s *Service) CreateManual(input CreateManualInput) (*fulfillmentdomain.Fulf
 		}
 		return nil, ErrFulfillmentCreateFailed
 	}
-	if s.orderQueue != nil {
-		if order.ParentID != nil {
-			status, syncErr := orderapp.SyncParentStatus(s.orderStore, *order.ParentID, now)
-			if syncErr != nil {
-				logger.Warnw("fulfillment_sync_parent_status_failed",
-					"order_id", order.ID,
-					"parent_order_id", *order.ParentID,
-					"target_status", constants.OrderStatusDelivered,
-					"error", syncErr,
-				)
-			} else {
-				if status == "" {
-					status = constants.OrderStatusDelivered
-				}
-				if status != constants.OrderStatusCanceled {
-					if _, err := orderapp.EnqueueStatusEmailTaskIfEligible(s.orderStore, s.orderQueue, s.settingService, s.defaultEmailConfig, *order.ParentID, status); err != nil {
-						logger.Warnw("fulfillment_enqueue_status_email_failed",
-							"order_id", order.ID,
-							"target_order_id", *order.ParentID,
-							"status", status,
-							"error", err,
-						)
-					}
+	if order.ParentID != nil {
+		status, syncErr := orderapp.SyncParentStatus(s.orderStore, *order.ParentID, now)
+		if syncErr != nil {
+			logger.Warnw("fulfillment_sync_parent_status_failed",
+				"order_id", order.ID,
+				"parent_order_id", *order.ParentID,
+				"target_status", constants.OrderStatusDelivered,
+				"error", syncErr,
+			)
+		} else if s.orderQueue != nil {
+			if status == "" {
+				status = constants.OrderStatusDelivered
+			}
+			if status != constants.OrderStatusCanceled {
+				if _, err := orderapp.EnqueueStatusEmailTaskIfEligible(s.orderStore, s.orderQueue, s.settingService, s.defaultEmailConfig, *order.ParentID, status); err != nil {
+					logger.Warnw("fulfillment_enqueue_status_email_failed",
+						"order_id", order.ID,
+						"target_order_id", *order.ParentID,
+						"status", status,
+						"error", err,
+					)
 				}
 			}
-		} else {
-			if _, err := orderapp.EnqueueStatusEmailTaskIfEligible(s.orderStore, s.orderQueue, s.settingService, s.defaultEmailConfig, input.OrderID, constants.OrderStatusDelivered); err != nil {
-				logger.Warnw("fulfillment_enqueue_status_email_failed",
-					"order_id", order.ID,
-					"target_order_id", input.OrderID,
-					"status", constants.OrderStatusDelivered,
-					"error", err,
-				)
-			}
+		}
+	} else if s.orderQueue != nil {
+		if _, err := orderapp.EnqueueStatusEmailTaskIfEligible(s.orderStore, s.orderQueue, s.settingService, s.defaultEmailConfig, input.OrderID, constants.OrderStatusDelivered); err != nil {
+			logger.Warnw("fulfillment_enqueue_status_email_failed",
+				"order_id", order.ID,
+				"target_order_id", input.OrderID,
+				"status", constants.OrderStatusDelivered,
+				"error", err,
+			)
+		}
+	}
+	if hasUpstreamItems && s.procurementFallback != nil {
+		if settleErr := s.procurementFallback.SettleManualFulfillment(order.ID, now); settleErr != nil {
+			logger.Warnw("fulfillment_settle_manual_procurement_failed",
+				"order_id", order.ID,
+				"error", settleErr,
+			)
 		}
 	}
 	// Telegram 通知：交付完成后推送给用户
@@ -216,6 +248,18 @@ func (s *Service) CreateManual(input CreateManualInput) (*fulfillmentdomain.Fulf
 		s.downstreamCallbackSvc.EnqueueCallback(input.OrderID)
 	}
 	return created, nil
+}
+
+func orderHasUpstreamItems(order *orderdomain.Order) bool {
+	if order == nil {
+		return false
+	}
+	for _, item := range order.Items {
+		if strings.TrimSpace(item.FulfillmentType) == constants.FulfillmentTypeUpstream {
+			return true
+		}
+	}
+	return false
 }
 
 // CreateAuto 自动交付

@@ -2,11 +2,27 @@ package contract
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 )
+
+// AllowsManualFulfillment reports whether a procurement order status permits
+// admin manual fulfillment fallback without racing an in-flight upstream attempt.
+func AllowsManualFulfillment(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case constants.ProcurementStatusFailed,
+		constants.ProcurementStatusRejected,
+		constants.ProcurementStatusFailedDefinitive,
+		constants.ProcurementStatusCanceled:
+		return true
+	default:
+		return false
+	}
+}
 
 type ListFilter struct {
 	ConnectionID    uint

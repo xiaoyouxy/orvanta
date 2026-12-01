@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Package } from 'lucide-vue-next'
+import { AlertTriangle, Package } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type { AdminOrder, AdminOrderItem, AdminFulfillment, AdminProcurementOrder, AdminPayment } from '@/api/types'
 import IdCell from '@/components/IdCell.vue'
@@ -28,6 +28,11 @@ import { resolveSkuCodeFromSnapshot, resolveSkuSpecFromSnapshot } from '@/utils/
 import { adminUrl } from '@/utils/adminBase'
 import { confirmAction } from '@/utils/confirm'
 import { buildItemRefundAllocation, calcItemProfit, toNumber } from '@/utils/orderProfit'
+import {
+  hasPendingProcurementFallback,
+  isOrderDirectlyFulfillable,
+  procurementStatusLabel,
+} from '@/utils/orderFulfillment'
 
 const props = defineProps<{
   modelValue: boolean
@@ -177,20 +182,18 @@ const orderPaymentMethodLabel = (order: AdminOrder) => {
   return t('admin.orders.paymentMethodUnknown')
 }
 
-const canCreateFulfillment = (order: AdminOrder | null) => {
+const fulfillmentButtonLabel = (order: AdminOrder) =>
+  order.procurement?.can_manual_fulfill ? t('admin.orders.manualFulfillAction') : t('admin.orders.fulfillmentCreate')
+
+const procurementFallbackHeading = (status?: string) =>
+  t('admin.orders.procurementFallbackTitle', { status: procurementStatusLabel(t, status) })
+
+const showStandaloneProcurementCallout = (order: AdminOrder | null) => {
   if (!order) return false
-  if (order.fulfillment) return false
-  if (order.parent_id == null && Array.isArray(order.children) && order.children.length > 0) return false
-  if (Array.isArray(order.items) && order.items.length > 0 && !order.items.every((item: AdminOrderItem) => item.fulfillment_type === 'manual')) {
+  if (order.parent_id == null && Array.isArray(order.children) && order.children.length > 0) {
     return false
   }
-  return order.status === 'paid' || order.status === 'fulfilling'
-}
-
-const canCreateChildFulfillment = (order: AdminOrder | null) => {
-  if (!canCreateFulfillment(order)) return false
-  if (!order || !order.items || !order.items.length) return false
-  return order.items.every((item: AdminOrderItem) => item.fulfillment_type === 'manual')
+  return hasPendingProcurementFallback(order)
 }
 
 const formatManualValue = (value: unknown) => {
@@ -683,7 +686,20 @@ watch(
             <Card class="min-w-0 rounded-lg border-border bg-background shadow-none">
               <CardContent class="p-3">
                 <div class="text-xs text-muted-foreground">{{ t('admin.orders.detailStatus') }}</div>
-                <div class="text-sm text-foreground">{{ statusLabel(selectedOrder.status) }}</div>
+                <div class="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <span class="inline-flex rounded-full border px-2.5 py-0.5 text-xs" :class="statusClass(selectedOrder.status)">
+                    {{ statusLabel(selectedOrder.status) }}
+                  </span>
+                  <Button
+                    v-if="isOrderDirectlyFulfillable(selectedOrder) && !showStandaloneProcurementCallout(selectedOrder)"
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    @click="handleOpenFulfillment(selectedOrder)"
+                  >
+                    {{ fulfillmentButtonLabel(selectedOrder) }}
+                  </Button>
+                </div>
               </CardContent>
             </Card>
             <Card class="min-w-0 rounded-lg border-border bg-background shadow-none">
@@ -698,6 +714,36 @@ watch(
                 <div class="break-all text-sm text-foreground">{{ selectedOrder.client_ip || '-' }}</div>
               </CardContent>
             </Card>
+          </div>
+
+          <div
+            v-if="showStandaloneProcurementCallout(selectedOrder)"
+            class="flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive sm:flex-row sm:items-start sm:justify-between"
+          >
+            <div class="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div class="min-w-0 space-y-1 text-xs">
+                <div class="font-semibold text-destructive">
+                  {{ procurementFallbackHeading(selectedOrder.procurement?.status) }}
+                </div>
+                <div v-if="selectedOrder.procurement?.error_message" class="break-words text-destructive/90">
+                  {{ t('procurement.columns.errorMessage') }}：{{ selectedOrder.procurement.error_message }}
+                </div>
+                <div class="text-destructive/80">
+                  {{ t('admin.orders.procurementFallbackHint') }}
+                </div>
+              </div>
+            </div>
+            <Button
+              v-if="isOrderDirectlyFulfillable(selectedOrder)"
+              type="button"
+              size="sm"
+              variant="default"
+              class="w-full shrink-0 sm:w-auto"
+              @click="handleOpenFulfillment(selectedOrder)"
+            >
+              {{ fulfillmentButtonLabel(selectedOrder) }}
+            </Button>
           </div>
 
           <div class="rounded-xl border border-border bg-muted/20 p-4">
@@ -905,9 +951,34 @@ watch(
                     <span class="inline-flex rounded-full border px-2.5 py-1 text-xs" :class="statusClass(child.status)">
                       {{ statusLabel(child.status) }}
                     </span>
-                    <Button v-if="canCreateChildFulfillment(child)" size="sm" variant="secondary" class="w-full sm:w-auto" @click="handleOpenFulfillment(child, selectedOrder.id)">
-                      {{ t('admin.orders.fulfillmentCreate') }}
+                    <Button
+                      v-if="isOrderDirectlyFulfillable(child)"
+                      type="button"
+                      size="sm"
+                      :variant="child.procurement?.can_manual_fulfill ? 'default' : 'secondary'"
+                      class="w-full sm:w-auto"
+                      :aria-label="`${fulfillmentButtonLabel(child)} (${child.order_no})`"
+                      @click="handleOpenFulfillment(child, selectedOrder.id)"
+                    >
+                      {{ fulfillmentButtonLabel(child) }}
                     </Button>
+                  </div>
+                </div>
+                <div
+                  v-if="hasPendingProcurementFallback(child)"
+                  class="mt-3 flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+                >
+                  <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div class="min-w-0 space-y-1">
+                    <div class="font-semibold">
+                      {{ procurementFallbackHeading(child.procurement?.status) }}
+                    </div>
+                    <div v-if="child.procurement?.error_message" class="break-words text-destructive/90">
+                      {{ t('procurement.columns.errorMessage') }}：{{ child.procurement.error_message }}
+                    </div>
+                    <div class="text-destructive/80">
+                      {{ t('admin.orders.procurementFallbackHint') }}
+                    </div>
                   </div>
                 </div>
                 <div class="mt-4">

@@ -4,9 +4,12 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/dujiao-next/internal/constants"
 	orderrefund "github.com/dujiao-next/internal/modules/order/application/refund"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
+	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
+	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	walletcontract "github.com/dujiao-next/internal/modules/wallet/contract"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
@@ -202,5 +205,40 @@ func TestAutoRefunderValidation(t *testing.T) {
 	}
 	if res == nil || res.Order != store.order || !res.RefundAmount.Decimal.IsZero() {
 		t.Fatalf("unexpected converged result: %+v", res)
+	}
+}
+
+type stubProcurementRepo struct {
+	procurementcontract.Repository
+	rows []procurementdomain.Order
+}
+
+func (s stubProcurementRepo) ListByLocalOrderIDs([]uint) ([]procurementdomain.Order, error) {
+	return s.rows, nil
+}
+
+func TestOrderAdminProcurementAdapterKeepsNewestRowAndComputesEligibility(t *testing.T) {
+	adapter := orderAdminProcurementAdapter{
+		procurements: stubProcurementRepo{
+			rows: []procurementdomain.Order{
+				{ID: 20, LocalOrderID: 1, Status: constants.ProcurementStatusRejected, ActionType: "purchase", ErrorMessage: "latest error"},
+				{ID: 10, LocalOrderID: 1, Status: constants.ProcurementStatusAccepted, ActionType: "purchase"},
+				{ID: 30, LocalOrderID: 2, Status: constants.ProcurementStatusSubmitted, ActionType: "renew"},
+			},
+		},
+	}
+
+	got, err := adapter.ListSummariesByLocalOrderIDs([]uint{1, 2})
+	if err != nil {
+		t.Fatalf("ListSummariesByLocalOrderIDs: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 summaries, got %d", len(got))
+	}
+	if s := got[1]; s.ID != 20 || s.Status != constants.ProcurementStatusRejected || !s.CanManualFulfill || s.ErrorMessage != "latest error" {
+		t.Fatalf("unexpected summary for order 1: %+v", s)
+	}
+	if s := got[2]; s.ID != 30 || s.Status != constants.ProcurementStatusSubmitted || s.CanManualFulfill || s.ActionType != "renew" {
+		t.Fatalf("unexpected summary for order 2: %+v", s)
 	}
 }

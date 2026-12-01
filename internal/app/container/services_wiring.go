@@ -3,7 +3,9 @@ package container
 import (
 	"errors"
 	"strings"
+	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	orderrefund "github.com/dujiao-next/internal/modules/order/application/refund"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
@@ -103,6 +105,73 @@ func (a procurementAutoRefundAdapter) RefundProcurementFailure(input procurement
 	return err
 }
 
+type staticIPOperationTerminator interface {
+	MarkOperationTerminatedByOrderID(localOrderID uint, status string, reason string) error
+}
+
+type fulfillmentProcurementFallbackAdapter struct {
+	procurements procurementcontract.Repository
+	staticIP     staticIPOperationTerminator
+}
+
+func (a fulfillmentProcurementFallbackAdapter) CanManualFulfill(orderID uint) (bool, error) {
+	if a.procurements == nil || orderID == 0 {
+		return false, nil
+	}
+	procOrder, err := a.procurements.GetByLocalOrderID(orderID)
+	if err != nil {
+		return false, err
+	}
+	if procOrder == nil {
+		return false, nil
+	}
+	return procurementcontract.AllowsManualFulfillment(procOrder.Status), nil
+}
+
+func (a fulfillmentProcurementFallbackAdapter) SettleManualFulfillment(orderID uint, now time.Time) error {
+	if orderID == 0 {
+		return nil
+	}
+	if a.procurements != nil {
+		procOrder, err := a.procurements.GetByLocalOrderID(orderID)
+		if err != nil {
+			return err
+		}
+		if procOrder != nil {
+			switch strings.ToLower(strings.TrimSpace(procOrder.Status)) {
+			case constants.ProcurementStatusFailed,
+				constants.ProcurementStatusRejected,
+				constants.ProcurementStatusFailedDefinitive:
+				msg := formatManualFulfillmentSettlementMessage(procOrder.ErrorMessage)
+				if _, err := a.procurements.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusCanceled, map[string]interface{}{
+					"error_message": msg,
+					"updated_at":    now,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if a.staticIP != nil {
+		if err := a.staticIP.MarkOperationTerminatedByOrderID(orderID, constants.StaticIPOperationStatusCanceled, "manually fulfilled"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func formatManualFulfillmentSettlementMessage(prev string) string {
+	const prefix = "manually fulfilled"
+	trimmed := strings.TrimSpace(prev)
+	if trimmed == "" {
+		return prefix
+	}
+	if trimmed == prefix || strings.HasPrefix(trimmed, prefix+": ") {
+		return trimmed
+	}
+	return prefix + ": " + trimmed
+}
+
 // wireServiceDependencies 收口构造后才能建立的双向或延迟依赖。
 func (c *Container) wireServiceDependencies() {
 	c.UserAuthService.SetMemberLevelService(c.MemberLevelService)
@@ -127,4 +196,14 @@ func (c *Container) wireServiceDependencies() {
 	c.PaymentService.SetProcurementService(c.ProcurementOrderService)
 	c.PaymentService.SetDownstreamCallbackService(c.DownstreamCallbackService)
 	c.FulfillmentService.SetDownstreamCallbackService(c.DownstreamCallbackService)
+	if c.FulfillmentService != nil && c.ProcurementOrderRepo != nil {
+		var staticIPTerminator staticIPOperationTerminator
+		if c.StaticIPService != nil {
+			staticIPTerminator = c.StaticIPService
+		}
+		c.FulfillmentService.SetProcurementFallback(fulfillmentProcurementFallbackAdapter{
+			procurements: c.ProcurementOrderRepo,
+			staticIP:     staticIPTerminator,
+		})
+	}
 }

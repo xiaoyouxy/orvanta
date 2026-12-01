@@ -31,6 +31,7 @@ import (
 	couponcontract "github.com/dujiao-next/internal/modules/coupon/contract"
 	ordertransport "github.com/dujiao-next/internal/modules/order/transport/http"
 	orderriskcontract "github.com/dujiao-next/internal/modules/orderrisk/contract"
+	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	promotioncontract "github.com/dujiao-next/internal/modules/promotion/contract"
 	reseller "github.com/dujiao-next/internal/modules/reseller/contract"
 	settingsstorefront "github.com/dujiao-next/internal/modules/settings/schema/storefront"
@@ -131,6 +132,37 @@ func (a orderAdminAccountingAdapter) RefundReversesCost() bool {
 		return false
 	}
 	return setting.Accounting.RefundReversesCost
+}
+
+type orderAdminProcurementAdapter struct {
+	procurements procurementcontract.Repository
+}
+
+func (a orderAdminProcurementAdapter) ListSummariesByLocalOrderIDs(orderIDs []uint) (map[uint]ordertransport.AdminOrderProcurementSummary, error) {
+	if a.procurements == nil || len(orderIDs) == 0 {
+		return map[uint]ordertransport.AdminOrderProcurementSummary{}, nil
+	}
+	rows, err := a.procurements.ListByLocalOrderIDs(orderIDs)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[uint]ordertransport.AdminOrderProcurementSummary, len(rows))
+	for _, row := range rows {
+		if row.LocalOrderID == 0 {
+			continue
+		}
+		if _, exists := result[row.LocalOrderID]; exists {
+			continue
+		}
+		result[row.LocalOrderID] = ordertransport.AdminOrderProcurementSummary{
+			ID:               row.ID,
+			Status:           row.Status,
+			ActionType:       row.ActionType,
+			ErrorMessage:     row.ErrorMessage,
+			CanManualFulfill: procurementcontract.AllowsManualFulfillment(row.Status),
+		}
+	}
+	return result, nil
 }
 
 type orderUserQueryAdapter struct {

@@ -47,6 +47,7 @@ func mapFulfillmentTransportError(err error) error {
 		{fulfillmentapp.ErrFulfillmentInvalid, fulfillmenttransport.ErrFulfillmentInvalid},
 		{fulfillmentapp.ErrOrderStatusInvalid, fulfillmenttransport.ErrOrderStatusInvalid},
 		{fulfillmentapp.ErrOrderNotFound, fulfillmenttransport.ErrOrderNotFound},
+		{fulfillmentapp.ErrProcurementNotFailed, fulfillmenttransport.ErrProcurementNotFailed},
 	} {
 		if errors.Is(err, mapping.source) {
 			return fmt.Errorf("%w: %v", mapping.target, err)

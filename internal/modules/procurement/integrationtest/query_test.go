@@ -13,6 +13,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
+	procurementgormstore "github.com/dujiao-next/internal/modules/procurement/infrastructure/gormstore"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
 	"github.com/dujiao-next/internal/shared/money"
 
@@ -434,5 +435,99 @@ func TestProcurement_GetByID_WithoutUpstreamRefundOmitsRefundFields(t *testing.T
 	}
 	if _, ok := decoded["upstream_order_id"]; ok {
 		t.Fatalf("expected upstream_order_id to be omitted from procurement payload, payload=%s", string(payload))
+	}
+}
+
+func TestAllowsManualFulfillment(t *testing.T) {
+	allowed := []string{
+		constants.ProcurementStatusFailed,
+		constants.ProcurementStatusRejected,
+		constants.ProcurementStatusFailedDefinitive,
+		constants.ProcurementStatusCanceled,
+		"  FAILED ",
+		"Rejected",
+	}
+	for _, status := range allowed {
+		if !procurementcontract.AllowsManualFulfillment(status) {
+			t.Errorf("AllowsManualFulfillment(%q) = false, want true", status)
+		}
+	}
+
+	denied := []string{
+		"",
+		"  ",
+		constants.ProcurementStatusPending,
+		constants.ProcurementStatusSubmitted,
+		constants.ProcurementStatusAccepted,
+		constants.ProcurementStatusFulfilled,
+		constants.ProcurementStatusCompleted,
+		constants.ProcurementStatusPartiallyRefunded,
+		constants.ProcurementStatusRefunded,
+		"unknown",
+	}
+	for _, status := range denied {
+		if procurementcontract.AllowsManualFulfillment(status) {
+			t.Errorf("AllowsManualFulfillment(%q) = true, want false", status)
+		}
+	}
+}
+
+func TestProcurementStoreListByLocalOrderIDs(t *testing.T) {
+	db := setupProcurementTestDB(t)
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:      "list-by-local-ids",
+		BaseURL:   "https://upstream.example.com",
+		ApiKey:    "k",
+		ApiSecret: "s",
+		Protocol:  constants.ConnectionProtocolDujiaoNext,
+	})
+	if err != nil {
+		t.Fatalf("create connection: %v", err)
+	}
+
+	orderA := createProcTestOrder(t, db, "PROC-BATCH-A", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+	orderB := createProcTestOrder(t, db, "PROC-BATCH-B", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+	orderC := createProcTestOrder(t, db, "PROC-BATCH-C", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+
+	procA1 := createTestProcurementOrder(t, db, conn.ID, orderA.ID, orderA.OrderNo, constants.ProcurementStatusFailed)
+	procA2 := createTestProcurementOrder(t, db, conn.ID, orderA.ID, orderA.OrderNo, constants.ProcurementStatusRejected)
+	procBDeleted := createTestProcurementOrder(t, db, conn.ID, orderB.ID, orderB.OrderNo, constants.ProcurementStatusFailed)
+	createTestProcurementOrder(t, db, conn.ID, orderC.ID, orderC.OrderNo, constants.ProcurementStatusAccepted)
+
+	deletedAt := time.Now()
+	if err := db.Model(&procurementdomain.Order{}).
+		Where("id = ?", procBDeleted.ID).
+		Update("deleted_at", deletedAt).Error; err != nil {
+		t.Fatalf("soft delete procB: %v", err)
+	}
+
+	store := procurementgormstore.New(db)
+
+	empty, err := store.ListByLocalOrderIDs(nil)
+	if err != nil {
+		t.Fatalf("ListByLocalOrderIDs(nil): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("expected empty result for empty IDs, got %d", len(empty))
+	}
+
+	got, err := store.ListByLocalOrderIDs([]uint{orderA.ID, orderB.ID})
+	if err != nil {
+		t.Fatalf("ListByLocalOrderIDs: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 active rows for orderA (excluding soft-deleted orderB and unmatched orderC), got %d", len(got))
+	}
+	if got[0].ID != procA2.ID || got[1].ID != procA1.ID {
+		t.Fatalf("expected descending ID order [%d, %d], got [%d, %d]", procA2.ID, procA1.ID, got[0].ID, got[1].ID)
+	}
+	for _, row := range got {
+		if row.Connection != nil {
+			t.Fatalf("expected Connection not to be preloaded, got %+v", row.Connection)
+		}
+		if row.LocalOrder != nil {
+			t.Fatalf("expected LocalOrder not to be attached, got %+v", row.LocalOrder)
+		}
 	}
 }

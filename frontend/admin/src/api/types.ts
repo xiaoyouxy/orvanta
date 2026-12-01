@@ -154,6 +154,14 @@ export interface AdminFulfillment {
   delivery_data?: Record<string, unknown>
 }
 
+export interface AdminOrderProcurementSummary {
+  id: number
+  status: string
+  action_type?: string
+  error_message?: string
+  can_manual_fulfill: boolean
+}
+
 export interface AdminOrder {
   id: number
   order_no: string
@@ -185,6 +193,7 @@ export interface AdminOrder {
   updated_at: string
   items?: AdminOrderItem[]
   fulfillment?: AdminFulfillment
+  procurement?: AdminOrderProcurementSummary
   children?: AdminOrder[]
   payments?: AdminPayment[]
   user_display_name?: string

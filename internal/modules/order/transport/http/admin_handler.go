@@ -84,15 +84,36 @@ type AccountingPolicy interface {
 	RefundReversesCost() bool
 }
 
+// AdminOrderProcurementSummary 管理端订单关联采购单摘要。
+type AdminOrderProcurementSummary struct {
+	ID               uint   `json:"id"`
+	Status           string `json:"status"`
+	ActionType       string `json:"action_type,omitempty"`
+	ErrorMessage     string `json:"error_message,omitempty"`
+	CanManualFulfill bool   `json:"can_manual_fulfill"`
+}
+
+// AdminOrderChild 管理端订单中的子订单展示结构。
+type AdminOrderChild struct {
+	orderdomain.Order
+	Procurement *AdminOrderProcurementSummary `json:"procurement,omitempty"`
+}
+
+// ProcurementDirectory 管理端订单采购单摘要查询端口。
+type ProcurementDirectory interface {
+	ListSummariesByLocalOrderIDs(orderIDs []uint) (map[uint]AdminOrderProcurementSummary, error)
+}
+
 // AdminHandler 处理后台订单 HTTP。
 type AdminHandler struct {
-	orders     OrderQuery
-	users      UserDirectory
-	coupons    CouponLookup
-	promotions PromotionLookup
-	payments   PaymentDirectory
-	channels   PaymentChannelDirectory
-	accounting AccountingPolicy
+	orders       OrderQuery
+	users        UserDirectory
+	coupons      CouponLookup
+	promotions   PromotionLookup
+	payments     PaymentDirectory
+	channels     PaymentChannelDirectory
+	accounting   AccountingPolicy
+	procurements ProcurementDirectory
 }
 
 func NewAdminHandler(
@@ -103,26 +124,30 @@ func NewAdminHandler(
 	payments PaymentDirectory,
 	channels PaymentChannelDirectory,
 	accounting AccountingPolicy,
+	procurements ProcurementDirectory,
 ) *AdminHandler {
 	if orders == nil || users == nil || coupons == nil || promotions == nil || payments == nil || channels == nil || accounting == nil {
 		panic("order admin handler: required dependency is nil")
 	}
 	return &AdminHandler{
-		orders:     orders,
-		users:      users,
-		coupons:    coupons,
-		promotions: promotions,
-		payments:   payments,
-		channels:   channels,
-		accounting: accounting,
+		orders:       orders,
+		users:        users,
+		coupons:      coupons,
+		promotions:   promotions,
+		payments:     payments,
+		channels:     channels,
+		accounting:   accounting,
+		procurements: procurements,
 	}
 }
 
 // AdminOrderListItem 管理端订单列表返回
 type AdminOrderListItem struct {
 	orderdomain.Order
-	UserEmail       string `json:"user_email,omitempty"`
-	UserDisplayName string `json:"user_display_name,omitempty"`
+	UserEmail       string                        `json:"user_email,omitempty"`
+	UserDisplayName string                        `json:"user_display_name,omitempty"`
+	Procurement     *AdminOrderProcurementSummary `json:"procurement,omitempty"`
+	Children        []AdminOrderChild             `json:"children,omitempty"`
 }
 
 // AdminOrderPaymentItem 管理端订单详情中的支付项
@@ -135,11 +160,13 @@ type AdminOrderPaymentItem struct {
 // AdminOrderDetail 管理端订单详情返回
 type AdminOrderDetail struct {
 	orderdomain.Order
-	UserEmail       string                  `json:"user_email,omitempty"`
-	UserDisplayName string                  `json:"user_display_name,omitempty"`
-	CouponCode      string                  `json:"coupon_code,omitempty"`
-	PromotionName   string                  `json:"promotion_name,omitempty"`
-	Payments        []AdminOrderPaymentItem `json:"payments,omitempty"`
+	UserEmail       string                        `json:"user_email,omitempty"`
+	UserDisplayName string                        `json:"user_display_name,omitempty"`
+	CouponCode      string                        `json:"coupon_code,omitempty"`
+	PromotionName   string                        `json:"promotion_name,omitempty"`
+	Payments        []AdminOrderPaymentItem       `json:"payments,omitempty"`
+	Procurement     *AdminOrderProcurementSummary `json:"procurement,omitempty"`
+	Children        []AdminOrderChild             `json:"children,omitempty"`
 	// RefundReversesCost 为 true 时，订单详情利润在退款时按比例冲回成本。
 	RefundReversesCost bool `json:"refund_reverses_cost"`
 }
@@ -210,6 +237,12 @@ func (h *AdminHandler) AdminListOrders(c *gin.Context) {
 		}
 	}
 
+	procurementMap, err := h.resolveProcurementSummaries(orders)
+	if err != nil {
+		ginutil.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+		return
+	}
+
 	items := make([]AdminOrderListItem, 0, len(orders))
 	for _, order := range orders {
 		var email, displayName string
@@ -221,6 +254,8 @@ func (h *AdminHandler) AdminListOrders(c *gin.Context) {
 			Order:           order,
 			UserEmail:       email,
 			UserDisplayName: displayName,
+			Procurement:     lookupProcurementSummary(procurementMap, order.ID),
+			Children:        buildAdminOrderChildren(order.Children, procurementMap),
 		})
 	}
 
@@ -360,17 +395,77 @@ func (h *AdminHandler) AdminGetOrder(c *gin.Context) {
 		})
 	}
 
+	procurementMap, err := h.resolveProcurementSummaries([]orderdomain.Order{*order})
+	if err != nil {
+		ginutil.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+		return
+	}
+
 	order.TruncateFulfillmentPayload()
 	response.Success(c, AdminOrderDetail{
-		Order:           *order,
-		UserEmail:       email,
-		UserDisplayName: displayName,
-		CouponCode:      couponCode,
-		PromotionName:   promotionName,
-		Payments:        paymentItems,
-
+		Order:              *order,
+		UserEmail:          email,
+		UserDisplayName:    displayName,
+		CouponCode:         couponCode,
+		PromotionName:      promotionName,
+		Payments:           paymentItems,
+		Procurement:        lookupProcurementSummary(procurementMap, order.ID),
+		Children:           buildAdminOrderChildren(order.Children, procurementMap),
 		RefundReversesCost: h.accounting.RefundReversesCost(),
 	})
+}
+
+func (h *AdminHandler) resolveProcurementSummaries(orders []orderdomain.Order) (map[uint]AdminOrderProcurementSummary, error) {
+	if h.procurements == nil || len(orders) == 0 {
+		return nil, nil
+	}
+	orderIDs := make([]uint, 0, len(orders))
+	seen := make(map[uint]struct{}, len(orders))
+	appendID := func(id uint) {
+		if id == 0 {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		orderIDs = append(orderIDs, id)
+	}
+	for _, order := range orders {
+		appendID(order.ID)
+		for _, child := range order.Children {
+			appendID(child.ID)
+		}
+	}
+	if len(orderIDs) == 0 {
+		return nil, nil
+	}
+	return h.procurements.ListSummariesByLocalOrderIDs(orderIDs)
+}
+
+func buildAdminOrderChildren(children []orderdomain.Order, summaries map[uint]AdminOrderProcurementSummary) []AdminOrderChild {
+	if len(children) == 0 {
+		return nil
+	}
+	out := make([]AdminOrderChild, 0, len(children))
+	for _, child := range children {
+		out = append(out, AdminOrderChild{
+			Order:       child,
+			Procurement: lookupProcurementSummary(summaries, child.ID),
+		})
+	}
+	return out
+}
+
+func lookupProcurementSummary(summaries map[uint]AdminOrderProcurementSummary, orderID uint) *AdminOrderProcurementSummary {
+	if len(summaries) == 0 || orderID == 0 {
+		return nil
+	}
+	summary, ok := summaries[orderID]
+	if !ok {
+		return nil
+	}
+	return &summary
 }
 
 func (h *AdminHandler) resolvePaymentChannelNames(payments []paymentdomain.Payment) (map[uint]string, error) {

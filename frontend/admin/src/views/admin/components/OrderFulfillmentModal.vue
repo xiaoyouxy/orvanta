@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { AlertTriangle } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type { AdminOrder } from '@/api/types'
 import IdCell from '@/components/IdCell.vue'
@@ -9,6 +10,7 @@ import { Dialog, DialogScrollContent, DialogHeader, DialogTitle } from '@/compon
 import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
 import { Textarea } from '@/components/ui/textarea'
+import { procurementStatusLabel } from '@/utils/orderFulfillment'
 
 const props = defineProps<{
   modelValue: boolean
@@ -23,6 +25,9 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const procurementFallbackHeading = (status?: string) =>
+  t('admin.orders.procurementFallbackTitle', { status: procurementStatusLabel(t, status) })
 
 const detailLoading = ref(false)
 const detailError = ref('')
@@ -149,11 +154,13 @@ watch(
   <Dialog :open="modelValue" @update:open="(value) => { if (!value) handleClose() }">
     <DialogScrollContent class="w-[calc(100vw-1rem)] max-w-2xl p-4 sm:p-6">
       <DialogHeader>
-        <DialogTitle>{{ t('admin.orders.fulfillmentModalTitle') }}</DialogTitle>
+        <DialogTitle>
+          {{ selectedOrder?.procurement?.can_manual_fulfill ? t('admin.orders.manualFulfillAction') : t('admin.orders.fulfillmentModalTitle') }}
+        </DialogTitle>
       </DialogHeader>
       <div class="space-y-4">
         <div v-if="detailLoading" class="h-24 rounded-lg border border-border bg-muted/40 animate-pulse"></div>
-        <div v-else-if="detailError" class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+        <div v-else-if="detailError" role="alert" class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
           {{ detailError }}
         </div>
         <div v-else-if="selectedOrder" class="space-y-4">
@@ -174,10 +181,30 @@ watch(
             </Card>
           </div>
 
+          <div
+            v-if="selectedOrder.procurement?.can_manual_fulfill"
+            class="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+          >
+            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <div class="min-w-0 space-y-1">
+              <div class="font-semibold">
+                {{ procurementFallbackHeading(selectedOrder.procurement.status) }}
+              </div>
+              <div v-if="selectedOrder.procurement.error_message" class="break-words text-amber-800 dark:text-amber-300">
+                {{ t('procurement.columns.errorMessage') }}：{{ selectedOrder.procurement.error_message }}
+              </div>
+              <p class="text-amber-800/90 dark:text-amber-300/90">
+                {{ t('admin.orders.procurementFallbackModalHint') }}
+              </p>
+            </div>
+          </div>
+
           <form class="space-y-4" @submit.prevent="submitFulfillment">
             <div>
-              <label class="block text-xs font-medium text-muted-foreground mb-1.5">{{ t('admin.orders.fulfillmentNote') }}</label>
+              <label for="fulfillment-note" class="block text-xs font-medium text-muted-foreground mb-1.5">{{ t('admin.orders.fulfillmentNote') }}</label>
               <Textarea
+                id="fulfillment-note"
+                name="note"
                 v-model="fulfillmentForm.note"
                 rows="3"
                 :placeholder="t('admin.orders.fulfillmentNotePlaceholder')"
@@ -193,8 +220,18 @@ watch(
               </div>
               <div class="space-y-2">
                 <div v-for="(entry, entryIndex) in fulfillmentForm.entries" :key="entryIndex" class="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2">
-                  <Input v-model="entry.key" :placeholder="t('admin.orders.fulfillmentDeliveryKeyPlaceholder')" />
-                  <Input v-model="entry.value" :placeholder="t('admin.orders.fulfillmentDeliveryValuePlaceholder')" />
+                  <Input
+                    v-model="entry.key"
+                    :name="`delivery-key-${entryIndex}`"
+                    :aria-label="t('admin.orders.fulfillmentDeliveryKeyPlaceholder')"
+                    :placeholder="t('admin.orders.fulfillmentDeliveryKeyPlaceholder')"
+                  />
+                  <Input
+                    v-model="entry.value"
+                    :name="`delivery-value-${entryIndex}`"
+                    :aria-label="t('admin.orders.fulfillmentDeliveryValuePlaceholder')"
+                    :placeholder="t('admin.orders.fulfillmentDeliveryValuePlaceholder')"
+                  />
                   <Button class="w-full md:w-auto" type="button" size="sm" variant="destructive" @click="removeDeliveryEntry(entryIndex)">
                     {{ t('admin.common.delete') }}
                   </Button>
@@ -202,10 +239,10 @@ watch(
               </div>
             </div>
 
-            <div v-if="fulfillmentError" class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+            <div v-if="fulfillmentError" role="alert" class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
               {{ fulfillmentError }}
             </div>
-            <div v-if="fulfillmentSuccess" class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
+            <div v-if="fulfillmentSuccess" role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
               {{ fulfillmentSuccess }}
             </div>
 

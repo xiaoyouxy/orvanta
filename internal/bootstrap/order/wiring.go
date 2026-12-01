@@ -17,6 +17,10 @@ type Handlers struct {
 
 // New assembles order transports and their composition-boundary adapters.
 func New(c *container.Container) Handlers {
+	var procurementDir ordertransport.ProcurementDirectory
+	if c.ProcurementOrderRepo != nil {
+		procurementDir = orderAdminProcurementAdapter{procurements: c.ProcurementOrderRepo}
+	}
 	return Handlers{
 		Admin: ordertransport.NewAdminHandler(
 			orderAdminQueryAdapter{orders: c.OrderService},
@@ -26,6 +30,7 @@ func New(c *container.Container) Handlers {
 			orderAdminPaymentAdapter{payments: c.PaymentStore},
 			orderAdminPaymentChannelAdapter{channels: c.PaymentChannelStore},
 			orderAdminAccountingAdapter{settings: c.SettingService},
+			procurementDir,
 		),
 		AdminRefund: NewAdminRefundHandler(c),
 		User: ordertransport.NewUserHandler(
