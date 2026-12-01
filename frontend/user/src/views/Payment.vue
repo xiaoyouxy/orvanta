@@ -535,7 +535,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { isStaticIPFulfillment } from '../utils/staticIp'
+import { isStaticIPOrderRecord } from '../utils/staticIp'
 import { usePayment } from '../composables/usePayment'
 
 const { t } = useI18n()
@@ -556,24 +556,5 @@ const {
   handlePayment, handleGuestAuthSubmit, handleRefresh,
 } = usePayment()
 
-const isStaticIPOrderItem = (item: any): boolean => {
-  const snapshot = item?.sku_snapshot
-  if (!snapshot || typeof snapshot !== 'object') return false
-  if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
-  const specValues = snapshot.spec_values
-  if (!specValues || typeof specValues !== 'object') return false
-  if (specValues.renew_spec_key) return true
-  if (specValues.proxy_type || specValues.area_code) return true
-  return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
-}
-
-const isStaticIPOrder = computed(() => {
-  const current = order.value
-  if (!current) return false
-  if (isStaticIPFulfillment(current.fulfillment)) return true
-  if (Array.isArray(current.children)) {
-    if (current.children.some((child: any) => isStaticIPFulfillment(child?.fulfillment))) return true
-  }
-  return orderItems.value.some(isStaticIPOrderItem)
-})
+const isStaticIPOrder = computed(() => isStaticIPOrderRecord(order.value, orderItems.value))
 </script>

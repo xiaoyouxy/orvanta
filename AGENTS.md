@@ -15,6 +15,7 @@
 - 动手前先读相关代码，沿真实调用链走一遍；修 bug 找根因，改共享函数前先查全部调用方。
 - **只做任务要求的改动**：不顺手重构、不改无关格式、不升级依赖、不新增依赖（确需新增先说明理由）。
 - 优先复用仓库里已有的模块、工具函数和组件，不要重复造轮子。
+- **代码自解释，克制写注释**：禁止写复述代码的函数体步骤旁白（如 `// 1. 校验参数`）、测试步骤编号注释、Vue 模板分区横幅（如 `<!-- Empty State -->`）和为未收口规避写法辩护的注释；仅保留导出契约 GoDoc 与外部依赖/平台硬约束说明（如 SQLite `MaxOpenConns=1` 死锁边界）。
 - 不确定的事实（接口、字段、配置项）去代码里查，不要猜，不要编造不存在的函数或路径。
 - 不要创建设计文档、审计报告、计划、AI 过程记录等文件提交进仓库；这类内容放在 PR 描述里。
 
@@ -100,4 +101,5 @@
 | 后端 / 后台 / 前台三语 i18n key、非空与占位符一致 | `internal/i18n/messages_test.go`、`frontend/admin/src/i18n/i18n.test.ts`、`frontend/user/tests/i18nParity.test.ts` |
 | Admin 运行时路径（禁拼 `/admin/` 前缀、原生跳转走 `adminUrl()`） | `frontend/admin/src/utils/adminBase.test.ts` |
 | 前端禁止新增空 `catch` 吞错（预期 404 走 `silentStatuses` + `err.statusCode`） | `frontend/admin/src/api/emptyCatchGuard.test.ts`、`frontend/user/tests/emptyCatchGuard.test.ts` |
+| 前台三套模板与视图禁止复制静态 IP 订单/交付判定逻辑 | `frontend/user/tests/staticIpTemplateGuard.test.ts`（统一复用 `frontend/user/src/utils/staticIp.ts`） |
 | 注释与代码自解释（判断类：不写复述步骤的旁白注释、Vue 模板分区横幅或为未收口接口辩护的规避注释） | 仅保留导出契约 GoDoc 与非显而易见的协议/安全不变量说明，其余经 `/no-comments` 审查清除 |

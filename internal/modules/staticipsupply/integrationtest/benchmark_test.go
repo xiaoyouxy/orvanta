@@ -213,6 +213,10 @@ func TestStaticIPSupplyPublicCatalog560SKUsPerfAndQueryCount(t *testing.T) {
 	p50 := durations[runs/2]
 	p95 := durations[(runs*95)/100]
 	t.Logf("560 SKUs / 1120 routes: sql_queries=%d p50=%s p95=%s", sqlCount, p50, p95)
+	if raceDetectorEnabled {
+		t.Logf("skipping 80ms P95 wall-clock budget under -race (p95=%s)", p95)
+		return
+	}
 	if p95 > 80*time.Millisecond {
 		t.Fatalf("P95 latency %s exceeds 80ms budget", p95)
 	}

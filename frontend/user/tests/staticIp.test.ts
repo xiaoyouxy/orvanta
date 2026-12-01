@@ -14,6 +14,9 @@ import {
   isInstanceRenewable,
   isProxyFormatProtocolMismatch,
   isStaticIPFulfillment,
+  isStaticIPFulfillmentContext,
+  isStaticIPOrderItem,
+  isStaticIPOrderRecord,
   maskProxyString,
   parseStaticIPDelivery,
   resolveBatchRenewEligibility,
@@ -379,4 +382,37 @@ test('3-locale i18n parity for staticIp namespace and personalCenter.tabs.static
       assert.ok((value as string).trim().length > 0, `${loc} ${key} must be non-empty`)
     }
   }
+})
+
+test('isStaticIPOrderItem recognizes purchase, renew, and bandwidth change snapshots', () => {
+  assert.equal(isStaticIPOrderItem(null), false)
+  assert.equal(isStaticIPOrderItem({ sku_snapshot: { spec_values: { plan: 'basic' } } }), false)
+  assert.equal(isStaticIPOrderItem({ sku_snapshot: { action: 'change_bandwidth' } }), true)
+  assert.equal(isStaticIPOrderItem({ sku_snapshot: { action: 'renew' } }), true)
+  assert.equal(isStaticIPOrderItem({ sku_snapshot: { instance_id: 9, next_spec_key: 'res:US:LAX:20m' } }), true)
+  assert.equal(isStaticIPOrderItem({ sku_snapshot: { renew_plan_id: 3 } }), true)
+  assert.equal(isStaticIPOrderItem({ sku_snapshot: { spec_values: { renew_spec_key: 'res:US:LAX:10m' } } }), true)
+  assert.equal(
+    isStaticIPOrderItem({
+      sku_snapshot: { spec_values: { country_code: 'US', city_code: 'LAX', duration_days: 30 } },
+    }),
+    true,
+  )
+})
+
+test('isStaticIPFulfillmentContext and isStaticIPOrderRecord inspect parent, children, and extra items', () => {
+  assert.equal(isStaticIPFulfillmentContext(null, [{ sku_snapshot: { action: 'change_bandwidth' } }]), true)
+  assert.equal(isStaticIPFulfillmentContext(null, [{ sku_snapshot: {} }]), false)
+  assert.equal(isStaticIPOrderRecord(null), false)
+  assert.equal(
+    isStaticIPOrderRecord({
+      children: [{ items: [{ sku_snapshot: { action: 'change_bandwidth' } }] }],
+    }),
+    true,
+  )
+  assert.equal(
+    isStaticIPOrderRecord({ items: [] }, [{ sku_snapshot: { renew_plan_id: 5 } }]),
+    true,
+  )
+  assert.equal(isStaticIPOrderRecord({ items: [{ sku_snapshot: { spec_values: { color: 'blue' } } }] }), false)
 })

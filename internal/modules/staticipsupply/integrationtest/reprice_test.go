@@ -906,6 +906,10 @@ func TestStaticIPSupplyReprice560SKUsSingleTxGate(t *testing.T) {
 		t.Fatalf("expected 560 SKUs, 560 renew plans, 560 paused backup routes, got %+v", res)
 	}
 	t.Logf("560 SKU + 560 RenewPlan + 560 backup pause single tx elapsed=%s", elapsed)
+	if raceDetectorEnabled {
+		t.Logf("skipping 500ms wall-clock gate under -race (elapsed=%s)", elapsed)
+		return
+	}
 	if elapsed > 500*time.Millisecond {
 		t.Fatalf("single 560-SKU reprice transaction took %s (> 500ms gate)", elapsed)
 	}
