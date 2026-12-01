@@ -3,37 +3,39 @@ package application
 import procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 
 type Options struct {
-	Repository            procurementcontract.Repository
-	Orders                procurementcontract.OrderRepository
-	ProductMappings       procurementcontract.ProductMappingReader
-	SKUMappings           procurementcontract.SKUMappingReader
-	Connections           procurementcontract.ConnectionProvider
-	Queue                 procurementcontract.Enqueuer
-	OrderLifecycle        procurementcontract.OrderLifecycle
-	DownstreamCallback    procurementcontract.DownstreamCallbackEnqueuer
-	BotNotifier           procurementcontract.BotFulfillmentNotifier
-	Notifications         procurementcontract.FailureNotifier
-	OperationResolver     procurementcontract.OperationResolver
-	FulfillmentHook       procurementcontract.FulfillmentHook
-	PurchaseRouteResolver procurementcontract.PurchaseRouteResolver
-	OrderRefund           procurementcontract.OrderRefundPort
+	Repository               procurementcontract.Repository
+	Orders                   procurementcontract.OrderRepository
+	ProductMappings          procurementcontract.ProductMappingReader
+	SKUMappings              procurementcontract.SKUMappingReader
+	Connections              procurementcontract.ConnectionProvider
+	Queue                    procurementcontract.Enqueuer
+	OrderLifecycle           procurementcontract.OrderLifecycle
+	DownstreamCallback       procurementcontract.DownstreamCallbackEnqueuer
+	BotNotifier              procurementcontract.BotFulfillmentNotifier
+	Notifications            procurementcontract.FailureNotifier
+	OperationResolver        procurementcontract.OperationResolver
+	FulfillmentHook          procurementcontract.FulfillmentHook
+	OperationTerminationHook procurementcontract.OperationTerminationHook
+	PurchaseRouteResolver    procurementcontract.PurchaseRouteResolver
+	OrderRefund              procurementcontract.OrderRefundPort
 }
 
 type Service struct {
-	procRepo              procurementcontract.Repository
-	orderRepo             procurementcontract.OrderRepository
-	mappingRepo           procurementcontract.ProductMappingReader
-	skuMapRepo            procurementcontract.SKUMappingReader
-	connections           procurementcontract.ConnectionProvider
-	queue                 procurementcontract.Enqueuer
-	orderLifecycle        procurementcontract.OrderLifecycle
-	downstreamCallback    procurementcontract.DownstreamCallbackEnqueuer
-	botNotifier           procurementcontract.BotFulfillmentNotifier
-	notifications         procurementcontract.FailureNotifier
-	operationResolver     procurementcontract.OperationResolver
-	fulfillmentHook       procurementcontract.FulfillmentHook
-	PurchaseRouteResolver procurementcontract.PurchaseRouteResolver
-	OrderRefund           procurementcontract.OrderRefundPort
+	procRepo                 procurementcontract.Repository
+	orderRepo                procurementcontract.OrderRepository
+	mappingRepo              procurementcontract.ProductMappingReader
+	skuMapRepo               procurementcontract.SKUMappingReader
+	connections              procurementcontract.ConnectionProvider
+	queue                    procurementcontract.Enqueuer
+	orderLifecycle           procurementcontract.OrderLifecycle
+	downstreamCallback       procurementcontract.DownstreamCallbackEnqueuer
+	botNotifier              procurementcontract.BotFulfillmentNotifier
+	notifications            procurementcontract.FailureNotifier
+	operationResolver        procurementcontract.OperationResolver
+	fulfillmentHook          procurementcontract.FulfillmentHook
+	operationTerminationHook procurementcontract.OperationTerminationHook
+	PurchaseRouteResolver    procurementcontract.PurchaseRouteResolver
+	OrderRefund              procurementcontract.OrderRefundPort
 }
 
 var _ procurementcontract.UseCase = (*Service)(nil)
@@ -46,6 +48,7 @@ func NewService(options Options) *Service {
 		orderLifecycle: options.OrderLifecycle, downstreamCallback: options.DownstreamCallback,
 		botNotifier: options.BotNotifier, notifications: options.Notifications,
 		operationResolver: options.OperationResolver, fulfillmentHook: options.FulfillmentHook,
-		PurchaseRouteResolver: options.PurchaseRouteResolver, OrderRefund: options.OrderRefund,
+		operationTerminationHook: options.OperationTerminationHook,
+		PurchaseRouteResolver:    options.PurchaseRouteResolver, OrderRefund: options.OrderRefund,
 	}
 }

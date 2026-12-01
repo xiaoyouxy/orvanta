@@ -1,6 +1,7 @@
 package orderadapter
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -147,10 +148,15 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 		UpdatedAt:          now,
 	}
 
+	actionType := strings.TrimSpace(cmd.ActionType)
+	if actionType == "" {
+		actionType = constants.ProcurementActionRenew
+	}
+
 	op := &domain.Operation{
 		UserID:              cmd.UserID,
 		ConnectionID:        cmd.ConnectionID,
-		ActionType:          constants.ProcurementActionRenew,
+		ActionType:          actionType,
 		RenewPlanID:         cmd.RenewPlanID,
 		ProviderPlanID:      cmd.ProviderPlanID,
 		DurationDays:        cmd.DurationDays,
@@ -161,12 +167,16 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 		TotalAmount:         cmd.TotalAmount,
 		Currency:            cmd.Currency,
 		Status:              constants.StaticIPOperationStatusPending,
+		ResultMeta:          cmd.ResultMeta,
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}
 
 	if err := a.store.CreateRenewOrderRecord(order, item, op); err != nil {
-		return nil, fmt.Errorf("%w: %v", staticipcontract.ErrRenewOrderCreateFailed, err)
+		if errors.Is(err, staticipcontract.ErrInstanceOperationPending) {
+			return nil, staticipcontract.ErrInstanceOperationPending
+		}
+		return nil, fmt.Errorf("%w: %w", staticipcontract.ErrRenewOrderCreateFailed, err)
 	}
 
 	if a.timeoutQueue != nil {

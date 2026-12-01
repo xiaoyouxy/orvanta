@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useDebounceFn } from '@vueuse/core'
 import { adminAPI } from '@/api/admin'
@@ -41,8 +42,10 @@ interface UpstreamRefundRecordRow {
 }
 
 type ProcurementOrderWithRelations = AdminProcurementOrder & {
+  action_type?: string
   connection?: { name?: string; id?: number; exchange_rate?: number }
   local_order?: LocalOrder
+  parent_order_no?: string
   currency?: string
   upstream_currency?: string
 }
@@ -294,6 +297,26 @@ const statusBadgeClass = (status: string) => {
     case 'canceled': return 'text-muted-foreground border-border bg-muted/30'
     default: return 'text-muted-foreground border-border bg-muted/30'
   }
+}
+
+const normalizeActionType = (actionType?: string) => {
+  const normalized = (actionType || '').trim().toLowerCase()
+  return normalized || 'purchase'
+}
+
+const actionBadgeClass = (actionType?: string) => {
+  switch (normalizeActionType(actionType)) {
+    case 'change_bandwidth': return 'text-indigo-700 border-indigo-200 bg-indigo-50'
+    case 'renew': return 'text-teal-700 border-teal-200 bg-teal-50'
+    default: return 'text-slate-700 border-slate-200 bg-slate-50'
+  }
+}
+
+const actionLabel = (actionType?: string) => {
+  const normalized = normalizeActionType(actionType)
+  const key = `procurement.actionType.${normalized}`
+  const translated = t(key)
+  return translated === key ? normalized : translated
 }
 
 const statusIcon = (status: string) => {
@@ -589,6 +612,13 @@ onMounted(() => {
                   <span class="break-words text-sm font-semibold text-foreground">{{ getOrderTitle(order) }}</span>
                   <span
                     class="inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                    :class="actionBadgeClass(order.action_type)"
+                    data-testid="procurement-action-badge"
+                  >
+                    {{ actionLabel(order.action_type) }}
+                  </span>
+                  <span
+                    class="inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium"
                     :class="statusBadgeClass(order.status)"
                   >
                     {{ t('procurement.status.' + order.status) }}
@@ -629,9 +659,26 @@ onMounted(() => {
           <div class="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs md:grid-cols-4 lg:grid-cols-6">
             <div>
               <span class="text-muted-foreground">{{ t('procurement.columns.localOrderNo') }}</span>
-              <div class="mt-0.5 break-all font-mono text-foreground">{{ order.local_order_no || '-' }}</div>
+              <div class="mt-0.5 break-all font-mono text-foreground">
+                <RouterLink
+                  v-if="order.local_order_no"
+                  :to="{ path: '/orders', query: { order_no: order.local_order_no } }"
+                  class="text-primary hover:underline"
+                  @click.stop
+                >
+                  {{ order.local_order_no }}
+                </RouterLink>
+                <span v-else>-</span>
+              </div>
               <div v-if="order.parent_order_no" class="mt-0.5 text-[10px] text-muted-foreground">
-                {{ t('procurement.columns.parentOrderNo') }}: <span class="font-mono">{{ order.parent_order_no }}</span>
+                {{ t('procurement.columns.parentOrderNo') }}:
+                <RouterLink
+                  :to="{ path: '/orders', query: { order_no: order.parent_order_no } }"
+                  class="font-mono text-primary hover:underline"
+                  @click.stop
+                >
+                  {{ order.parent_order_no }}
+                </RouterLink>
               </div>
             </div>
             <div>
@@ -698,6 +745,14 @@ onMounted(() => {
           <DialogTitle class="flex flex-wrap items-center gap-2">
             {{ t('procurement.detail.title') }}
             <span v-if="detailOrder" class="font-mono text-sm text-muted-foreground">#{{ detailOrder.id }}</span>
+            <span
+              v-if="detailOrder"
+              class="inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium"
+              :class="actionBadgeClass(detailOrder.action_type)"
+              data-testid="procurement-detail-action-badge"
+            >
+              {{ actionLabel(detailOrder.action_type) }}
+            </span>
           </DialogTitle>
         </DialogHeader>
 
@@ -724,9 +779,26 @@ onMounted(() => {
             <div class="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 md:grid-cols-3">
               <div>
                 <div class="text-xs text-muted-foreground">{{ t('procurement.columns.localOrderNo') }}</div>
-                <div class="mt-1 break-all text-sm font-mono font-medium">{{ detailOrder.local_order_no || '-' }}</div>
+                <div class="mt-1 break-all text-sm font-mono font-medium">
+                  <RouterLink
+                    v-if="detailOrder.local_order_no"
+                    :to="{ path: '/orders', query: { order_no: detailOrder.local_order_no } }"
+                    class="text-primary hover:underline"
+                    @click="closeDetail"
+                  >
+                    {{ detailOrder.local_order_no }}
+                  </RouterLink>
+                  <span v-else>-</span>
+                </div>
                 <div v-if="detailOrder.parent_order_no" class="mt-1 text-xs text-muted-foreground">
-                  {{ t('procurement.columns.parentOrderNo') }}: <span class="font-mono">{{ detailOrder.parent_order_no }}</span>
+                  {{ t('procurement.columns.parentOrderNo') }}:
+                  <RouterLink
+                    :to="{ path: '/orders', query: { order_no: detailOrder.parent_order_no } }"
+                    class="font-mono text-primary hover:underline"
+                    @click="closeDetail"
+                  >
+                    {{ detailOrder.parent_order_no }}
+                  </RouterLink>
                 </div>
               </div>
               <div>
@@ -740,6 +812,17 @@ onMounted(() => {
               <div>
                 <div class="text-xs text-muted-foreground">{{ t('procurement.detail.traceId') }}</div>
                 <div class="mt-1 text-sm font-mono text-muted-foreground break-all">{{ detailOrder.trace_id || '-' }}</div>
+              </div>
+              <div>
+                <div class="text-xs text-muted-foreground">{{ t('procurement.columns.actionType') }}</div>
+                <div class="mt-1">
+                  <span
+                    class="inline-flex rounded-full border px-2 py-0.5 text-xs font-medium"
+                    :class="actionBadgeClass(detailOrder.action_type)"
+                  >
+                    {{ actionLabel(detailOrder.action_type) }}
+                  </span>
+                </div>
               </div>
               <div>
                 <div class="text-xs text-muted-foreground">{{ t('procurement.detail.currency') }}</div>

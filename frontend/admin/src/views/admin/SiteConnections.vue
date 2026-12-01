@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
-import type { AdminSiteConnection } from '@/api/types'
+import type {
+  AdminSiteConnection,
+  AdminSiteConnectionPingResult,
+  AdminStaticIPPricingConfig,
+} from '@/api/types'
 import IdCell from '@/components/IdCell.vue'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogScrollContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -13,14 +18,20 @@ import ListPagination from '@/components/ListPagination.vue'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { getLocalizedText } from '@/utils/format'
-import { CONNECTION_PROTOCOLS, supportsCategoryMarkups } from '@/utils/staticIp'
+import { CONNECTION_PROTOCOLS, isStaticProxyProtocol, supportsCategoryMarkups } from '@/utils/staticIp'
 import { confirmAction } from '@/utils/confirm'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import { useFormValidation, rules } from '@/composables/useFormValidation'
 
+interface DurationMultiplierRow {
+  days: string
+  multiplier: string
+}
+
 const { t } = useI18n()
 const loading = ref(true)
 const connections = ref<AdminSiteConnection[]>([])
+const pingResults = reactive<Record<number, AdminSiteConnectionPingResult>>({})
 const pagination = reactive({
   page: 1,
   page_size: 20,
@@ -48,8 +59,164 @@ const form = reactive({
   allow_new_purchase: true,
   allow_renew: true,
 })
+const pricingForm = reactive({
+  min_margin_percent: '',
+  base_bandwidth_mbps: '',
+  bandwidth_step_mbps: '',
+  bandwidth_step_upstream_price: '',
+  duration_multipliers: [] as DurationMultiplierRow[],
+})
+const pricingErrors = reactive<Record<string, string>>({})
+let preservedExtraConfig: Record<string, unknown> = {}
+
 const reapplyingId = ref<number | null>(null)
 const showCategoryMarkups = computed(() => supportsCategoryMarkups(form.protocol))
+const showStaticIpPricing = computed(() => isStaticProxyProtocol(form.protocol))
+
+const clearPricingErrors = () => {
+  for (const key of Object.keys(pricingErrors)) {
+    pricingErrors[key] = ''
+  }
+}
+
+const resetStaticIpPricing = (extraConfig?: Record<string, unknown> | null) => {
+  const base: Record<string, unknown> = {}
+  if (extraConfig && typeof extraConfig === 'object' && !Array.isArray(extraConfig)) {
+    for (const [key, value] of Object.entries(extraConfig)) {
+      if (key !== 'static_ip_pricing') {
+        base[key] = value
+      }
+    }
+  }
+  preservedExtraConfig = base
+
+  const rawPricing =
+    extraConfig && typeof extraConfig === 'object' && !Array.isArray(extraConfig)
+      ? extraConfig.static_ip_pricing
+      : null
+  const pricing =
+    rawPricing && typeof rawPricing === 'object' && !Array.isArray(rawPricing)
+      ? (rawPricing as Record<string, unknown>)
+      : null
+
+  const stringifyNum = (v: unknown) => (v === null || v === undefined ? '' : String(v))
+  pricingForm.min_margin_percent = stringifyNum(pricing?.min_margin_percent)
+  pricingForm.base_bandwidth_mbps = stringifyNum(pricing?.base_bandwidth_mbps)
+  pricingForm.bandwidth_step_mbps = stringifyNum(pricing?.bandwidth_step_mbps)
+  pricingForm.bandwidth_step_upstream_price = stringifyNum(pricing?.bandwidth_step_upstream_price)
+
+  const rows: DurationMultiplierRow[] = []
+  const rawMults = pricing?.duration_multipliers
+  if (rawMults && typeof rawMults === 'object' && !Array.isArray(rawMults)) {
+    const entries = Object.entries(rawMults as Record<string, unknown>).sort(
+      (a, b) => Number(a[0]) - Number(b[0]),
+    )
+    for (const [days, mult] of entries) {
+      rows.push({ days: String(days), multiplier: stringifyNum(mult) })
+    }
+  }
+  pricingForm.duration_multipliers = rows
+  clearPricingErrors()
+}
+
+const addDurationMultiplierRow = () => {
+  pricingForm.duration_multipliers.push({ days: '', multiplier: '' })
+  pricingErrors.duration_multipliers = ''
+}
+
+const removeDurationMultiplierRow = (index: number) => {
+  pricingForm.duration_multipliers.splice(index, 1)
+  pricingErrors.duration_multipliers = ''
+}
+
+const parseStrictDecimal = (raw: string): number | null => {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const n = Number(trimmed)
+  return Number.isFinite(n) ? n : null
+}
+
+const validateAndBuildStaticIpPricing = (): {
+  valid: boolean
+  pricing?: AdminStaticIPPricingConfig
+} => {
+  clearPricingErrors()
+  if (!showStaticIpPricing.value) {
+    return { valid: true }
+  }
+
+  let valid = true
+  const pricing: AdminStaticIPPricingConfig = {}
+
+  if (pricingForm.min_margin_percent.trim() !== '') {
+    const n = parseStrictDecimal(pricingForm.min_margin_percent)
+    if (n === null || n < 0) {
+      pricingErrors.min_margin_percent = t('siteConnections.form.invalidMinMargin')
+      valid = false
+    } else {
+      pricing.min_margin_percent = n
+    }
+  }
+
+  if (pricingForm.base_bandwidth_mbps.trim() !== '') {
+    const trimmed = pricingForm.base_bandwidth_mbps.trim()
+    if (!/^[1-9]\d*$/.test(trimmed)) {
+      pricingErrors.base_bandwidth_mbps = t('siteConnections.form.invalidBaseBandwidth')
+      valid = false
+    } else {
+      pricing.base_bandwidth_mbps = Number(trimmed)
+    }
+  }
+
+  if (pricingForm.bandwidth_step_mbps.trim() !== '') {
+    const trimmed = pricingForm.bandwidth_step_mbps.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      pricingErrors.bandwidth_step_mbps = t('siteConnections.form.invalidBandwidthStep')
+      valid = false
+    } else {
+      pricing.bandwidth_step_mbps = Number(trimmed)
+    }
+  }
+
+  if (pricingForm.bandwidth_step_upstream_price.trim() !== '') {
+    const n = parseStrictDecimal(pricingForm.bandwidth_step_upstream_price)
+    if (n === null || n < 0) {
+      pricingErrors.bandwidth_step_upstream_price = t('siteConnections.form.invalidBandwidthStepPrice')
+      valid = false
+    } else {
+      pricing.bandwidth_step_upstream_price = n
+    }
+  }
+
+  const multipliers: Record<string, number> = {}
+  const seenDays = new Set<string>()
+  for (const row of pricingForm.duration_multipliers) {
+    const daysText = String(row.days ?? '').trim()
+    const multText = String(row.multiplier ?? '').trim()
+    if (!daysText && !multText) continue
+    if (!/^[1-9]\d*$/.test(daysText) || seenDays.has(daysText)) {
+      pricingErrors.duration_multipliers = t('siteConnections.form.invalidDurationMultiplier')
+      valid = false
+      continue
+    }
+    const mult = parseStrictDecimal(multText)
+    if (mult === null || mult <= 0) {
+      pricingErrors.duration_multipliers = t('siteConnections.form.invalidDurationMultiplier')
+      valid = false
+      continue
+    }
+    seenDays.add(daysText)
+    multipliers[daysText] = mult
+  }
+  if (Object.keys(multipliers).length > 0) {
+    pricing.duration_multipliers = multipliers
+  }
+
+  return {
+    valid,
+    pricing: Object.keys(pricing).length > 0 ? pricing : undefined,
+  }
+}
 
 // 按上游分类加价：键为上游分类 ID，值为输入框内容（空表示沿用默认加价）
 interface UpstreamCategoryItem {
@@ -118,6 +285,14 @@ const siteConnectionSchema = {
   name: [rules.required()],
   base_url: [rules.required(), rules.url()],
   api_key: [rules.required()],
+  api_secret: [
+    (value: unknown) => {
+      if (!isEditing.value && String(value ?? '').trim() === '') {
+        return t('siteConnections.form.apiSecretRequired')
+      }
+      return true
+    },
+  ],
 }
 const { errors, validate, clearErrors } = useFormValidation(siteConnectionSchema)
 
@@ -174,6 +349,7 @@ const resetForm = () => {
     allow_renew: true,
   })
   resetCategoryMarkups()
+  resetStaticIpPricing(null)
 }
 
 const openCreateModal = () => {
@@ -187,6 +363,7 @@ const openCreateModal = () => {
 const openEditModal = (conn: AdminSiteConnection) => {
   isEditing.value = true
   editingId.value = conn.id
+  clearErrors()
   Object.assign(form, {
     name: conn.name || '',
     base_url: conn.base_url || '',
@@ -215,6 +392,7 @@ const openEditModal = (conn: AdminSiteConnection) => {
     allow_renew: conn.allow_renew !== false,
   })
   resetCategoryMarkups(conn.category_markups)
+  resetStaticIpPricing(conn.extra_config)
   pricingSnapshot = pricingKey(buildPayload())
   showModal.value = true
 }
@@ -222,14 +400,19 @@ const openEditModal = (conn: AdminSiteConnection) => {
 const closeModal = () => {
   showModal.value = false
   clearErrors()
+  clearPricingErrors()
 }
 
-const buildPayload = () => {
+const buildPayload = (staticIpPricing?: AdminStaticIPPricingConfig) => {
   const intervals = form.retry_intervals
     .split(',')
     .map((s: string) => Number(s.trim()))
     .filter((n: number) => !Number.isNaN(n) && n > 0)
-  return {
+  const extraConfig: Record<string, unknown> = { ...preservedExtraConfig }
+  if (showStaticIpPricing.value && staticIpPricing && Object.keys(staticIpPricing).length > 0) {
+    extraConfig.static_ip_pricing = staticIpPricing
+  }
+  const payload: Record<string, unknown> = {
     name: form.name,
     base_url: form.base_url,
     api_key: form.api_key,
@@ -246,6 +429,10 @@ const buildPayload = () => {
     allow_renew: Boolean(form.allow_renew),
     category_markups: supportsCategoryMarkups(form.protocol) ? buildCategoryMarkups() : {},
   }
+  if (showStaticIpPricing.value || Object.keys(extraConfig).length > 0) {
+    payload.extra_config = extraConfig
+  }
+  return payload
 }
 
 // 空输入表示沿用默认加价，不写入；始终提交对象（可为空）以便清空已有配置。
@@ -277,29 +464,29 @@ const pricingKey = (p: ReturnType<typeof buildPayload>) =>
   JSON.stringify([p.exchange_rate, p.price_markup_percent, p.price_rounding_mode, p.category_markups])
 
 const handleSubmit = async () => {
-  if (!validate({ ...form } as Record<string, unknown>)) return
+  const baseValid = validate({ ...form } as Record<string, unknown>)
+  const pricingResult = validateAndBuildStaticIpPricing()
+  if (!baseValid || !pricingResult.valid) return
   try {
-    const payload = buildPayload()
+    const payload = buildPayload(pricingResult.pricing)
     let savedId = editingId.value
     if (isEditing.value && editingId.value) {
-      await adminAPI.updateSiteConnection(editingId.value, payload)
+      await adminAPI.updateSiteConnection(editingId.value, payload as Partial<AdminSiteConnection>)
     } else {
-      const res = await adminAPI.createSiteConnection(payload)
+      const res = await adminAPI.createSiteConnection(payload as Partial<AdminSiteConnection>)
       savedId = (res.data?.data as { id?: number } | undefined)?.id ?? null
     }
     closeModal()
     fetchConnections(isEditing.value ? pagination.page : 1)
 
-    // 保存时后端只按本地已知分类 ID 重算，继承父分类、分类未配置和分类 ID 还是 0 的
-    // 旧映射会被跳过。这里补一次完整重算（会拉分类树），否则页面显示成功但价格没变。
     const pricingChanged = !isEditing.value || pricingKey(payload) !== pricingSnapshot
-    if (savedId && pricingChanged && Object.keys(payload.category_markups ?? {}).length > 0) {
+    const categoryMarkups = (payload.category_markups ?? {}) as Record<string, number>
+    if (savedId && pricingChanged && Object.keys(categoryMarkups).length > 0) {
       try {
         const res = await adminAPI.reapplyConnectionMarkup(savedId)
         const count = (res.data?.data as { updated_products?: number } | undefined)?.updated_products ?? 0
         notifySuccess(t('siteConnections.reapplyMarkup.success', { count }))
       } catch (err: any) {
-        // 连接本身已保存成功，这里只提示重算失败，避免让人以为保存没生效。
         notifyError(t('siteConnections.reapplyMarkup.autoFailed') + ': ' + (err?.response?.data?.message || err?.message || ''))
       }
     } else {
@@ -310,14 +497,35 @@ const handleSubmit = async () => {
   }
 }
 
+const formatPingBalance = (result?: AdminSiteConnectionPingResult | null) => {
+  if (!result?.balance) return ''
+  return [result.balance, result.currency].filter(Boolean).join(' ').trim()
+}
+
 const handlePing = async (conn: AdminSiteConnection) => {
   pingingId.value = conn.id
   try {
-    await adminAPI.pingSiteConnection(conn.id)
-    notifySuccess(t('siteConnections.ping.success'))
+    const res = await adminAPI.pingSiteConnection(conn.id)
+    const result = (res.data?.data || null) as AdminSiteConnectionPingResult | null
+    if (result) {
+      pingResults[conn.id] = result
+    }
+    const balance = formatPingBalance(result)
+    const siteName = String(result?.site_name || '').trim()
+    if (siteName && balance) {
+      notifySuccess(t('siteConnections.ping.successWithSiteAndBalance', { site: siteName, balance }))
+    } else if (balance) {
+      notifySuccess(t('siteConnections.ping.successWithBalance', { balance }))
+    } else if (siteName) {
+      notifySuccess(t('siteConnections.ping.successWithSite', { site: siteName }))
+    } else {
+      notifySuccess(t('siteConnections.ping.success'))
+    }
     fetchConnections(pagination.page)
   } catch (err: any) {
+    delete pingResults[conn.id]
     notifyError(t('siteConnections.ping.failed') + ': ' + (err?.response?.data?.message || err?.message || ''))
+    fetchConnections(pagination.page)
   } finally {
     pingingId.value = null
   }
@@ -404,8 +612,8 @@ onMounted(() => {
       <Button class="w-full sm:w-auto" @click="openCreateModal">{{ t('siteConnections.createButton') }}</Button>
     </div>
 
-    <div class="rounded-xl border border-border bg-card overflow-x-auto">
-      <Table class="min-w-[900px]">
+    <div tabindex="0" role="region" :aria-label="t('siteConnections.title')" class="rounded-xl border border-border bg-card overflow-x-auto">
+      <Table class="min-w-[960px]">
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
           <TableRow>
             <TableHead class="px-6 py-3">{{ t('siteConnections.columns.id') }}</TableHead>
@@ -414,7 +622,7 @@ onMounted(() => {
             <TableHead class="min-w-[80px] px-6 py-3">{{ t('siteConnections.columns.protocol') }}</TableHead>
             <TableHead class="min-w-[140px] px-6 py-3">{{ t('siteConnections.columns.policies') }}</TableHead>
             <TableHead class="min-w-[80px] px-6 py-3">{{ t('siteConnections.columns.markup') }}</TableHead>
-            <TableHead class="min-w-[90px] px-6 py-3">{{ t('siteConnections.columns.status') }}</TableHead>
+            <TableHead class="min-w-[140px] px-6 py-3">{{ t('siteConnections.columns.status') }}</TableHead>
             <TableHead class="min-w-[80px] px-6 py-3">{{ t('siteConnections.columns.lastPing') }}</TableHead>
             <TableHead class="min-w-[200px] px-6 py-3 text-right">{{ t('siteConnections.columns.actions') }}</TableHead>
           </TableRow>
@@ -457,28 +665,70 @@ onMounted(() => {
               </span>
               <span v-else class="text-muted-foreground">-</span>
             </TableCell>
-            <TableCell class="min-w-[90px] px-6 py-4">
-              <span
-                class="inline-flex rounded-full border px-2.5 py-1 text-xs"
-                :class="statusBadgeClass(conn.status)"
-              >
-                {{ statusLabel(conn.status) }}
-              </span>
+            <TableCell class="min-w-[160px] px-6 py-4">
+              <div class="flex flex-col items-start gap-1.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span
+                    class="inline-flex whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs"
+                    :class="statusBadgeClass(conn.status)"
+                  >
+                    {{ statusLabel(conn.status) }}
+                  </span>
+                  <span
+                    v-if="conn.last_ping_at"
+                    :data-testid="`connection-ping-badge-${conn.id}`"
+                    class="inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                    :class="conn.last_ping_ok ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300' : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300'"
+                  >
+                    {{ conn.last_ping_ok ? t('siteConnections.ping.ok') : t('siteConnections.ping.fail') }}
+                  </span>
+                  <span
+                    v-else
+                    :data-testid="`connection-ping-badge-${conn.id}`"
+                    class="inline-flex whitespace-nowrap rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
+                  >
+                    {{ t('siteConnections.ping.never') }}
+                  </span>
+                </div>
+                <div
+                  v-if="formatPingBalance(pingResults[conn.id])"
+                  :data-testid="`connection-ping-balance-${conn.id}`"
+                  class="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[11px] text-sky-700 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                >
+                  <span>{{ t('siteConnections.ping.balanceLabel') }}:</span>
+                  <span class="font-semibold">{{ formatPingBalance(pingResults[conn.id]) }}</span>
+                </div>
+                <div
+                  v-if="pingResults[conn.id]?.site_name"
+                  class="whitespace-nowrap text-[11px] text-muted-foreground"
+                >
+                  {{ pingResults[conn.id]?.site_name }}
+                </div>
+              </div>
             </TableCell>
             <TableCell class="min-w-[80px] px-6 py-4 text-xs text-muted-foreground">{{ formatTime(conn.last_ping_at) }}</TableCell>
             <TableCell class="min-w-[160px] px-6 py-4 text-right">
               <div class="flex flex-wrap items-center justify-end gap-2">
-                <Button size="sm" variant="outline" @click="openEditModal(conn)">{{ t('admin.common.edit') }}</Button>
+                <Button size="sm" variant="outline" :data-testid="`edit-connection-btn-${conn.id}`" @click="openEditModal(conn)">{{ t('admin.common.edit') }}</Button>
                 <Button
                   size="sm"
                   variant="outline"
+                  :data-testid="`ping-connection-btn-${conn.id}`"
                   :disabled="pingingId === conn.id"
                   @click="handlePing(conn)"
                 >
                   {{ pingingId === conn.id ? t('siteConnections.ping.loading') : 'Ping' }}
                 </Button>
+                <RouterLink
+                  v-if="isStaticProxyProtocol(conn.protocol)"
+                  to="/static-ip-supply"
+                  :data-testid="`supply-link-btn-${conn.id}`"
+                  :class="buttonVariants({ variant: 'outline', size: 'sm' })"
+                >
+                  {{ t('siteConnections.actions.manageStaticIpSupply') }}
+                </RouterLink>
                 <Button
-                  v-if="(conn.price_markup_percent && Number(conn.price_markup_percent) !== 0) || (conn.exchange_rate != null && Number(conn.exchange_rate) !== 1)"
+                  v-else-if="(conn.price_markup_percent && Number(conn.price_markup_percent) !== 0) || (conn.exchange_rate != null && Number(conn.exchange_rate) !== 1)"
                   size="sm"
                   variant="outline"
                   :disabled="reapplyingId === conn.id"
@@ -516,23 +766,36 @@ onMounted(() => {
         <form class="space-y-6" @submit.prevent="handleSubmit">
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div class="md:col-span-2">
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.name') }}</label>
-              <Input v-model="form.name" required :placeholder="t('siteConnections.form.namePlaceholder')" />
+              <label for="conn-name" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.name') }}</label>
+              <Input id="conn-name" v-model="form.name" required :aria-invalid="Boolean(errors.name)" :placeholder="t('siteConnections.form.namePlaceholder')" @input="errors.name = ''" />
               <p v-if="errors.name" class="text-xs text-destructive mt-1">{{ errors.name }}</p>
             </div>
             <div class="md:col-span-2">
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.baseUrl') }}</label>
-              <Input v-model="form.base_url" required :placeholder="t('siteConnections.form.baseUrlPlaceholder')" />
+              <label for="conn-base-url" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.baseUrl') }}</label>
+              <Input id="conn-base-url" v-model="form.base_url" required :aria-invalid="Boolean(errors.base_url)" :placeholder="t('siteConnections.form.baseUrlPlaceholder')" @input="errors.base_url = ''" />
               <p v-if="errors.base_url" class="text-xs text-destructive mt-1">{{ errors.base_url }}</p>
             </div>
             <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.apiKey') }}</label>
-              <Input v-model="form.api_key" :placeholder="t('siteConnections.form.apiKeyPlaceholder')" />
+              <label for="conn-api-key" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.apiKey') }}</label>
+              <Input id="conn-api-key" v-model="form.api_key" required :aria-invalid="Boolean(errors.api_key)" :placeholder="t('siteConnections.form.apiKeyPlaceholder')" @input="errors.api_key = ''" />
               <p v-if="errors.api_key" class="text-xs text-destructive mt-1">{{ errors.api_key }}</p>
             </div>
             <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.apiSecret') }}</label>
-              <Input v-model="form.api_secret" type="password" :placeholder="t('siteConnections.form.apiSecretPlaceholder')" />
+              <label for="conn-api-secret" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                {{ t('siteConnections.form.apiSecret') }}
+                <span v-if="!isEditing" aria-hidden="true" class="text-destructive">*</span>
+              </label>
+              <Input
+                id="conn-api-secret"
+                v-model="form.api_secret"
+                type="password"
+                autocomplete="new-password"
+                :required="!isEditing"
+                :aria-invalid="Boolean(errors.api_secret)"
+                :placeholder="isEditing ? t('siteConnections.form.apiSecretEditPlaceholder') : t('siteConnections.form.apiSecretPlaceholder')"
+                @input="errors.api_secret = ''"
+              />
+              <p v-if="errors.api_secret" class="text-xs text-destructive mt-1">{{ errors.api_secret }}</p>
             </div>
             <div>
               <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.protocol') }}</label>
@@ -630,6 +893,139 @@ onMounted(() => {
                   </SelectContent>
                 </Select>
                 <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.autoSyncPriceHint') }}</p>
+              </div>
+            </div>
+
+            <div v-if="showStaticIpPricing" class="mt-5 border-t border-border pt-4" data-testid="static-ip-pricing-section">
+              <h4 class="text-sm font-medium text-foreground">{{ t('siteConnections.form.staticIpPricingSection') }}</h4>
+              <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.staticIpPricingHint') }}</p>
+              <div class="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label for="pricing-min-margin" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.form.minMarginPercent') }}
+                  </label>
+                  <Input
+                    id="pricing-min-margin"
+                    v-model="pricingForm.min_margin_percent"
+                    type="text"
+                    inputmode="decimal"
+                    data-testid="pricing-min-margin-input"
+                    :aria-invalid="Boolean(pricingErrors.min_margin_percent)"
+                    placeholder="20"
+                    @input="pricingErrors.min_margin_percent = ''"
+                  />
+                  <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.minMarginPercentHint') }}</p>
+                  <p v-if="pricingErrors.min_margin_percent" class="mt-1 text-xs text-destructive">{{ pricingErrors.min_margin_percent }}</p>
+                </div>
+                <div>
+                  <label for="pricing-base-bw" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.form.baseBandwidthMbps') }}
+                  </label>
+                  <Input
+                    id="pricing-base-bw"
+                    v-model="pricingForm.base_bandwidth_mbps"
+                    type="text"
+                    inputmode="numeric"
+                    data-testid="pricing-base-bw-input"
+                    :aria-invalid="Boolean(pricingErrors.base_bandwidth_mbps)"
+                    placeholder="10"
+                    @input="pricingErrors.base_bandwidth_mbps = ''"
+                  />
+                  <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.baseBandwidthMbpsHint') }}</p>
+                  <p v-if="pricingErrors.base_bandwidth_mbps" class="mt-1 text-xs text-destructive">{{ pricingErrors.base_bandwidth_mbps }}</p>
+                </div>
+                <div>
+                  <label for="pricing-step-bw" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.form.bandwidthStepMbps') }}
+                  </label>
+                  <Input
+                    id="pricing-step-bw"
+                    v-model="pricingForm.bandwidth_step_mbps"
+                    type="text"
+                    inputmode="numeric"
+                    data-testid="pricing-step-bw-input"
+                    :aria-invalid="Boolean(pricingErrors.bandwidth_step_mbps)"
+                    placeholder="5"
+                    @input="pricingErrors.bandwidth_step_mbps = ''"
+                  />
+                  <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.bandwidthStepMbpsHint') }}</p>
+                  <p v-if="pricingErrors.bandwidth_step_mbps" class="mt-1 text-xs text-destructive">{{ pricingErrors.bandwidth_step_mbps }}</p>
+                </div>
+                <div>
+                  <label for="pricing-step-price" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.form.bandwidthStepUpstreamPrice') }}
+                  </label>
+                  <Input
+                    id="pricing-step-price"
+                    v-model="pricingForm.bandwidth_step_upstream_price"
+                    type="text"
+                    inputmode="decimal"
+                    data-testid="pricing-step-price-input"
+                    :aria-invalid="Boolean(pricingErrors.bandwidth_step_upstream_price)"
+                    placeholder="2.5"
+                    @input="pricingErrors.bandwidth_step_upstream_price = ''"
+                  />
+                  <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.bandwidthStepUpstreamPriceHint') }}</p>
+                  <p v-if="pricingErrors.bandwidth_step_upstream_price" class="mt-1 text-xs text-destructive">{{ pricingErrors.bandwidth_step_upstream_price }}</p>
+                </div>
+              </div>
+
+              <div class="mt-4">
+                <div class="flex items-center justify-between gap-2">
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.form.durationMultipliers') }}
+                  </label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 text-xs"
+                    data-testid="add-duration-multiplier-btn"
+                    @click="addDurationMultiplierRow"
+                  >
+                    {{ t('siteConnections.form.addDurationMultiplier') }}
+                  </Button>
+                </div>
+                <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.durationMultipliersHint') }}</p>
+                <div v-if="pricingForm.duration_multipliers.length > 0" class="mt-2 space-y-2">
+                  <div
+                    v-for="(row, idx) in pricingForm.duration_multipliers"
+                    :key="idx"
+                    class="flex items-center gap-2"
+                  >
+                    <Input
+                      v-model="row.days"
+                      type="text"
+                      inputmode="numeric"
+                      class="w-32"
+                      :data-testid="`pricing-multiplier-days-${idx}`"
+                      :placeholder="t('siteConnections.form.durationDaysPlaceholder')"
+                      @input="pricingErrors.duration_multipliers = ''"
+                    />
+                    <Input
+                      v-model="row.multiplier"
+                      type="text"
+                      inputmode="decimal"
+                      class="flex-1"
+                      :data-testid="`pricing-multiplier-value-${idx}`"
+                      :placeholder="t('siteConnections.form.durationMultiplierPlaceholder')"
+                      @input="pricingErrors.duration_multipliers = ''"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      class="h-9 shrink-0 text-xs"
+                      :data-testid="`remove-duration-multiplier-btn-${idx}`"
+                      @click="removeDurationMultiplierRow(idx)"
+                    >
+                      {{ t('siteConnections.form.removeDurationMultiplier') }}
+                    </Button>
+                  </div>
+                </div>
+                <p v-if="pricingErrors.duration_multipliers" class="mt-1 text-xs text-destructive">
+                  {{ pricingErrors.duration_multipliers }}
+                </p>
               </div>
             </div>
 

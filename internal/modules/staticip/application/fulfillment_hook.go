@@ -28,6 +28,9 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 	if actionType == constants.ProcurementActionRenew {
 		return s.onRenewProcurementFulfilled(procOrder, fulfillment)
 	}
+	if actionType == constants.ProcurementActionChangeBandwidth {
+		return s.onChangeBandwidthProcurementFulfilled(procOrder, fulfillment)
+	}
 
 	if fulfillment == nil || len(fulfillment.DeliveryData) == 0 {
 		return nil
@@ -95,7 +98,6 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 	}
 
 	upstreamOrderNo := strings.TrimSpace(procOrder.UpstreamOrderNo)
-	renewCutoffMinutes := upstream.ProtocolCapabilities(providerProtocol).RenewCutoffMinutes
 
 	now := time.Now()
 	instances := make([]*domain.Instance, 0, len(items))
@@ -118,11 +120,7 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 		}
 		isSpecialOffer := item.IsSpecialOffer || fallbackSpec.IsSpecialOffer
 
-		var renewCutoffAt *time.Time
-		if item.ExpireAt.Time != nil && !item.ExpireAt.Time.IsZero() && renewCutoffMinutes > 0 {
-			cutoff := item.ExpireAt.Time.UTC().Add(-time.Duration(renewCutoffMinutes) * time.Minute)
-			renewCutoffAt = &cutoff
-		}
+		renewCutoffAt := computeRenewCutoffAt(item.ExpireAt.Time, providerProtocol)
 		username := strings.TrimSpace(item.Username)
 		password := strings.TrimSpace(item.Password)
 		authMode := firstNonEmpty(
@@ -373,6 +371,230 @@ func (s *Service) onRenewProcurementFulfilled(procOrder *procurementdomain.Order
 	return err
 }
 
+func (s *Service) onChangeBandwidthProcurementFulfilled(procOrder *procurementdomain.Order, fulfillment *procurementcontract.Fulfillment) error {
+	if s.operations == nil {
+		return nil
+	}
+	op, err := s.operations.GetByOrderID(procOrder.LocalOrderID)
+	if err != nil {
+		return fmt.Errorf("load static ip bandwidth change operation for order %d: %w", procOrder.LocalOrderID, err)
+	}
+	if op == nil {
+		return nil
+	}
+
+	upstreamItemsByExt := make(map[string]deliveryStaticIPItem)
+	if fulfillment != nil && len(fulfillment.DeliveryData) > 0 {
+		parsedItems, parseErr := parseDeliveryStaticIPItems(fulfillment.DeliveryData["items"])
+		if parseErr != nil {
+			return fmt.Errorf("parse static ip bandwidth fulfillment items: %w", parseErr)
+		}
+		for _, item := range parsedItems {
+			if extID := strings.TrimSpace(item.ExternalInstanceID); extID != "" {
+				upstreamItemsByExt[extID] = item
+			}
+		}
+	}
+
+	instances, err := s.instances.ListByIDs([]uint(op.TargetInstanceIDs))
+	if err != nil {
+		return fmt.Errorf("load target instances for bandwidth operation %d: %w", op.ID, err)
+	}
+	instByID := make(map[uint]domain.Instance, len(instances))
+	for _, inst := range instances {
+		instByID[inst.ID] = inst
+	}
+
+	completedAt := time.Now().UTC()
+	if fulfillment != nil && fulfillment.DeliveredAt != nil && !fulfillment.DeliveredAt.IsZero() {
+		completedAt = fulfillment.DeliveredAt.UTC()
+	}
+
+	previousMbps := readSpecInt(op.ResultMeta, "previous_mbps")
+	if previousMbps <= 0 {
+		previousMbps = readSpecInt(procOrder.UpstreamSpec, "previous_mbps")
+	}
+	targetMbps := readSpecInt(op.ResultMeta, "target_mbps")
+	if targetMbps <= 0 {
+		targetMbps = readSpecInt(procOrder.UpstreamSpec, "target_mbps")
+	}
+	nextSpecKey := readSpecString(op.ResultMeta, "next_spec_key")
+	if nextSpecKey == "" {
+		nextSpecKey = readSpecString(procOrder.UpstreamSpec, "next_spec_key")
+	}
+
+	var primaryInstID uint
+	var primaryExtID string
+	var previousSpecKey string
+	receiptItems := make([]jsonmap.JSON, 0, len(op.TargetInstanceIDs))
+	structuredItems := make([]jsonmap.JSON, 0, len(op.TargetInstanceIDs))
+	entries := make([]jsonmap.JSON, 0, len(op.TargetInstanceIDs))
+	payloadLines := make([]string, 0, len(op.TargetInstanceIDs))
+
+	for idx, instID := range op.TargetInstanceIDs {
+		inst, ok := instByID[instID]
+		if !ok {
+			continue
+		}
+		if primaryInstID == 0 {
+			primaryInstID = inst.ID
+			primaryExtID = inst.ExternalInstanceID
+			previousSpecKey = inst.SpecKey
+		}
+		remote, hasRemote := upstreamItemsByExt[strings.TrimSpace(inst.ExternalInstanceID)]
+		itemPrevMbps := previousMbps
+		if itemPrevMbps <= 0 {
+			itemPrevMbps = inst.Mbps
+		}
+		if previousMbps <= 0 {
+			previousMbps = itemPrevMbps
+		}
+		itemTargetMbps := targetMbps
+		if itemTargetMbps <= 0 && hasRemote && remote.Mbps > 0 {
+			itemTargetMbps = remote.Mbps
+		}
+		if targetMbps <= 0 {
+			targetMbps = itemTargetMbps
+		}
+		itemNextSpec := nextSpecKey
+		if itemNextSpec == "" && itemTargetMbps > 0 {
+			itemNextSpec = domain.BuildMigratedSpecKey(inst.SpecKey, itemTargetMbps)
+		}
+		if nextSpecKey == "" {
+			nextSpecKey = itemNextSpec
+		}
+
+		host := inst.Host
+		exitIP := inst.ExitIP
+		port := inst.Port
+		username := inst.Username
+		password := inst.Password
+		protocol := inst.Protocol
+		status := inst.Status
+		if status == "" {
+			status = constants.StaticIPStatusActive
+		}
+		expireStr := ""
+		if inst.ExpireAt != nil {
+			expireStr = inst.ExpireAt.UTC().Format(time.RFC3339)
+		}
+		if hasRemote {
+			host = firstNonEmpty(remote.Host, host)
+			exitIP = firstNonEmpty(remote.ExitIP, exitIP)
+			port = firstNonEmpty(remote.Port, port)
+			username = firstNonEmpty(remote.Username, username)
+			password = firstNonEmpty(remote.Password, password)
+			protocol = firstNonEmpty(remote.Protocol, protocol)
+			status = firstNonEmpty(remote.Status, status)
+			if remote.ExpireAt.Time != nil && !remote.ExpireAt.Time.IsZero() {
+				expireStr = remote.ExpireAt.Time.UTC().Format(time.RFC3339)
+			}
+		}
+
+		receiptItems = append(receiptItems, jsonmap.JSON{
+			"instance_id":          inst.ID,
+			"external_instance_id": inst.ExternalInstanceID,
+			"host":                 host,
+			"exit_ip":              exitIP,
+			"port":                 port,
+			"previous_mbps":        itemPrevMbps,
+			"new_mbps":             itemTargetMbps,
+			"previous_spec_key":    inst.SpecKey,
+			"next_spec_key":        itemNextSpec,
+			"status":               status,
+		})
+		structuredItems = append(structuredItems, jsonmap.JSON{
+			"instance_id":          inst.ID,
+			"external_instance_id": inst.ExternalInstanceID,
+			"proxy_type":           inst.ProxyType,
+			"area_code":            inst.AreaCode,
+			"country_code":         inst.CountryCode,
+			"country_name":         inst.CountryName,
+			"city_code":            inst.CityCode,
+			"city_name":            inst.CityName,
+			"host":                 host,
+			"exit_ip":              exitIP,
+			"port":                 port,
+			"username":             username,
+			"password":             password,
+			"protocol":             protocol,
+			"status":               status,
+			"previous_mbps":        itemPrevMbps,
+			"mbps":                 itemTargetMbps,
+			"expire_at":            expireStr,
+		})
+
+		endpoint := firstNonEmpty(exitIP, host, inst.ExternalInstanceID)
+		line := fmt.Sprintf("Bandwidth upgraded %s: %d -> %d Mbps", endpoint, itemPrevMbps, itemTargetMbps)
+		payloadLines = append(payloadLines, line)
+		entries = append(entries, jsonmap.JSON{
+			"key":   fmt.Sprintf("Bandwidth #%d", idx+1),
+			"value": line,
+		})
+	}
+
+	receipt := jsonmap.JSON{
+		"operation_id":         op.ID,
+		"local_order_id":       op.LocalOrderID,
+		"local_order_no":       op.LocalOrderNo,
+		"procurement_order_id": procOrder.ID,
+		"upstream_order_no":    strings.TrimSpace(procOrder.UpstreamOrderNo),
+		"connection_id":        op.ConnectionID,
+		"instance_id":          primaryInstID,
+		"external_instance_id": primaryExtID,
+		"previous_mbps":        previousMbps,
+		"target_mbps":          targetMbps,
+		"previous_spec_key":    previousSpecKey,
+		"next_spec_key":        nextSpecKey,
+		"completed_at":         completedAt.Format(time.RFC3339),
+		"instances":            receiptItems,
+	}
+
+	deliveryData := jsonmap.JSON{
+		"schema":                   staticIPFulfillmentSchema,
+		"action":                   constants.ProcurementActionChangeBandwidth,
+		"change_bandwidth_receipt": receipt,
+		"items":                    structuredItems,
+		"entries":                  entries,
+	}
+
+	payload := strings.Join(payloadLines, "\n")
+	if payload == "" && fulfillment != nil {
+		payload = strings.TrimSpace(fulfillment.Payload)
+	}
+
+	_, err = s.operations.ApplyBandwidthChangeFulfillment(staticipcontract.ApplyBandwidthChangeFulfillmentCommand{
+		OperationID:             op.ID,
+		LocalOrderID:            procOrder.LocalOrderID,
+		ProcurementOrderID:      procOrder.ID,
+		InstanceID:              primaryInstID,
+		TargetMbps:              targetMbps,
+		NextSpecKey:             nextSpecKey,
+		CompletedAt:             completedAt,
+		Receipt:                 receipt,
+		FulfillmentPayload:      payload,
+		FulfillmentDeliveryData: deliveryData,
+	})
+	return err
+}
+
+// MarkOperationTerminatedByOrderID 在采购终态失败或订单取消后收敛关联操作单并释放实例占位。
+func (s *Service) MarkOperationTerminatedByOrderID(localOrderID uint, status string, reason string) error {
+	if localOrderID == 0 || s.operations == nil {
+		return nil
+	}
+	targetStatus := strings.TrimSpace(status)
+	if targetStatus != constants.StaticIPOperationStatusFailed && targetStatus != constants.StaticIPOperationStatusCanceled {
+		return staticipcontract.ErrInvalidInput
+	}
+	return s.operations.MarkTerminatedByOrderID(localOrderID, targetStatus, strings.TrimSpace(reason), time.Now().UTC())
+}
+
+// OnOrderCanceled 实现订单取消后置钩子，收敛静态 IP 操作单并释放实例占位。
+func (s *Service) OnOrderCanceled(orderID uint, reason string) error {
+	return s.MarkOperationTerminatedByOrderID(orderID, constants.StaticIPOperationStatusCanceled, reason)
+}
+
 func computeRenewedExpireAt(currentExpireAt, upstreamExpireAt *time.Time, durationDays int, now time.Time) time.Time {
 	if upstreamExpireAt != nil && !upstreamExpireAt.IsZero() {
 		upUTC := upstreamExpireAt.UTC()
@@ -388,6 +610,18 @@ func computeRenewedExpireAt(currentExpireAt, upstreamExpireAt *time.Time, durati
 		return base
 	}
 	return base.Add(time.Duration(durationDays) * 24 * time.Hour)
+}
+
+func computeRenewCutoffAt(expireAt *time.Time, providerProtocol string) *time.Time {
+	if expireAt == nil || expireAt.IsZero() {
+		return nil
+	}
+	cutoffMinutes := upstream.ProtocolCapabilities(providerProtocol).RenewCutoffMinutes
+	if cutoffMinutes <= 0 {
+		return nil
+	}
+	cutoff := expireAt.UTC().Add(-time.Duration(cutoffMinutes) * time.Minute)
+	return &cutoff
 }
 
 type deliveryStaticIPItem struct {
@@ -509,6 +743,33 @@ func readSpecString(spec jsonmap.JSON, key string) string {
 		return strings.TrimSpace(s)
 	}
 	return ""
+}
+
+func readSpecInt(spec jsonmap.JSON, key string) int {
+	if len(spec) == 0 {
+		return 0
+	}
+	raw, ok := spec[key]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch v := raw.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case uint:
+		return int(v)
+	case uint64:
+		return int(v)
+	case float64:
+		return int(v)
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			return parsed
+		}
+	}
+	return 0
 }
 
 func readSpecUint(spec jsonmap.JSON, key string) uint {

@@ -1,6 +1,24 @@
 <template>
   <div class="space-y-5">
-    <!-- 子订单（拆分交付） -->
+    <section
+      v-if="isStaticIPOrder"
+      class="flex flex-col gap-3 rounded-[16px] border border-primary/25 bg-primary/5 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+      data-testid="order-detail-static-ip-banner"
+    >
+      <div class="flex items-center gap-2.5 text-xs text-foreground">
+        <Globe class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+        <span>{{ t('staticIpBuy.orderGuide.orderDetailHint') }}</span>
+      </div>
+      <RouterLink
+        to="/me/static-ips"
+        class="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-primary hover:underline"
+        data-testid="order-detail-static-ip-link"
+      >
+        <span>{{ t('staticIp.actions.manageMyStaticIps') }}</span>
+        <ArrowUpRight class="h-3.5 w-3.5" aria-hidden="true" />
+      </RouterLink>
+    </section>
+
     <section v-if="order.children && order.children.length > 0" class="atelier-card rounded-[16px] bg-card p-5 md:p-6">
       <h2 class="mb-4 border-b pb-3 text-base font-bold tracking-[-0.015em]">{{ t('orderDetail.childOrdersTitle') }}</h2>
       <div class="space-y-4">
@@ -19,7 +37,6 @@
             </Badge>
           </div>
 
-          <!-- 子订单商品 -->
           <div class="mt-4">
             <h3 class="mb-3 text-xs font-bold tracking-[0.04em] text-muted-foreground uppercase">
               {{ t('orderDetail.childItemsTitle') }}
@@ -87,7 +104,6 @@
             <div v-else class="text-sm text-muted-foreground">{{ t('orderDetail.noItems') }}</div>
           </div>
 
-          <!-- 子订单交付凭证 -->
           <div class="mt-4 border-t pt-4">
             <div class="mb-3 flex items-center justify-between gap-2">
               <h3 class="text-xs font-bold tracking-[0.04em] text-muted-foreground uppercase">
@@ -109,11 +125,12 @@
                 <span>{{ t('orderDetail.fulfillmentType') }}：{{ fulfillmentTypeLabelText(child.fulfillment.type) }}</span>
                 <span>{{ t('orderDetail.fulfillmentStatus') }}：{{ fulfillmentStatusLabelText(child.fulfillment.status) }}</span>
               </div>
-              <StaticIPDeliveryCard
-                v-if="isStaticIPFulfillment(child.fulfillment)"
-                :fulfillment="child.fulfillment"
-                variant="atelier"
-              />
+              <div v-if="isStaticIPFulfillment(child.fulfillment)" class="min-w-0 max-w-full overflow-x-auto">
+                <StaticIPDeliveryCard
+                  :fulfillment="child.fulfillment"
+                  variant="atelier"
+                />
+              </div>
               <div v-else-if="isFulfillmentTruncated(child.fulfillment)" class="mt-2 space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="text-xs text-muted-foreground">
@@ -170,7 +187,6 @@
       </div>
     </section>
 
-    <!-- 顶层交付凭证 -->
     <section v-if="order.fulfillment" class="atelier-card rounded-[16px] bg-card p-5 md:p-6">
       <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b pb-3">
         <h2 class="text-base font-bold tracking-[-0.015em]">{{ t('orderDetail.fulfillmentTitle') }}</h2>
@@ -203,11 +219,12 @@
         <span>{{ t('orderDetail.fulfillmentStatus') }}：{{ fulfillmentStatusLabelText(order.fulfillment.status) }}</span>
       </div>
 
-      <StaticIPDeliveryCard
-        v-if="isStaticIPFulfillment(order.fulfillment)"
-        :fulfillment="order.fulfillment"
-        variant="atelier"
-      />
+      <div v-if="isStaticIPFulfillment(order.fulfillment)" class="min-w-0 max-w-full overflow-x-auto">
+        <StaticIPDeliveryCard
+          :fulfillment="order.fulfillment"
+          variant="atelier"
+        />
+      </div>
       <div v-else-if="isFulfillmentTruncated(order.fulfillment)" class="mt-3.5 space-y-2">
         <div class="text-xs text-muted-foreground">
           {{ t('orderDetail.fulfillmentTotalLines', { count: order.fulfillment.payload_line_count }) }}
@@ -245,7 +262,6 @@
       </div>
     </section>
 
-    <!-- 商品明细 -->
     <section class="atelier-card rounded-[16px] bg-card p-5 md:p-6">
       <h2 class="mb-4 border-b pb-3 text-base font-bold tracking-[-0.015em]">{{ t('orderDetail.itemsTitle') }}</h2>
       <div v-if="order.items && order.items.length > 0" class="divide-y">
@@ -315,7 +331,6 @@
       <div v-else class="text-sm text-muted-foreground">{{ t('orderDetail.noItems') }}</div>
     </section>
 
-    <!-- 金额明细 -->
     <section class="atelier-card rounded-[16px] bg-card p-5 md:p-6">
       <h2 class="mb-4 border-b pb-3 text-base font-bold tracking-[-0.015em]">{{ t('orderDetail.amountTitle') }}</h2>
       <div class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
@@ -356,7 +371,6 @@
       </div>
     </section>
 
-    <!-- 退款记录 -->
     <section v-if="showRefundRecordsCard" class="atelier-card rounded-[16px] bg-card p-5 md:p-6">
       <h2 class="mb-4 border-b pb-3 text-base font-bold tracking-[-0.015em]">{{ t('orderDetail.refundRecordsTitle') }}</h2>
       <div v-if="refundRecords.length > 0" class="overflow-x-auto rounded-[14px] border">
@@ -384,7 +398,6 @@
       <div v-else class="text-sm text-muted-foreground">{{ t('orderDetail.refundRecordsEmpty') }}</div>
     </section>
 
-    <!-- 时间节点 -->
     <section v-if="showTimeCard" class="atelier-card rounded-[16px] bg-card p-5 md:p-6">
       <h2 class="mb-4 border-b pb-3 text-base font-bold tracking-[-0.015em]">{{ t('orderDetail.timeTitle') }}</h2>
       <div class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
@@ -410,16 +423,17 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Copy, Download, Info } from 'lucide-vue-next'
+import { ArrowUpRight, Check, Copy, Download, Globe, Info } from 'lucide-vue-next'
 import { Badge, type BadgeVariants } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import SmartImage from '../../../components/SmartImage.vue'
 import StaticIPDeliveryCard from '../../../components/StaticIPDeliveryCard.vue'
-import { isStaticIPFulfillment } from '../../../utils/staticIp'
+import { isStaticIPFulfillment, isStaticIPOrderRecord } from '../../../utils/staticIp'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   order: any
   showWalletFields?: boolean
   statusLabel: (status: string) => string
@@ -459,4 +473,6 @@ defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const isStaticIPOrder = computed(() => isStaticIPOrderRecord(props.order))
 </script>

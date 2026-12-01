@@ -2,6 +2,7 @@ package domain
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ type Instance struct {
 	OrderID            uint         `gorm:"index;not null" json:"order_id"`
 	OrderNo            string       `gorm:"type:varchar(64);index;not null" json:"order_no"`
 	ProcurementOrderID uint         `gorm:"index;not null" json:"procurement_order_id"`
+	PendingOperationID uint         `gorm:"index;not null;default:0" json:"pending_operation_id"`
 	ConnectionID       uint         `gorm:"uniqueIndex:uniq_static_ip_conn_ext;index;not null" json:"connection_id"`
 	ProviderProtocol   string       `gorm:"type:varchar(32);not null" json:"provider_protocol"`
 	LocalProductID     uint         `gorm:"index;not null" json:"local_product_id"`
@@ -127,6 +129,91 @@ func BuildSpecKey(spec Spec) string {
 		n.NativeType,
 		n.Mbps,
 	)
+}
+
+// BuildMigratedSpecKey 将既有规格键中的带宽末段迁移为目标带宽，兼容旧版 6 段 `...:10` 与新版 `...:10m` 格式。
+func BuildMigratedSpecKey(specKey string, targetMbps int) string {
+	trimmed := strings.TrimSpace(specKey)
+	if trimmed == "" || targetMbps <= 0 {
+		return trimmed
+	}
+	idx := strings.LastIndex(trimmed, ":")
+	if idx < 0 || idx == len(trimmed)-1 {
+		return trimmed
+	}
+	prefix := trimmed[:idx+1]
+	last := trimmed[idx+1:]
+	if len(last) > 1 && (last[len(last)-1] == 'm' || last[len(last)-1] == 'M') {
+		numPart := last[:len(last)-1]
+		if isUnsignedDigits(numPart) {
+			return prefix + strconv.Itoa(targetMbps) + last[len(last)-1:]
+		}
+	}
+	if isUnsignedDigits(last) {
+		return prefix + strconv.Itoa(targetMbps)
+	}
+	return trimmed
+}
+
+// PricingConfig 表示 site_connections.extra_config.static_ip_pricing 解析后的结构化定价参数。
+type PricingConfig struct {
+	DurationMultipliers        map[int]decimal.Decimal `json:"duration_multipliers,omitempty"`
+	BaseBandwidthMbps          int                     `json:"base_bandwidth_mbps"`
+	BandwidthStepMbps          int                     `json:"bandwidth_step_mbps"`
+	BandwidthStepUpstreamPrice decimal.Decimal         `json:"bandwidth_step_upstream_price"`
+	MinMarginPercent           decimal.Decimal         `json:"min_margin_percent"`
+}
+
+// ParsePricingConfig 从 site_connections.extra_config 解析 static_ip_pricing 配置。
+func ParsePricingConfig(extra jsonmap.JSON) PricingConfig {
+	cfg := PricingConfig{
+		DurationMultipliers: make(map[int]decimal.Decimal),
+		BaseBandwidthMbps:   10,
+	}
+	pricingMap := readNestedPricingMap(extra, "static_ip_pricing")
+	if len(pricingMap) == 0 {
+		return cfg
+	}
+	if mults := readNestedPricingMap(pricingMap, "duration_multipliers"); len(mults) > 0 {
+		for k, v := range mults {
+			days, err := strconv.Atoi(strings.TrimSpace(k))
+			if err != nil || days <= 0 {
+				continue
+			}
+			if parsed, ok := parsePricingDecimal(v); ok && parsed.GreaterThan(decimal.Zero) {
+				cfg.DurationMultipliers[days] = parsed
+			}
+		}
+	}
+	if baseBW, ok := parsePricingInt(pricingMap["base_bandwidth_mbps"]); ok && baseBW > 0 {
+		cfg.BaseBandwidthMbps = baseBW
+	}
+	if stepBW, ok := parsePricingInt(pricingMap["bandwidth_step_mbps"]); ok && stepBW > 0 {
+		cfg.BandwidthStepMbps = stepBW
+	}
+	if stepPrice, ok := parsePricingDecimal(pricingMap["bandwidth_step_upstream_price"]); ok && stepPrice.GreaterThan(decimal.Zero) {
+		cfg.BandwidthStepUpstreamPrice = stepPrice
+	}
+	if minMargin, ok := parsePricingDecimal(pricingMap["min_margin_percent"]); ok && minMargin.GreaterThan(decimal.Zero) {
+		cfg.MinMarginPercent = minMargin.Round(2)
+	}
+	return cfg
+}
+
+// BandwidthChangeQuoteView 是静态 IP 升配带宽的本地试算结果视图。
+type BandwidthChangeQuoteView struct {
+	InstanceID       uint         `json:"instance_id"`
+	ConnectionID     uint         `json:"connection_id"`
+	CurrentMbps      int          `json:"current_mbps"`
+	TargetMbps       int          `json:"target_mbps"`
+	StepMbps         int          `json:"step_mbps"`
+	Steps            int          `json:"steps"`
+	NextSpecKey      string       `json:"next_spec_key"`
+	RemainingDays    int          `json:"remaining_days"`
+	UpstreamPrice    money.Amount `json:"-"`
+	UpstreamCurrency string       `json:"-"`
+	PriceAmount      money.Amount `json:"price_amount"`
+	Currency         string       `json:"currency"`
 }
 
 // ImportOfferID identifies a first-purchase option independently of its price or display name.
@@ -269,6 +356,9 @@ type UserInstanceView struct {
 	Capabilities       Capabilities        `json:"capabilities"`
 	CanRenew           bool                `json:"can_renew"`
 	RenewPlans         []UserRenewPlanView `json:"renew_plans"`
+	CanChangeBandwidth bool                `json:"can_change_bandwidth"`
+	BandwidthStepMbps  int                 `json:"bandwidth_step_mbps,omitempty"`
+	BandwidthOptions   []int               `json:"bandwidth_options,omitempty"`
 }
 
 // AdminInstanceView 是后台管理返回的静态 IP 实例视图。
@@ -363,4 +453,113 @@ func readMapBool(m jsonmap.JSON, keys ...string) bool {
 		}
 	}
 	return false
+}
+
+func isUnsignedDigits(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func readNestedPricingMap(src map[string]any, key string) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	raw, ok := src[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch m := raw.(type) {
+	case map[string]any:
+		return m
+	case jsonmap.JSON:
+		return map[string]any(m)
+	case map[string]float64:
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func parsePricingInt(raw any) (int, bool) {
+	if raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case uint:
+		return int(v), true
+	case uint64:
+		return int(v), true
+	case float64:
+		if float64(int(v)) != v {
+			return 0, false
+		}
+		return int(v), true
+	case json.Number:
+		parsed, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(parsed), true
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
+	default:
+		return 0, false
+	}
+}
+
+func parsePricingDecimal(raw any) (decimal.Decimal, bool) {
+	if raw == nil {
+		return decimal.Zero, false
+	}
+	switch v := raw.(type) {
+	case decimal.Decimal:
+		return v, true
+	case int:
+		return decimal.NewFromInt(int64(v)), true
+	case int64:
+		return decimal.NewFromInt(v), true
+	case uint:
+		return decimal.NewFromUint64(uint64(v)), true
+	case uint64:
+		return decimal.NewFromUint64(v), true
+	case float64:
+		return decimal.NewFromFloat(v), true
+	case json.Number:
+		parsed, err := decimal.NewFromString(v.String())
+		if err != nil {
+			return decimal.Zero, false
+		}
+		return parsed, true
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return decimal.Zero, false
+		}
+		parsed, err := decimal.NewFromString(trimmed)
+		if err != nil {
+			return decimal.Zero, false
+		}
+		return parsed, true
+	default:
+		return decimal.Zero, false
+	}
 }

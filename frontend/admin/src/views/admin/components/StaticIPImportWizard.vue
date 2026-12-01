@@ -20,6 +20,7 @@ const offers = ref<AdminStaticIPImportOffer[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
+const siteCurrency = ref('CNY')
 const step = ref(1)
 const country = ref('US')
 const city = ref('__all__')
@@ -56,11 +57,24 @@ const visibleAvailable = computed(() => filtered.value.filter(offer => !offer.im
 const allVisibleSelected = computed(() => visibleAvailable.value.length > 0 && visibleAvailable.value.every(offer => selected.value.includes(offer.id)))
 watch(country, () => { city.value = '__all__' })
 
+const resolveSiteCurrency = async () => {
+  try {
+    const response = await adminAPI.getPublicConfig()
+    const raw = String((response.data?.data as Record<string, unknown> | undefined)?.currency || '').trim().toUpperCase()
+    siteCurrency.value = /^[A-Z]{3}$/.test(raw) ? raw : 'CNY'
+  } catch {
+    siteCurrency.value = 'CNY'
+  }
+}
+
 const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    const response = await adminAPI.getStaticIPImportOffers(props.connectionId)
+    const [response] = await Promise.all([
+      adminAPI.getStaticIPImportOffers(props.connectionId),
+      resolveSiteCurrency(),
+    ])
     offers.value = response.data.data || []
     for (const offer of offers.value) {
       drafts[offer.id] ??= { price: offer.existing ? String(offer.existing.price) : '', bind: Boolean(offer.existing) }
@@ -219,7 +233,7 @@ onMounted(load)
           <p v-if="newCount && !publish" class="mt-2 text-xs text-muted-foreground">{{ t(key('draftHint')) }}</p>
         </div>
         <div class="max-h-[32vh] divide-y divide-border overflow-y-auto">
-          <div v-for="offer in chosen" :key="offer.id" class="flex justify-between gap-4 py-3 text-sm"><span>{{ offer.name }} · {{ t(key('days'), { days: offer.spec.duration_days }) }}</span><span class="shrink-0 tabular-nums">CNY {{ drafts[offer.id]!.price }}</span></div>
+          <div v-for="offer in chosen" :key="offer.id" class="flex justify-between gap-4 py-3 text-sm"><span>{{ offer.name }} · {{ t(key('days'), { days: offer.spec.duration_days }) }}</span><span class="shrink-0 tabular-nums">{{ siteCurrency }} {{ drafts[offer.id]!.price }}</span></div>
         </div>
         <div v-if="results.length" role="status" class="space-y-2 rounded-lg border border-border p-4 text-sm">
           <div v-for="result in results" :key="result.offer_id" :class="result.status === 'failed' ? 'text-destructive' : 'text-foreground'">

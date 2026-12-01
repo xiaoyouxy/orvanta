@@ -249,6 +249,32 @@ describe('payload builders', () => {
       },
     ])
   })
+
+  it('buildSaveRenewPlansPayload preserves trimmed spec_key when provided', () => {
+    const payload = buildSaveRenewPlansPayload({
+      connection_id: 9,
+      local_product_id: 12,
+      local_sku_id: 55,
+      spec_key: '  staticresidential:NA:US:LAX:0:10  ',
+      renew_plans: [
+        {
+          provider_plan_id: '30',
+          name: '30 Days',
+          duration_days: 30,
+          upstream_price: '3.00',
+          upstream_currency: 'USD',
+          price_amount: '31.50',
+          currency: 'CNY',
+          auto_pricing: true,
+          is_active: true,
+          sort_order: 30,
+        },
+      ],
+    })
+
+    expect(payload.local_product_id).toBe(12)
+    expect(payload.spec_key).toBe('staticresidential:NA:US:LAX:0:10')
+  })
 })
 
 describe('expiry and display formatters', () => {
@@ -292,7 +318,7 @@ describe('admin i18n 3-locale parity for siteConnections and staticIps', () => {
     const rawMessages = i18n.global.messages.value as Record<string, Record<string, unknown>>
     const zhCN = rawMessages['zh-CN']!
 
-    for (const section of ['siteConnections', 'staticIps'] as const) {
+    for (const section of ['siteConnections', 'staticIps', 'staticIpSupply'] as const) {
       const baseKeys = collectLeafKeys(zhCN[section] as Record<string, unknown>)
       expect(baseKeys.length).toBeGreaterThan(0)
 

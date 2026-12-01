@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -170,6 +171,9 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 		SKUSnapshotJSON:     skuSnapshotJSON,
 	})
 	if err != nil {
+		if errors.Is(err, staticipcontract.ErrInstanceOperationPending) {
+			return nil, staticipcontract.ErrInstanceOperationPending
+		}
 		return nil, err
 	}
 
@@ -191,6 +195,207 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 	}, nil
 }
 
+// QuoteBandwidthChange 在纯本地 DB 读取下试算静态 IP 带宽升配差价，零上游 HTTP 调用。
+func (s *Service) QuoteBandwidthChange(userID, instanceID uint, targetMbps int) (*domain.BandwidthChangeQuoteView, error) {
+	_, _, quote, err := s.quoteBandwidthChangeDetail(userID, instanceID, targetMbps)
+	if err != nil {
+		return nil, err
+	}
+	return quote, nil
+}
+
+// CreateBandwidthChangeOrder 为注册会员创建单条静态 IP 升配带宽订单，复用标准支付与采购链路。
+func (s *Service) CreateBandwidthChangeOrder(_ context.Context, input staticipcontract.CreateBandwidthChangeOrderInput) (*staticipcontract.BandwidthChangeOrderView, error) {
+	if input.UserID == 0 {
+		return nil, staticipcontract.ErrForbidden
+	}
+	if s.orderCreator == nil {
+		return nil, staticipcontract.ErrRenewOrderCreateFailed
+	}
+	inst, conn, quote, err := s.quoteBandwidthChangeDetail(input.UserID, input.InstanceID, input.TargetMbps)
+	if err != nil {
+		return nil, err
+	}
+	extID := strings.TrimSpace(inst.ExternalInstanceID)
+	if extID == "" {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+
+	unitCost := money.FromDecimal(ConvertCostPrice(quote.UpstreamPrice.Decimal, conn.ExchangeRate))
+	titleJSON := buildBandwidthChangeOrderTitleJSON(inst.Mbps, input.TargetMbps)
+	skuSnapshotJSON := jsonmap.JSON{
+		"action":               constants.ProcurementActionChangeBandwidth,
+		"connection_id":        inst.ConnectionID,
+		"instance_id":          inst.ID,
+		"external_instance_id": extID,
+		"previous_mbps":        inst.Mbps,
+		"target_mbps":          input.TargetMbps,
+		"next_spec_key":        quote.NextSpecKey,
+		"remaining_days":       quote.RemainingDays,
+		"step_mbps":            quote.StepMbps,
+		"steps":                quote.Steps,
+	}
+	resultMeta := jsonmap.JSON{
+		"previous_mbps":  inst.Mbps,
+		"target_mbps":    input.TargetMbps,
+		"next_spec_key":  quote.NextSpecKey,
+		"remaining_days": quote.RemainingDays,
+		"step_mbps":      quote.StepMbps,
+		"steps":          quote.Steps,
+	}
+
+	created, err := s.orderCreator.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+		UserID:              input.UserID,
+		ConnectionID:        inst.ConnectionID,
+		ActionType:          constants.ProcurementActionChangeBandwidth,
+		LocalProductID:      inst.LocalProductID,
+		LocalSKUID:          inst.LocalSKUID,
+		InstanceIDs:         []uint{inst.ID},
+		ExternalInstanceIDs: []string{extID},
+		Quantity:            1,
+		UnitPrice:           quote.PriceAmount,
+		UnitCost:            unitCost,
+		TotalAmount:         quote.PriceAmount,
+		Currency:            quote.Currency,
+		ClientIP:            strings.TrimSpace(input.ClientIP),
+		TitleJSON:           titleJSON,
+		SKUSnapshotJSON:     skuSnapshotJSON,
+		ResultMeta:          resultMeta,
+	})
+	if err != nil {
+		if errors.Is(err, staticipcontract.ErrInstanceOperationPending) {
+			return nil, staticipcontract.ErrInstanceOperationPending
+		}
+		return nil, err
+	}
+
+	return &staticipcontract.BandwidthChangeOrderView{
+		OrderID:       created.OrderID,
+		OrderNo:       created.OrderNo,
+		OperationID:   created.OperationID,
+		InstanceID:    inst.ID,
+		ConnectionID:  inst.ConnectionID,
+		CurrentMbps:   inst.Mbps,
+		TargetMbps:    input.TargetMbps,
+		StepMbps:      quote.StepMbps,
+		Steps:         quote.Steps,
+		NextSpecKey:   quote.NextSpecKey,
+		RemainingDays: quote.RemainingDays,
+		TotalAmount:   quote.PriceAmount,
+		Currency:      quote.Currency,
+		Status:        created.Status,
+		ExpiresAt:     created.ExpiresAt,
+	}, nil
+}
+
+func (s *Service) quoteBandwidthChangeDetail(userID, instanceID uint, targetMbps int) (*domain.Instance, *staticipcontract.ConnectionSummary, *domain.BandwidthChangeQuoteView, error) {
+	if userID == 0 {
+		return nil, nil, nil, staticipcontract.ErrForbidden
+	}
+	if instanceID == 0 || targetMbps <= 0 {
+		return nil, nil, nil, staticipcontract.ErrInvalidInput
+	}
+
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if inst == nil || inst.UserID != userID {
+		return nil, nil, nil, staticipcontract.ErrNotFound
+	}
+	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
+		return nil, nil, nil, staticipcontract.ErrBandwidthChangeNotAllowed
+	}
+	now := time.Now().UTC()
+	if inst.ExpireAt == nil || inst.ExpireAt.IsZero() || !now.Before(inst.ExpireAt.UTC()) {
+		return nil, nil, nil, staticipcontract.ErrBandwidthChangeNotAllowed
+	}
+	if inst.Mbps <= 0 {
+		return nil, nil, nil, staticipcontract.ErrBandwidthChangeNotAllowed
+	}
+
+	conn, err := s.bindings.GetConnectionSummary(inst.ConnectionID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if conn == nil {
+		return nil, nil, nil, staticipcontract.ErrConnectionNotFound
+	}
+	protocol := strings.TrimSpace(inst.ProviderProtocol)
+	if protocol == "" {
+		protocol = strings.TrimSpace(conn.Protocol)
+	}
+	if !upstream.ProtocolCapabilities(protocol).SupportsChangeBandwidth {
+		return nil, nil, nil, staticipcontract.ErrBandwidthChangeUnsupported
+	}
+	if conn.Status != constants.ConnectionStatusActive {
+		return nil, nil, nil, staticipcontract.ErrBandwidthChangeNotAllowed
+	}
+
+	cfg := conn.PricingConfig
+	if cfg.BandwidthStepMbps <= 0 || !cfg.BandwidthStepUpstreamPrice.GreaterThan(decimal.Zero) {
+		return nil, nil, nil, staticipcontract.ErrBandwidthStepNotConfigured
+	}
+	if targetMbps <= inst.Mbps || (targetMbps-inst.Mbps)%cfg.BandwidthStepMbps != 0 {
+		return nil, nil, nil, staticipcontract.ErrBandwidthTargetInvalid
+	}
+
+	nextSpecKey := domain.BuildMigratedSpecKey(inst.SpecKey, targetMbps)
+	if nextSpecKey == "" || nextSpecKey == strings.TrimSpace(inst.SpecKey) {
+		return nil, nil, nil, staticipcontract.ErrBandwidthTargetPlanMissing
+	}
+	targetPlans, err := s.renewPlans.ListActiveByConnectionAndSpecKey(inst.ConnectionID, nextSpecKey)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var validPlan *domain.RenewPlan
+	for i := range targetPlans {
+		if targetPlans[i].DurationDays > 0 && targetPlans[i].PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+			validPlan = &targetPlans[i]
+			break
+		}
+	}
+	if validPlan == nil {
+		return nil, nil, nil, staticipcontract.ErrBandwidthTargetPlanMissing
+	}
+
+	steps, remainingDays, upstreamPrice, localPrice := CalculateBandwidthUpgradeQuote(
+		inst.Mbps,
+		targetMbps,
+		cfg.BandwidthStepMbps,
+		cfg.BandwidthStepUpstreamPrice,
+		inst.ExpireAt.UTC(),
+		now,
+		conn.ExchangeRate,
+		conn.PriceMarkupPercent,
+		conn.PriceRoundingMode,
+	)
+	if !localPrice.GreaterThan(decimal.Zero) {
+		return nil, nil, nil, staticipcontract.ErrBandwidthStepNotConfigured
+	}
+
+	upstreamCurrency := strings.ToUpper(strings.TrimSpace(validPlan.UpstreamCurrency))
+	if upstreamCurrency == "" {
+		upstreamCurrency = "USD"
+	}
+	currency := strings.ToUpper(strings.TrimSpace(s.resolveSiteCurrency()))
+
+	return inst, conn, &domain.BandwidthChangeQuoteView{
+		InstanceID:       inst.ID,
+		ConnectionID:     inst.ConnectionID,
+		CurrentMbps:      inst.Mbps,
+		TargetMbps:       targetMbps,
+		StepMbps:         cfg.BandwidthStepMbps,
+		Steps:            steps,
+		NextSpecKey:      nextSpecKey,
+		RemainingDays:    remainingDays,
+		UpstreamPrice:    money.FromDecimal(upstreamPrice),
+		UpstreamCurrency: upstreamCurrency,
+		PriceAmount:      money.FromDecimal(localPrice),
+		Currency:         currency,
+	}, nil
+}
+
 // ResolveForOrder 实现 procurementcontract.OperationResolver，将续费订单强路由至实例出生连接。
 func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationSpec, bool, error) {
 	if orderID == 0 || s.operations == nil {
@@ -203,6 +408,33 @@ func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationS
 	if op == nil {
 		return nil, false, nil
 	}
+
+	operationConflict := false
+	conflictReason := ""
+	switch op.Status {
+	case constants.StaticIPOperationStatusCanceled:
+		reopened, conflicted, reopenErr := s.operations.ReopenCanceledForOrder(orderID, time.Now().UTC())
+		if reopenErr != nil {
+			return nil, false, reopenErr
+		}
+		if reopened != nil {
+			op = reopened
+		}
+		if conflicted {
+			operationConflict = true
+			conflictReason = readSpecString(op.ResultMeta, "termination_reason")
+		}
+	case constants.StaticIPOperationStatusFailed:
+		operationConflict = true
+		conflictReason = readSpecString(op.ResultMeta, "termination_reason")
+		if conflictReason == "" {
+			conflictReason = "static ip operation already terminated"
+		}
+	case constants.StaticIPOperationStatusCompleted:
+		operationConflict = true
+		conflictReason = "static ip operation already completed"
+	}
+
 	expectedQty := len(op.ExternalInstanceIDs)
 	if expectedQty <= 0 {
 		expectedQty = op.Quantity
@@ -221,6 +453,25 @@ func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationS
 		"operation_id":          op.ID,
 		"renew_plan_id":         op.RenewPlanID,
 	}
+	targetMbps := 0
+	if actionType == constants.ProcurementActionChangeBandwidth {
+		if prevMbps := readSpecInt(op.ResultMeta, "previous_mbps"); prevMbps > 0 {
+			targetSpec["previous_mbps"] = prevMbps
+		}
+		targetMbps = readSpecInt(op.ResultMeta, "target_mbps")
+		if targetMbps > 0 {
+			targetSpec["target_mbps"] = targetMbps
+		}
+		if nextSpecKey := readSpecString(op.ResultMeta, "next_spec_key"); nextSpecKey != "" {
+			targetSpec["next_spec_key"] = nextSpecKey
+		}
+	}
+	if operationConflict {
+		targetSpec["operation_conflict"] = true
+		if conflictReason != "" {
+			targetSpec["operation_conflict_reason"] = conflictReason
+		}
+	}
 
 	var (
 		earliestExpireAt *time.Time
@@ -234,6 +485,10 @@ func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationS
 		for _, inst := range instances {
 			if protocol == "" {
 				protocol = strings.TrimSpace(inst.ProviderProtocol)
+			}
+			if actionType == constants.ProcurementActionChangeBandwidth && targetMbps > 0 && inst.Mbps >= targetMbps {
+				targetSpec["already_satisfied"] = true
+				targetSpec["already_satisfied_reason"] = fmt.Sprintf("instance bandwidth %d Mbps already satisfies target %d Mbps", inst.Mbps, targetMbps)
 			}
 			if inst.ExpireAt == nil || inst.ExpireAt.IsZero() {
 				continue
@@ -308,5 +563,13 @@ func buildRenewOrderTitleJSON(planName string, durationDays, quantity int) jsonm
 		constants.LocaleZhCN: fmt.Sprintf("静态 IP 续费 - %s × %d", name, quantity),
 		constants.LocaleZhTW: fmt.Sprintf("靜態 IP 續費 - %s × %d", name, quantity),
 		constants.LocaleEnUS: fmt.Sprintf("Static IP Renewal - %s x %d", name, quantity),
+	}
+}
+
+func buildBandwidthChangeOrderTitleJSON(previousMbps, targetMbps int) jsonmap.JSON {
+	return jsonmap.JSON{
+		constants.LocaleZhCN: fmt.Sprintf("静态 IP 升级带宽 - %d → %d Mbps", previousMbps, targetMbps),
+		constants.LocaleZhTW: fmt.Sprintf("靜態 IP 升級頻寬 - %d → %d Mbps", previousMbps, targetMbps),
+		constants.LocaleEnUS: fmt.Sprintf("Static IP Bandwidth Upgrade - %d -> %d Mbps", previousMbps, targetMbps),
 	}
 }

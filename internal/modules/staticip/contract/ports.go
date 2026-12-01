@@ -14,9 +14,14 @@ type InstanceRepository interface {
 	ListByIDs(ids []uint) ([]domain.Instance, error)
 	GetByConnectionAndExternalID(connectionID uint, externalInstanceID string) (*domain.Instance, error)
 	List(filter InstanceListFilter) ([]domain.Instance, int64, error)
+	SummarizeByUser(userID uint) (UserInstanceSummary, error)
 	ListForExpiryScan(afterID uint, expiringBefore time.Time, limit int) ([]domain.Instance, error)
 	UpsertBatch(instances []*domain.Instance) error
-	Update(instance *domain.Instance) error
+	UpdateSyncedFields(instance *domain.Instance) error
+	UpdatePasswordColumn(id uint, newPassword string, now time.Time) error
+	UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword string, now time.Time) (bool, error)
+	UpdateBandwidthIfUnchanged(id uint, expectedMbps, newMbps int, nextSpecKey string, now time.Time) (bool, error)
+	UpdateExpireAtIfUnchanged(id uint, expectedExpireAt, newExpireAt, newRenewCutoffAt *time.Time, newStatus string, now time.Time) (bool, error)
 	UpdateStatusIfCurrent(id uint, fromStatus, toStatus string, now time.Time) (bool, error)
 	ClaimExpiryReminder(id uint, expireAt time.Time, tierDays int, now time.Time) (bool, error)
 }
@@ -26,6 +31,7 @@ type RenewPlanRepository interface {
 	GetByID(id uint) (*domain.RenewPlan, error)
 	ListByConnectionAndSKU(connectionID, localSKUID uint, activeOnly bool) ([]domain.RenewPlan, error)
 	ListActiveByConnectionIDs(connectionIDs []uint) ([]domain.RenewPlan, error)
+	ListActiveByConnectionAndSpecKey(connectionID uint, specKey string) ([]domain.RenewPlan, error)
 	ReplaceForConnectionSKU(connectionID, localSKUID uint, plans []domain.RenewPlan) error
 }
 
@@ -33,6 +39,9 @@ type RenewPlanRepository interface {
 type OperationRepository interface {
 	GetByOrderID(orderID uint) (*domain.Operation, error)
 	ApplyRenewFulfillment(cmd ApplyRenewFulfillmentCommand) (*domain.Operation, error)
+	ApplyBandwidthChangeFulfillment(cmd ApplyBandwidthChangeFulfillmentCommand) (*domain.Operation, error)
+	MarkTerminatedByOrderID(localOrderID uint, status, reason string, now time.Time) error
+	ReopenCanceledForOrder(orderID uint, now time.Time) (*domain.Operation, bool, error)
 }
 
 // RenewOrderCreator 负责创建复用于标准支付链路的续费本地订单及操作单。
@@ -73,6 +82,7 @@ type ProviderGateway interface {
 	ListStaticProducts(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyProduct, error)
 	ListStaticAreas(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyAreaNode, error)
 	GetStaticIP(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticIPItem, error)
+	UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error)
 }
 
 // OrderReader 读取本地订单归属与商品/SKU 元数据。

@@ -6,6 +6,7 @@ import type {
     StaticIPRenewReceipt,
     StaticIPStatus,
 } from '../api/types'
+import type { StaticIPBandwidthChangeReceipt } from '../api/staticIp'
 
 export type ProxyFormat = 'colon' | 'http' | 'socks5'
 
@@ -24,10 +25,15 @@ export interface StaticIPExpiryCountdown {
     minutes: number
 }
 
+export interface ParsedStaticIPDeliveryItem extends StaticIPDeliveryItem {
+    previous_mbps?: number
+}
+
 export interface ParsedStaticIPDelivery {
-    action: 'purchase' | 'renew'
-    items: StaticIPDeliveryItem[]
+    action: 'purchase' | 'renew' | 'change_bandwidth'
+    items: ParsedStaticIPDeliveryItem[]
     renewReceipt: StaticIPRenewReceipt | null
+    changeBandwidthReceipt: StaticIPBandwidthChangeReceipt | null
 }
 
 export interface ProxyEndpointLike {
@@ -171,7 +177,7 @@ export function maskProxyString(item: ProxyEndpointLike | null | undefined, form
     return `${scheme}:${mask}@${hostPort}`
 }
 
-function normalizeDeliveryItem(raw: unknown): StaticIPDeliveryItem | null {
+function normalizeDeliveryItem(raw: unknown): ParsedStaticIPDeliveryItem | null {
     if (!raw || typeof raw !== 'object') return null
     const obj = raw as Record<string, unknown>
     const externalId = cleanStr(obj.external_instance_id)
@@ -185,6 +191,9 @@ function normalizeDeliveryItem(raw: unknown): StaticIPDeliveryItem | null {
     const mbps = typeof obj.mbps === 'number' && Number.isFinite(obj.mbps)
         ? obj.mbps
         : Number(obj.mbps) || 0
+    const rawPrevMbps = typeof obj.previous_mbps === 'number' && Number.isFinite(obj.previous_mbps)
+        ? obj.previous_mbps
+        : Number(obj.previous_mbps) || 0
 
     return {
         instance_id: instanceId,
@@ -203,6 +212,7 @@ function normalizeDeliveryItem(raw: unknown): StaticIPDeliveryItem | null {
         protocol: cleanStr(obj.protocol) || undefined,
         status: cleanStr(obj.status) || undefined,
         mbps,
+        previous_mbps: rawPrevMbps > 0 ? rawPrevMbps : undefined,
         activated_at: cleanStr(obj.activated_at) || null,
         expire_at: cleanStr(obj.expire_at) || null,
         previous_expire_at: cleanStr(obj.previous_expire_at) || null,
@@ -221,11 +231,20 @@ export function parseStaticIPDelivery(fulfillment: unknown): ParsedStaticIPDeliv
         return null
     }
 
-    const action: 'purchase' | 'renew' = cleanStr(rawData.action) === 'renew' ? 'renew' : 'purchase'
+    const rawAction = cleanStr(rawData.action)
+    const changeBandwidthReceipt = rawData.change_bandwidth_receipt && typeof rawData.change_bandwidth_receipt === 'object'
+        ? (rawData.change_bandwidth_receipt as StaticIPBandwidthChangeReceipt)
+        : null
+    const action: 'purchase' | 'renew' | 'change_bandwidth' =
+        rawAction === 'change_bandwidth' || changeBandwidthReceipt
+            ? 'change_bandwidth'
+            : rawAction === 'renew'
+                ? 'renew'
+                : 'purchase'
     const rawItems = Array.isArray(rawData.items) ? rawData.items : []
     const items = rawItems
         .map(normalizeDeliveryItem)
-        .filter((item): item is StaticIPDeliveryItem => item !== null)
+        .filter((item): item is ParsedStaticIPDeliveryItem => item !== null)
     const renewReceipt = rawData.renew_receipt && typeof rawData.renew_receipt === 'object'
         ? (rawData.renew_receipt as StaticIPRenewReceipt)
         : null
@@ -234,6 +253,7 @@ export function parseStaticIPDelivery(fulfillment: unknown): ParsedStaticIPDeliv
         action,
         items,
         renewReceipt,
+        changeBandwidthReceipt,
     }
 }
 

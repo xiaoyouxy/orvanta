@@ -1,7 +1,6 @@
 <template>
   <div class="min-h-screen pb-16 pt-[88px] text-foreground">
     <div class="mx-auto w-full max-w-[1240px] px-4 sm:px-6">
-      <!-- 页面头部与精密步骤条 -->
       <div class="mb-7 flex flex-wrap items-end justify-between gap-x-8 gap-y-4 border-b pb-5">
         <div>
           <h1 class="flex items-center gap-3 text-[26px] font-bold tracking-[-0.025em] md:text-[30px]">
@@ -18,7 +17,6 @@
         <AtelierCheckoutSteps current-step="cart" class="w-full sm:w-[22rem]" />
       </div>
 
-      <!-- 空购物车 -->
       <EmptyState
         v-if="cartItems.length === 0"
         icon="cart"
@@ -27,7 +25,6 @@
         action-to="/products"
       />
 
-      <!-- 购物清单 + 吸顶账单卡 -->
       <div v-else class="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
         <div class="atelier-card overflow-hidden rounded-[16px] bg-card lg:col-span-8">
           <div class="divide-y">
@@ -37,7 +34,7 @@
               class="flex gap-3.5 p-4 transition-colors hover:bg-background/60 sm:gap-5 sm:p-5"
             >
               <RouterLink
-                :to="`/products/${item.slug}`"
+                :to="resolveCartItemRoute(item)"
                 class="h-20 w-20 shrink-0 overflow-hidden rounded-[14px] border bg-background sm:h-24 sm:w-24"
                 tabindex="-1"
                 aria-hidden="true"
@@ -49,7 +46,7 @@
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0 flex-1">
                     <RouterLink
-                      :to="`/products/${item.slug}`"
+                      :to="resolveCartItemRoute(item)"
                       class="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground transition-opacity hover:opacity-75 md:text-base"
                     >
                       {{ getLocalizedText(item.title) }}
@@ -135,7 +132,6 @@
           </div>
         </div>
 
-        <!-- 右侧吸顶订单摘要 -->
         <aside class="atelier-card h-fit rounded-[16px] bg-card p-6 lg:sticky lg:top-[84px] lg:col-span-4">
           <h2 class="border-b pb-3.5 text-base font-bold tracking-[-0.015em]">{{ t('cart.summaryTitle') }}</h2>
 
@@ -182,6 +178,7 @@ import SmartImage from '../../components/SmartImage.vue'
 import AtelierCheckoutSteps from './components/AtelierCheckoutSteps.vue'
 import { splitPrice } from './utils/price'
 import { useCart } from '../../composables/useCart'
+import { resolveCartItemRoute } from '../../stores/cart'
 
 const { t } = useI18n()
 

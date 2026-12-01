@@ -20,6 +20,7 @@ export interface CartItem {
     skuStockEnforced?: boolean
     skuStockSnapshotAt?: string
     slug: string
+    productRoute?: string
     title: any
     priceAmount: string
     wholesalePrices?: Array<{ sku_id?: number; sku_code?: string; min_quantity: number; unit_price: string | number }>
@@ -62,6 +63,25 @@ const normalizeOptionalString = (value: unknown): string | undefined => {
     return text || undefined
 }
 
+export function resolveCartItemRoute(
+    item: Pick<CartItem, 'slug' | 'productRoute'> | null | undefined,
+): string {
+    const explicitRoute = normalizeOptionalString(item?.productRoute)
+    if (
+        explicitRoute &&
+        explicitRoute.startsWith('/') &&
+        !explicitRoute.startsWith('//') &&
+        !/[\\\r\n\t\u0000-\u001f]/.test(explicitRoute)
+    ) {
+        return explicitRoute
+    }
+    const slug = normalizeOptionalString(item?.slug)
+    if (slug) {
+        return `/products/${slug}`
+    }
+    return '/static-ips/buy'
+}
+
 const normalizeOptionalLimitNumber = (value: unknown): number | undefined => {
     if (value === undefined || value === null || value === '') return undefined
     const numberValue = Number(value)
@@ -71,8 +91,6 @@ const normalizeOptionalLimitNumber = (value: unknown): number | undefined => {
     return integerValue
 }
 
-// 兜底将数量收敛到 [min, max] 区间，确保 store 内数据始终合法。
-// UI 层（ProductDetail / Cart 等）应在调用前根据 min/max 给用户提示，避免出现"数量被静默抬升"的体验。
 const clampCartQuantity = (quantity: number, maxPurchaseQuantity?: number, minPurchaseQuantity?: number) => {
     const lowerBound = minPurchaseQuantity && minPurchaseQuantity > 0 ? minPurchaseQuantity : 1
     const normalizedQuantity = Math.max(lowerBound, Math.floor(Number(quantity) || lowerBound))
@@ -111,6 +129,7 @@ const loadCartItems = (): CartItem[] => {
                     skuStockQuantityHidden: normalizeOptionalBoolean(row.skuStockQuantityHidden ?? row.sku_stock_quantity_hidden),
                     skuStockEnforced: normalizeOptionalBoolean(row.skuStockEnforced ?? row.sku_stock_enforced),
                     skuStockSnapshotAt: normalizeOptionalString(row.skuStockSnapshotAt ?? row.sku_stock_snapshot_at),
+                    productRoute: normalizeOptionalString(row.productRoute ?? row.product_route),
                     minPurchaseQuantity: normalizeOptionalLimitNumber(row.minPurchaseQuantity ?? row.min_purchase_quantity),
                     maxPurchaseQuantity: normalizeOptionalLimitNumber(row.maxPurchaseQuantity ?? row.max_purchase_quantity),
                 } as CartItem
@@ -149,6 +168,7 @@ export const useCartStore = defineStore('cart', () => {
             skuStockQuantityHidden: normalizeOptionalBoolean(item.skuStockQuantityHidden),
             skuStockEnforced: normalizeOptionalBoolean(item.skuStockEnforced),
             skuStockSnapshotAt: normalizeOptionalString(item.skuStockSnapshotAt) || new Date().toISOString(),
+            productRoute: normalizeOptionalString(item.productRoute),
             minPurchaseQuantity: normalizeOptionalLimitNumber(item.minPurchaseQuantity),
             maxPurchaseQuantity: normalizeOptionalLimitNumber(item.maxPurchaseQuantity),
         }
@@ -158,6 +178,7 @@ export const useCartStore = defineStore('cart', () => {
         if (existing) {
             existing.quantity = clampCartQuantity(existing.quantity + qty, normalizedItem.maxPurchaseQuantity, normalizedItem.minPurchaseQuantity)
             existing.slug = normalizedItem.slug
+            existing.productRoute = normalizedItem.productRoute
             existing.title = normalizedItem.title
             existing.priceAmount = normalizedItem.priceAmount
             existing.wholesalePrices = normalizedItem.wholesalePrices
@@ -221,6 +242,7 @@ export const useCartStore = defineStore('cart', () => {
         target.skuStockQuantityHidden = normalizeOptionalBoolean(target.skuStockQuantityHidden)
         target.skuStockEnforced = normalizeOptionalBoolean(target.skuStockEnforced)
         target.skuStockSnapshotAt = normalizeOptionalString(target.skuStockSnapshotAt)
+        target.productRoute = normalizeOptionalString(target.productRoute)
         target.minPurchaseQuantity = normalizeOptionalLimitNumber(target.minPurchaseQuantity)
         target.maxPurchaseQuantity = normalizeOptionalLimitNumber(target.maxPurchaseQuantity)
         persist()

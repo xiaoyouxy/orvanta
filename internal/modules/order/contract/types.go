@@ -38,3 +38,15 @@ type RefundRecordListFilter struct {
 	CreatedFrom    *time.Time
 	CreatedTo      *time.Time
 }
+
+// OrderCancelHook 在订单取消事务提交后通知关联模块收敛状态。
+type OrderCancelHook interface {
+	OnOrderCanceled(orderID uint, reason string) error
+}
+
+// OrderCancelHookFunc 将函数适配为 OrderCancelHook。
+type OrderCancelHookFunc func(orderID uint, reason string) error
+
+func (f OrderCancelHookFunc) OnOrderCanceled(orderID uint, reason string) error {
+	return f(orderID, reason)
+}

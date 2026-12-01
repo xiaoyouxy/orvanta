@@ -1,12 +1,19 @@
 package contract
 
 import (
+	"errors"
 	"time"
 
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
+)
+
+var (
+	ErrPasswordResetUnsupported = errors.New("static ip provider does not support password reset")
+	ErrPasswordResetNotAllowed  = errors.New("static ip instance or connection does not allow password reset")
+	ErrPasswordResetCooldown    = errors.New("static ip password reset cooldown active")
 )
 
 // ConnectionSummary 是 staticip 模块读取 site_connections 所需的最小字段集。
@@ -20,6 +27,7 @@ type ConnectionSummary struct {
 	PriceRoundingMode  string
 	AllowNewPurchase   bool
 	AllowRenew         bool
+	PricingConfig      domain.PricingConfig
 }
 
 // OrderMeta 是首购交付落库时从订单读取的归属与商品元数据。
@@ -65,6 +73,17 @@ type InstanceListFilter struct {
 	Keyword      string
 	Page         int
 	PageSize     int
+}
+
+// UserInstanceSummary 表示会员名下静态 IP 实例的全量状态汇总计数。
+type UserInstanceSummary struct {
+	Total        int64 `json:"total"`
+	Active       int64 `json:"active"`
+	ExpiringSoon int64 `json:"expiring_soon"`
+	Expired      int64 `json:"expired"`
+	Provisioning int64 `json:"provisioning"`
+	Failed       int64 `json:"failed"`
+	Released     int64 `json:"released"`
 }
 
 // BindSKUInput 绑定本地 SKU 到静态代理规格与方案 2A 续费定价。
@@ -165,10 +184,11 @@ type CreateRenewOrderInput struct {
 	ClientIP    string
 }
 
-// CreateRenewOrderCommand 是经应用层校验与计价后的续费订单落库命令。
+// CreateRenewOrderCommand 是经应用层校验与计价后的续费/升配操作订单落库命令。
 type CreateRenewOrderCommand struct {
 	UserID              uint
 	ConnectionID        uint
+	ActionType          string
 	LocalProductID      uint
 	LocalSKUID          uint
 	RenewPlanID         uint
@@ -185,6 +205,34 @@ type CreateRenewOrderCommand struct {
 	ClientIP            string
 	TitleJSON           jsonmap.JSON
 	SKUSnapshotJSON     jsonmap.JSON
+	ResultMeta          jsonmap.JSON
+}
+
+// CreateBandwidthChangeOrderInput 是会员发起单条静态 IP 升配带宽下单的请求参数。
+type CreateBandwidthChangeOrderInput struct {
+	UserID     uint
+	InstanceID uint
+	TargetMbps int
+	ClientIP   string
+}
+
+// BandwidthChangeOrderView 是创建静态 IP 升配带宽订单接口的响应视图。
+type BandwidthChangeOrderView struct {
+	OrderID       uint         `json:"order_id"`
+	OrderNo       string       `json:"order_no"`
+	OperationID   uint         `json:"operation_id"`
+	InstanceID    uint         `json:"instance_id"`
+	ConnectionID  uint         `json:"connection_id"`
+	CurrentMbps   int          `json:"current_mbps"`
+	TargetMbps    int          `json:"target_mbps"`
+	StepMbps      int          `json:"step_mbps"`
+	Steps         int          `json:"steps"`
+	NextSpecKey   string       `json:"next_spec_key"`
+	RemainingDays int          `json:"remaining_days"`
+	TotalAmount   money.Amount `json:"total_amount"`
+	Currency      string       `json:"currency"`
+	Status        string       `json:"status"`
+	ExpiresAt     *time.Time   `json:"expires_at,omitempty"`
 }
 
 // CreatedRenewOrder 是续费订单落库后的返回结果。
@@ -217,6 +265,20 @@ type ApplyRenewFulfillmentCommand struct {
 	ProcurementOrderID      uint
 	CompletedAt             time.Time
 	Updates                 []RenewInstanceUpdate
+	Receipt                 jsonmap.JSON
+	FulfillmentPayload      string
+	FulfillmentDeliveryData jsonmap.JSON
+}
+
+// ApplyBandwidthChangeFulfillmentCommand 是升配带宽履约原子落库命令（迁移带宽/规格键、清零本地 SKU、释放占位并写入交付回执）。
+type ApplyBandwidthChangeFulfillmentCommand struct {
+	OperationID             uint
+	LocalOrderID            uint
+	ProcurementOrderID      uint
+	InstanceID              uint
+	TargetMbps              int
+	NextSpecKey             string
+	CompletedAt             time.Time
 	Receipt                 jsonmap.JSON
 	FulfillmentPayload      string
 	FulfillmentDeliveryData jsonmap.JSON

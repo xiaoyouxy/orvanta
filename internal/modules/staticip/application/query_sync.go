@@ -2,14 +2,29 @@ package application
 
 import (
 	"context"
+	"fmt"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/upstream"
+	"github.com/shopspring/decimal"
 )
+
+const passwordResetCooldown = 60 * time.Second
+
+type passwordResetGuard struct {
+	mu            sync.Mutex
+	inFlight      bool
+	cooldownUntil time.Time
+}
 
 // ListUserInstances 分页查询会员名下的静态 IP 实例，O(1) 批查连接策略与续费方案（零 N+1）。
 func (s *Service) ListUserInstances(userID uint, filter staticipcontract.InstanceListFilter) ([]domain.UserInstanceView, int64, error) {
@@ -29,6 +44,14 @@ func (s *Service) ListUserInstances(userID uint, filter staticipcontract.Instanc
 		return nil, 0, err
 	}
 	return views, total, nil
+}
+
+// SummarizeUserInstances 返回会员名下全部静态 IP 实例的状态汇总计数。
+func (s *Service) SummarizeUserInstances(userID uint) (staticipcontract.UserInstanceSummary, error) {
+	if userID == 0 {
+		return staticipcontract.UserInstanceSummary{}, staticipcontract.ErrForbidden
+	}
+	return s.instances.SummarizeByUser(userID)
 }
 
 // GetUserInstance 查询会员单条静态 IP 实例详情。
@@ -69,6 +92,32 @@ func (s *Service) SyncUserInstance(ctx context.Context, userID, instanceID uint)
 		return nil, staticipcontract.ErrNotFound
 	}
 	updated, err := s.syncInstanceFromProvider(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildUserInstanceViews([]domain.Instance{*updated})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// ResetUserInstancePassword 会员自助重置单条静态 IP 随机密码（免费、同步、事务外调上游）。
+func (s *Service) ResetUserInstancePassword(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error) {
+	if userID == 0 {
+		return nil, staticipcontract.ErrForbidden
+	}
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil || inst.UserID != userID {
+		return nil, staticipcontract.ErrNotFound
+	}
+	updated, err := s.resetInstancePassword(ctx, inst, "user", userID)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +186,136 @@ func (s *Service) SyncAdminInstance(ctx context.Context, instanceID uint) (*doma
 	return &views[0], nil
 }
 
+// ResetAdminInstancePassword 管理员重置单条静态 IP 随机密码（免费、同步、事务外调上游）。
+func (s *Service) ResetAdminInstancePassword(ctx context.Context, adminID, instanceID uint) (*domain.AdminInstanceView, error) {
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil {
+		return nil, staticipcontract.ErrNotFound
+	}
+	updated, err := s.resetInstancePassword(ctx, inst, "admin", adminID)
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildAdminInstanceViews([]domain.Instance{*updated})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+func (s *Service) resetInstancePassword(ctx context.Context, inst *domain.Instance, actorType string, actorID uint) (*domain.Instance, error) {
+	now := time.Now().UTC()
+	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
+		return nil, staticipcontract.ErrPasswordResetNotAllowed
+	}
+	if inst.ExpireAt != nil && !inst.ExpireAt.IsZero() && !now.Before(inst.ExpireAt.UTC()) {
+		return nil, staticipcontract.ErrPasswordResetNotAllowed
+	}
+
+	conn, err := s.bindings.GetConnectionSummary(inst.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, staticipcontract.ErrConnectionNotFound
+	}
+	protocol := strings.TrimSpace(inst.ProviderProtocol)
+	if protocol == "" {
+		protocol = strings.TrimSpace(conn.Protocol)
+	}
+	if !upstream.ProtocolCapabilities(protocol).SupportsChangePassword {
+		return nil, staticipcontract.ErrPasswordResetUnsupported
+	}
+	if conn.Status != constants.ConnectionStatusActive {
+		return nil, staticipcontract.ErrPasswordResetNotAllowed
+	}
+
+	release, err := s.acquirePasswordResetSlot(ctx, inst.ID, now)
+	if err != nil {
+		return nil, err
+	}
+	succeeded := false
+	defer func() {
+		release(succeeded)
+	}()
+
+	newPassword, err := s.providerGateway.UpdateStaticPassword(ctx, inst.ConnectionID, inst.ExternalInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	newPassword = strings.TrimSpace(newPassword)
+	if newPassword == "" {
+		return nil, staticipcontract.ErrProviderUnavailable
+	}
+
+	updatedAt := time.Now().UTC()
+	if err := s.instances.UpdatePasswordColumn(inst.ID, newPassword, updatedAt); err != nil {
+		return nil, err
+	}
+	succeeded = true
+
+	inst.Password = newPassword
+	inst.LastSyncedAt = &updatedAt
+	inst.UpdatedAt = updatedAt
+
+	logger.Infow("static_ip_password_reset",
+		"actor_type", actorType,
+		"actor_id", actorID,
+		"instance_id", inst.ID,
+		"connection_id", inst.ConnectionID,
+		"external_instance_id", inst.ExternalInstanceID,
+	)
+	return inst, nil
+}
+
+func (s *Service) acquirePasswordResetSlot(ctx context.Context, instanceID uint, now time.Time) (func(success bool), error) {
+	if s.periodicLock != nil || cache.Enabled() {
+		key := fmt.Sprintf("static_ip:password_reset:%d", instanceID)
+		claimed, err := s.claimPeriodicLock(ctx, key, passwordResetCooldown)
+		if err == nil {
+			if !claimed {
+				return nil, staticipcontract.ErrPasswordResetCooldown
+			}
+			return func(bool) {}, nil
+		}
+		logger.Warnw("static_ip_password_reset_lock_fallback", "instance_id", instanceID, "error", err)
+	}
+
+	raw, _ := s.passwordResetGuards.LoadOrStore(instanceID, &passwordResetGuard{})
+	guard := raw.(*passwordResetGuard)
+	guard.mu.Lock()
+	if guard.inFlight || now.Before(guard.cooldownUntil) {
+		guard.mu.Unlock()
+		return nil, staticipcontract.ErrPasswordResetCooldown
+	}
+	guard.inFlight = true
+	guard.mu.Unlock()
+
+	return func(success bool) {
+		guard.mu.Lock()
+		guard.inFlight = false
+		if success {
+			guard.cooldownUntil = time.Now().UTC().Add(passwordResetCooldown)
+		}
+		guard.mu.Unlock()
+	}, nil
+}
+
 func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Instance) (*domain.Instance, error) {
+	beforePassword := inst.Password
+	beforeMbps := inst.Mbps
+	beforeSpecKey := inst.SpecKey
+	var beforeExpireAt *time.Time
+	if inst.ExpireAt != nil {
+		t := inst.ExpireAt.UTC()
+		beforeExpireAt = &t
+	}
 	remote, err := s.providerGateway.GetStaticIP(ctx, inst.ConnectionID, inst.ExternalInstanceID)
 	if err != nil {
 		return nil, err
@@ -146,10 +324,56 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 		return nil, staticipcontract.ErrProviderUnavailable
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	applyRemoteStaticIP(inst, remote, now)
-	if err := s.instances.Update(inst); err != nil {
+	if err := s.instances.UpdateSyncedFields(inst); err != nil {
 		return nil, err
+	}
+	needReload := false
+	expireChanged, err := s.instances.UpdateExpireAtIfUnchanged(inst.ID, beforeExpireAt, inst.ExpireAt, inst.RenewCutoffAt, inst.Status, now)
+	if err != nil {
+		return nil, err
+	}
+	if !expireChanged {
+		needReload = true
+	}
+	if remotePassword := strings.TrimSpace(remote.Password); remotePassword != "" {
+		changed, err := s.instances.UpdatePasswordIfUnchanged(inst.ID, beforePassword, remotePassword, now)
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			needReload = true
+		}
+	}
+	if remote.Mbps > 0 && remote.Mbps != beforeMbps {
+		nextSpecKey := domain.BuildMigratedSpecKey(beforeSpecKey, remote.Mbps)
+		changed, err := s.instances.UpdateBandwidthIfUnchanged(inst.ID, beforeMbps, remote.Mbps, nextSpecKey, now)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			inst.Mbps = remote.Mbps
+			if nextSpecKey != "" {
+				inst.SpecKey = nextSpecKey
+			}
+			inst.LocalSKUID = 0
+		} else {
+			needReload = true
+		}
+	} else {
+		needReload = true
+	}
+	if needReload {
+		if fresh, loadErr := s.instances.GetByID(inst.ID); loadErr == nil && fresh != nil {
+			inst.Password = fresh.Password
+			inst.Mbps = fresh.Mbps
+			inst.SpecKey = fresh.SpecKey
+			inst.LocalSKUID = fresh.LocalSKUID
+			inst.ExpireAt = fresh.ExpireAt
+			inst.RenewCutoffAt = fresh.RenewCutoffAt
+			inst.Status = fresh.Status
+		}
 	}
 	return inst, nil
 }
@@ -200,8 +424,12 @@ func applyRemoteStaticIP(inst *domain.Instance, remote *upstream.StaticIPItem, n
 	if remote.NativeType > 0 {
 		inst.NativeType = remote.NativeType
 	}
-	if remote.Mbps > 0 {
+	if remote.Mbps > 0 && remote.Mbps != inst.Mbps {
 		inst.Mbps = remote.Mbps
+		if nextSpecKey := domain.BuildMigratedSpecKey(inst.SpecKey, remote.Mbps); nextSpecKey != "" {
+			inst.SpecKey = nextSpecKey
+		}
+		inst.LocalSKUID = 0
 	}
 	if remote.IsSpecialOffer {
 		inst.IsSpecialOffer = true
@@ -209,8 +437,9 @@ func applyRemoteStaticIP(inst *domain.Instance, remote *upstream.StaticIPItem, n
 	if remote.ActivatedAt != nil {
 		inst.ActivatedAt = remote.ActivatedAt
 	}
-	if remote.ExpireAt != nil {
+	if remote.ExpireAt != nil && !remote.ExpireAt.IsZero() {
 		inst.ExpireAt = remote.ExpireAt
+		inst.RenewCutoffAt = computeRenewCutoffAt(remote.ExpireAt, inst.ProviderProtocol)
 	}
 	if len(remote.ProviderMeta) > 0 {
 		inst.ProviderMeta = remote.ProviderMeta
@@ -223,6 +452,7 @@ type enrichmentIndex struct {
 	connections    map[uint]staticipcontract.ConnectionSummary
 	plansByConnSKU map[connSKUKey][]domain.RenewPlan
 	plansByConnKey map[connSpecKey][]domain.RenewPlan
+	specKeysByConn map[uint][]string
 }
 
 type connSKUKey struct {
@@ -259,6 +489,8 @@ func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentI
 
 	bySKU := make(map[connSKUKey][]domain.RenewPlan, len(plans))
 	bySpec := make(map[connSpecKey][]domain.RenewPlan, len(plans))
+	specKeysByConn := make(map[uint][]string, len(connIDs))
+	seenSpecKeys := make(map[connSpecKey]struct{}, len(plans))
 	for _, plan := range plans {
 		if plan.LocalSKUID > 0 {
 			k := connSKUKey{connectionID: plan.ConnectionID, localSKUID: plan.LocalSKUID}
@@ -267,6 +499,12 @@ func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentI
 		if key := strings.TrimSpace(plan.SpecKey); key != "" {
 			k := connSpecKey{connectionID: plan.ConnectionID, specKey: key}
 			bySpec[k] = append(bySpec[k], plan)
+			if plan.DurationDays > 0 && plan.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+				if _, exists := seenSpecKeys[k]; !exists {
+					seenSpecKeys[k] = struct{}{}
+					specKeysByConn[plan.ConnectionID] = append(specKeysByConn[plan.ConnectionID], key)
+				}
+			}
 		}
 	}
 
@@ -274,6 +512,7 @@ func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentI
 		connections:    connMap,
 		plansByConnSKU: bySKU,
 		plansByConnKey: bySpec,
+		specKeysByConn: specKeysByConn,
 	}, nil
 }
 
@@ -297,15 +536,17 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 		return nil, err
 	}
 
+	now := time.Now().UTC()
 	views := make([]domain.UserInstanceView, 0, len(instances))
 	for _, inst := range instances {
 		conn := idx.connections[inst.ConnectionID]
 		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
 		matched := idx.matchRenewPlans(inst)
-		canRenew := canRenewInstance(caps, conn.AllowRenew, len(matched), inst.Status)
+		canRenew := canRenewInstance(caps, conn, len(matched), inst, now)
+		canChangeBandwidth, bandwidthStepMbps, bandwidthOptions := idx.resolveBandwidthOptions(inst, caps, conn, now)
 
 		userPlans := make([]domain.UserRenewPlanView, 0, len(matched))
-		if conn.AllowRenew && caps.SupportsRenew {
+		if conn.Status == constants.ConnectionStatusActive && conn.AllowRenew && caps.SupportsRenew {
 			for _, plan := range matched {
 				userPlans = append(userPlans, domain.UserRenewPlanView{
 					ID:             plan.ID,
@@ -356,6 +597,9 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			Capabilities:       caps,
 			CanRenew:           canRenew,
 			RenewPlans:         userPlans,
+			CanChangeBandwidth: canChangeBandwidth,
+			BandwidthStepMbps:  bandwidthStepMbps,
+			BandwidthOptions:   bandwidthOptions,
 		})
 	}
 	return views, nil
@@ -367,12 +611,13 @@ func (s *Service) buildAdminInstanceViews(instances []domain.Instance) ([]domain
 		return nil, err
 	}
 
+	now := time.Now().UTC()
 	views := make([]domain.AdminInstanceView, 0, len(instances))
 	for _, inst := range instances {
 		conn := idx.connections[inst.ConnectionID]
 		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
 		matched := idx.matchRenewPlans(inst)
-		canRenew := canRenewInstance(caps, conn.AllowRenew, len(matched), inst.Status)
+		canRenew := canRenewInstance(caps, conn, len(matched), inst, now)
 		plansCopy := make([]domain.RenewPlan, len(matched))
 		copy(plansCopy, matched)
 
@@ -388,11 +633,30 @@ func (s *Service) buildAdminInstanceViews(instances []domain.Instance) ([]domain
 	return views, nil
 }
 
-func canRenewInstance(caps domain.Capabilities, allowRenew bool, planCount int, status string) bool {
-	if !caps.SupportsRenew || !allowRenew || planCount == 0 {
+func canRenewInstance(caps domain.Capabilities, conn staticipcontract.ConnectionSummary, planCount int, inst domain.Instance, now time.Time) bool {
+	if !caps.SupportsRenew || conn.Status != constants.ConnectionStatusActive || !conn.AllowRenew || planCount == 0 {
 		return false
 	}
-	return status != constants.StaticIPStatusFailed && status != constants.StaticIPStatusReleased
+	if inst.Status == constants.StaticIPStatusFailed || inst.Status == constants.StaticIPStatusReleased {
+		return false
+	}
+	if !caps.SupportsExpiredRenew && inst.Status == constants.StaticIPStatusExpired {
+		return false
+	}
+	nowUTC := now.UTC()
+	if inst.RenewCutoffAt != nil && !inst.RenewCutoffAt.IsZero() && !nowUTC.Before(inst.RenewCutoffAt.UTC()) {
+		return false
+	}
+	if inst.ExpireAt != nil && !inst.ExpireAt.IsZero() {
+		expireAt := inst.ExpireAt.UTC()
+		if !caps.SupportsExpiredRenew && !nowUTC.Before(expireAt) {
+			return false
+		}
+		if caps.RenewCutoffMinutes > 0 && !nowUTC.Add(time.Duration(caps.RenewCutoffMinutes)*time.Minute).Before(expireAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func toDomainCapabilities(caps upstream.ProviderCapabilities) domain.Capabilities {
@@ -413,4 +677,62 @@ func toDomainCapabilities(caps upstream.ProviderCapabilities) domain.Capabilitie
 		RenewScope:              caps.RenewScope,
 		SupportsCustomPassword:  caps.SupportsCustomPassword,
 	}
+}
+
+func (idx *enrichmentIndex) resolveBandwidthOptions(inst domain.Instance, caps domain.Capabilities, conn staticipcontract.ConnectionSummary, now time.Time) (bool, int, []int) {
+	if !caps.SupportsChangeBandwidth || conn.Status != constants.ConnectionStatusActive {
+		return false, 0, nil
+	}
+	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
+		return false, 0, nil
+	}
+	if inst.ExpireAt == nil || inst.ExpireAt.IsZero() || !now.UTC().Before(inst.ExpireAt.UTC()) {
+		return false, 0, nil
+	}
+	if inst.Mbps <= 0 {
+		return false, 0, nil
+	}
+	cfg := conn.PricingConfig
+	if cfg.BandwidthStepMbps <= 0 || !cfg.BandwidthStepUpstreamPrice.GreaterThan(decimal.Zero) {
+		return false, 0, nil
+	}
+	specKey := strings.TrimSpace(inst.SpecKey)
+	if specKey == "" {
+		return false, cfg.BandwidthStepMbps, nil
+	}
+	seen := make(map[int]struct{})
+	options := make([]int, 0)
+	for _, planSpecKey := range idx.specKeysByConn[inst.ConnectionID] {
+		candidateMbps := parseTrailingSpecKeyMbps(planSpecKey)
+		if candidateMbps <= inst.Mbps || (candidateMbps-inst.Mbps)%cfg.BandwidthStepMbps != 0 {
+			continue
+		}
+		if domain.BuildMigratedSpecKey(specKey, candidateMbps) != planSpecKey {
+			continue
+		}
+		if _, dup := seen[candidateMbps]; dup {
+			continue
+		}
+		seen[candidateMbps] = struct{}{}
+		options = append(options, candidateMbps)
+	}
+	sort.Ints(options)
+	return len(options) > 0, cfg.BandwidthStepMbps, options
+}
+
+func parseTrailingSpecKeyMbps(specKey string) int {
+	trimmed := strings.TrimSpace(specKey)
+	sepIdx := strings.LastIndex(trimmed, ":")
+	if sepIdx < 0 || sepIdx == len(trimmed)-1 {
+		return 0
+	}
+	last := trimmed[sepIdx+1:]
+	if len(last) > 1 && (last[len(last)-1] == 'm' || last[len(last)-1] == 'M') {
+		last = last[:len(last)-1]
+	}
+	parsed, err := strconv.Atoi(last)
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return parsed
 }

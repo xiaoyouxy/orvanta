@@ -145,6 +145,83 @@ type SyncOffersResult struct {
 	CreatedRoutes        int  `json:"created_routes"`
 	UpdatedRoutes        int  `json:"updated_routes"`
 	PausedNegativeMargin int  `json:"paused_negative_margin"`
+	CreatedRenewPlans    int  `json:"created_renew_plans"`
+	UpdatedRenewPlans    int  `json:"updated_renew_plans"`
+	SkippedRenewPlans    int  `json:"skipped_renew_plans"`
+}
+
+// SupplyRenewPlan represents a supply-managed static IP renewal plan (local_sku_id = 0).
+type SupplyRenewPlan struct {
+	ID               uint         `json:"id"`
+	ConnectionID     uint         `json:"connection_id"`
+	LocalProductID   uint         `json:"local_product_id"`
+	LocalSKUID       uint         `json:"local_sku_id"`
+	SpecKey          string       `json:"spec_key"`
+	ProviderPlanID   string       `json:"provider_plan_id"`
+	Name             string       `json:"name"`
+	DurationDays     int          `json:"duration_days"`
+	UpstreamPrice    money.Amount `json:"upstream_price"`
+	UpstreamCurrency string       `json:"upstream_currency"`
+	PriceAmount      money.Amount `json:"price_amount"`
+	Currency         string       `json:"currency"`
+	AutoPricing      bool         `json:"auto_pricing"`
+	IsActive         bool         `json:"is_active"`
+	SortOrder        int          `json:"sort_order"`
+	CreatedAt        time.Time    `json:"created_at"`
+	UpdatedAt        time.Time    `json:"updated_at"`
+}
+
+// SupplyRenewPlanAdminView enriches a supply renew plan with product line and connection metadata.
+type SupplyRenewPlanAdminView struct {
+	SupplyRenewPlan
+	ProductLineID   uint   `json:"product_line_id"`
+	ProductLineCode string `json:"product_line_code,omitempty"`
+	ConnectionName  string `json:"connection_name,omitempty"`
+	ProviderName    string `json:"provider_protocol,omitempty"`
+}
+
+// SupplyRenewPlanListFilter filters admin supply renew-plan queries.
+type SupplyRenewPlanListFilter struct {
+	ConnectionID  uint
+	ProductLineID uint
+	SpecKey       string
+	IsActive      *bool
+	AutoPricing   *bool
+	Page          int
+	PageSize      int
+}
+
+// CreateSupplyRenewPlanInput specifies fields for creating a supply-managed renew plan (local_sku_id = 0).
+type CreateSupplyRenewPlanInput struct {
+	ConnectionID     uint             `json:"connection_id"`
+	ProductLineID    uint             `json:"product_line_id,omitempty"`
+	LocalProductID   uint             `json:"local_product_id,omitempty"`
+	SpecKey          string           `json:"spec_key"`
+	ProviderPlanID   string           `json:"provider_plan_id"`
+	Name             string           `json:"name"`
+	DurationDays     int              `json:"duration_days"`
+	UpstreamPrice    *decimal.Decimal `json:"upstream_price,omitempty"`
+	UpstreamCurrency string           `json:"upstream_currency,omitempty"`
+	PriceAmount      *decimal.Decimal `json:"price_amount,omitempty"`
+	Currency         string           `json:"currency,omitempty"`
+	AutoPricing      *bool            `json:"auto_pricing,omitempty"`
+	IsActive         *bool            `json:"is_active,omitempty"`
+	SortOrder        int              `json:"sort_order"`
+}
+
+// UpdateSupplyRenewPlanInput specifies fields for updating a single supply renew plan while preserving its ID.
+type UpdateSupplyRenewPlanInput struct {
+	ID               uint             `json:"id"`
+	ProviderPlanID   *string          `json:"provider_plan_id,omitempty"`
+	Name             *string          `json:"name,omitempty"`
+	DurationDays     *int             `json:"duration_days,omitempty"`
+	UpstreamPrice    *decimal.Decimal `json:"upstream_price,omitempty"`
+	UpstreamCurrency *string          `json:"upstream_currency,omitempty"`
+	PriceAmount      *decimal.Decimal `json:"price_amount,omitempty"`
+	Currency         *string          `json:"currency,omitempty"`
+	AutoPricing      *bool            `json:"auto_pricing,omitempty"`
+	IsActive         *bool            `json:"is_active,omitempty"`
+	SortOrder        *int             `json:"sort_order,omitempty"`
 }
 
 // PurchaseRouteSpec is the resolved upstream route returned for new static IP purchases.

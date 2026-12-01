@@ -579,6 +579,23 @@ export interface AdminUserLoginLog {
 }
 
 // --- SiteConnection ---
+export interface AdminStaticIPPricingConfig {
+  min_margin_percent?: number
+  base_bandwidth_mbps?: number
+  bandwidth_step_mbps?: number
+  bandwidth_step_upstream_price?: number
+  duration_multipliers?: Record<string, number>
+}
+
+export interface AdminSiteConnectionPingResult {
+  site_name?: string
+  protocol_version?: string
+  user_id?: number
+  balance?: string
+  currency?: string
+  member_level?: Record<string, unknown>
+}
+
 export interface AdminSiteConnection {
   id: number
   name: string
@@ -593,6 +610,7 @@ export interface AdminSiteConnection {
   status?: string
   is_active: boolean
   last_ping_at?: string
+  last_ping_ok?: boolean
   last_ping_status?: string
   exchange_rate?: number
   price_markup_percent?: number
@@ -710,6 +728,12 @@ export interface AdminStaticIPCapabilities {
   supports_cancel_order: boolean
   supports_webhook: boolean
   idempotent_on_req_order_no: boolean
+  supports_live_quote?: boolean
+  supports_live_stock?: boolean
+  supports_expired_renew?: boolean
+  renew_cutoff_minutes?: number
+  renew_scope?: string
+  supports_custom_password?: boolean
 }
 
 export interface AdminStaticIPRenewPlan {
@@ -816,6 +840,7 @@ export interface AdminStaticIPInstance {
   is_special_offer: boolean
   activated_at?: string
   expire_at?: string
+  renew_cutoff_at?: string
   last_synced_at?: string
   reminded_tier_days?: number
   reminded_expire_at?: string

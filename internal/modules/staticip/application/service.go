@@ -1,6 +1,8 @@
 package application
 
 import (
+	"sync"
+
 	"github.com/dujiao-next/internal/constants"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
@@ -23,17 +25,18 @@ type Options struct {
 
 // Service 编排静态 IP 选品、SKU 绑定与方案 2A 定价、首购交付落库、续费下单与履约、到期扫描及用户/后台实例查询与同步。
 type Service struct {
-	instances          staticipcontract.InstanceRepository
-	renewPlans         staticipcontract.RenewPlanRepository
-	bindings           staticipcontract.BindingStore
-	providerGateway    staticipcontract.ProviderGateway
-	orderReader        staticipcontract.OrderReader
-	currencyProvider   staticipcontract.CurrencyProvider
-	operations         staticipcontract.OperationRepository
-	orderCreator       staticipcontract.RenewOrderCreator
-	expiryNotifier     staticipcontract.ExpiryNotifier
-	periodicLock       staticipcontract.PeriodicLock
-	expiryScanPageSize int
+	instances           staticipcontract.InstanceRepository
+	renewPlans          staticipcontract.RenewPlanRepository
+	bindings            staticipcontract.BindingStore
+	providerGateway     staticipcontract.ProviderGateway
+	orderReader         staticipcontract.OrderReader
+	currencyProvider    staticipcontract.CurrencyProvider
+	operations          staticipcontract.OperationRepository
+	orderCreator        staticipcontract.RenewOrderCreator
+	expiryNotifier      staticipcontract.ExpiryNotifier
+	periodicLock        staticipcontract.PeriodicLock
+	expiryScanPageSize  int
+	passwordResetGuards sync.Map
 }
 
 var (

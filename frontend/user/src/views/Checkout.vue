@@ -37,7 +37,7 @@
                   <SmartImage :src="checkoutItemImage(item)" alt="" img-class="h-full w-full object-cover" />
                 </div>
                 <div class="min-w-0 flex-1">
-                  <router-link :to="`/products/${item.slug}`" class="line-clamp-2 text-sm font-semibold leading-snug hover:underline md:text-[15px]">
+                  <router-link :to="resolveCartItemRoute(item)" class="line-clamp-2 text-sm font-semibold leading-snug hover:underline md:text-[15px]">
                     {{ getLocalizedText(item.title) }}
                   </router-link>
                   <p class="mt-0.5 truncate text-xs text-muted-foreground">
@@ -135,7 +135,6 @@
         <aside class="theme-float h-fit rounded-[22px] bg-card p-5 md:rounded-[28px] md:p-6 lg:sticky lg:top-24 lg:col-span-5">
           <h2 :class="panelTitle">{{ t('checkout.submitTitle') }}</h2>
 
-          <!-- 没有金额的优惠行不占位 -->
           <dl class="mt-4 space-y-2.5 text-sm text-muted-foreground">
             <div class="flex items-center justify-between">
               <dt>{{ t('cart.itemsCount') }}</dt>
@@ -180,11 +179,9 @@
             <AlertDescription>{{ checkoutAlert.message }}</AlertDescription>
           </Alert>
 
-          <!-- Payment Channel Selection -->
           <div class="mt-6">
             <h3 class="mb-2.5 text-[13px] font-semibold text-muted-foreground">{{ t('checkout.paymentMethod') }}</h3>
 
-            <!-- Wallet Balance -->
             <div v-if="showBalanceOption" class="mb-2 rounded-2xl bg-secondary px-4 py-3">
               <label class="flex cursor-pointer items-center justify-between gap-3">
                 <span>
@@ -210,7 +207,6 @@
               </div>
             </div>
 
-            <!-- Channel Grid (hidden in wallet-only mode) -->
             <template v-if="!walletOnlyPayment">
               <div v-if="requiresOnlineChannel && paymentChannels.length > 0" class="grid grid-cols-2 gap-2">
                 <button v-for="channel in paymentChannels" :key="channel.id"
@@ -271,6 +267,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { useCheckout } from '../composables/useCheckout'
+import { resolveCartItemRoute } from '../stores/cart'
 
 const { t } = useI18n()
 
@@ -296,8 +293,6 @@ const {
   submitting, canSubmit, handleSubmit,
 } = useCheckout()
 
-// 这两个引用仅通过模板字符串 ref 绑定（刷新/重置逻辑在 composable 内），
-// vue-tsc 不将字符串模板 ref 计为使用，这里显式标记避免 noUnusedLocals 误报。
 void guestImageCaptchaRef
 void guestTurnstileRef
 </script>

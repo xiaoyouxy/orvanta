@@ -12,7 +12,6 @@
         <CheckoutSteps plain current-step="cart" class="w-full sm:w-[26rem]" />
       </div>
 
-      <!-- Empty State -->
       <EmptyState
         v-if="cartItems.length === 0"
         icon="cart"
@@ -28,14 +27,14 @@
             :key="cartItemKey(item)"
             class="theme-float flex gap-3 rounded-[22px] bg-card p-3 md:gap-5 md:p-4"
           >
-            <router-link :to="`/products/${item.slug}`" class="h-20 w-20 shrink-0 overflow-hidden rounded-2xl bg-secondary md:h-24 md:w-24" tabindex="-1" aria-hidden="true">
+            <router-link :to="resolveCartItemRoute(item)" class="h-20 w-20 shrink-0 overflow-hidden rounded-2xl bg-secondary md:h-24 md:w-24" tabindex="-1" aria-hidden="true">
               <SmartImage :src="cartItemImage(item)" alt="" img-class="h-full w-full object-cover" />
             </router-link>
 
             <div class="flex min-w-0 flex-1 flex-col">
               <div class="flex items-start gap-2">
                 <div class="min-w-0 flex-1">
-                  <router-link :to="`/products/${item.slug}`" class="line-clamp-2 text-[15px] font-semibold leading-snug hover:underline md:text-base">
+                  <router-link :to="resolveCartItemRoute(item)" class="line-clamp-2 text-[15px] font-semibold leading-snug hover:underline md:text-base">
                     {{ getLocalizedText(item.title) }}
                   </router-link>
                   <p v-if="itemSkuDisplay(item)" class="mt-1 truncate text-[13px] text-muted-foreground">{{ itemSkuDisplay(item) }}</p>
@@ -141,6 +140,7 @@ import EmptyState from '../components/EmptyState.vue'
 import SmartImage from '../components/SmartImage.vue'
 import CheckoutSteps from '../components/checkout/CheckoutSteps.vue'
 import { useCart } from '../composables/useCart'
+import { resolveCartItemRoute } from '../stores/cart'
 
 const { t } = useI18n()
 

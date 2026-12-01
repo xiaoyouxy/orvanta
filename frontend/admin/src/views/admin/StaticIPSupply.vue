@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, Calculator, Globe, Layers, Plus, RefreshCw, RotateCcw, Route, UploadCloud } from 'lucide-vue-next'
+import { AlertTriangle, Calculator, CalendarClock, Globe, Layers, Plus, RefreshCw, RotateCcw, Route, UploadCloud } from 'lucide-vue-next'
 import type { AdminSiteConnection } from '@/api/types'
 import {
   staticIpSupplyAPI,
+  type CreateStaticIPSupplyRenewPlanPayload,
   type StaticIPProductLine,
   type StaticIPRepriceApplyResult,
   type StaticIPRepricePreviewResult,
   type StaticIPRouteAdminView,
+  type StaticIPSupplyRenewPlanView,
   type SyncStaticIPOffersResult,
   type UpdateStaticIPRoutePayload,
+  type UpdateStaticIPSupplyRenewPlanPayload,
 } from '@/api/staticIpSupply'
 import IdCell from '@/components/IdCell.vue'
 import ListPagination from '@/components/ListPagination.vue'
@@ -22,6 +25,7 @@ import { Dialog, DialogFooter, DialogHeader, DialogScrollContent, DialogTitle } 
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
@@ -48,16 +52,23 @@ const canResetCircuit = computed(() => authStore.hasPermission('POST:/admin/stat
 const canSyncOffers = computed(() => authStore.hasPermission('POST:/admin/static-ips/offers/sync'))
 const canPreviewReprice = computed(() => authStore.hasPermission('POST:/admin/static-ips/reprice/preview'))
 const canApplyReprice = computed(() => authStore.hasPermission('POST:/admin/static-ips/reprice/apply'))
+const canViewRenewPlans = computed(() => authStore.hasPermission('GET:/admin/static-ips/supply/renew-plans'))
+const canCreateRenewPlans = computed(() => authStore.hasPermission('POST:/admin/static-ips/supply/renew-plans'))
+const canEditRenewPlans = computed(() => authStore.hasPermission('PUT:/admin/static-ips/supply/renew-plans/:id'))
 
-const activeTab = ref(canViewRoutes.value ? 'routes' : 'lines')
+const activeTab = ref(canViewRoutes.value ? 'routes' : canViewRenewPlans.value ? 'renew-plans' : 'lines')
 const loadingLines = ref(false)
 const loadingRoutes = ref(false)
+const loadingRenewPlans = ref(false)
 const savingHotCountries = ref(false)
 const resettingRouteId = ref<number | null>(null)
+const updatingRenewPlanId = ref<number | null>(null)
 
 const lines = ref<StaticIPProductLine[]>([])
 const connections = ref<AdminSiteConnection[]>([])
 const routes = ref<StaticIPRouteAdminView[]>([])
+const renewPlans = ref<StaticIPSupplyRenewPlanView[]>([])
+const renewPlanPriceDrafts = reactive<Record<number, string>>({})
 const hotCountriesInput = ref('')
 
 const routePagination = reactive({
@@ -71,6 +82,37 @@ const routeFilters = reactive({
   product_line_id: ALL_VALUE,
   connection_id: ALL_VALUE,
   route_status: ALL_VALUE,
+})
+
+const renewPlanPagination = reactive({
+  page: 1,
+  page_size: 20,
+  total: 0,
+  total_page: 1,
+})
+
+const renewPlanFilters = reactive({
+  connection_id: ALL_VALUE,
+  product_line_id: ALL_VALUE,
+  spec_key: '',
+})
+
+const renewPlanDialogOpen = ref(false)
+const creatingRenewPlan = ref(false)
+const renewPlanCreateForm = reactive({
+  connection_id: '',
+  product_line_id: ALL_VALUE,
+  spec_key: '',
+  provider_plan_id: '',
+  name: '',
+  duration_days: 30,
+  upstream_price: '',
+  upstream_currency: 'USD',
+  price_amount: '',
+  currency: '',
+  auto_pricing: true,
+  is_active: true,
+  sort_order: 30,
 })
 
 const repriceForm = reactive({
@@ -124,12 +166,9 @@ const routeEditForm = reactive({
 })
 
 const sortedConnections = computed(() =>
-  [...connections.value].sort((a, b) => {
-    const aStatic = isStaticProxyProtocol(a.protocol) ? 0 : 1
-    const bStatic = isStaticProxyProtocol(b.protocol) ? 0 : 1
-    if (aStatic !== bStatic) return aStatic - bStatic
-    return a.id - b.id
-  }),
+  connections.value
+    .filter((conn) => isStaticProxyProtocol(conn.protocol))
+    .sort((a, b) => a.id - b.id),
 )
 
 const hotCountryCodes = computed(() =>
@@ -158,6 +197,9 @@ const fetchConnections = async () => {
     }
     if (!syncForm.connection_id && firstConn) {
       syncForm.connection_id = String(firstConn.id)
+    }
+    if (!renewPlanCreateForm.connection_id && firstConn) {
+      renewPlanCreateForm.connection_id = String(firstConn.id)
     }
   } catch (err: any) {
     connections.value = []
@@ -237,8 +279,206 @@ const fetchRoutes = async (page = 1) => {
   }
 }
 
+const fetchRenewPlans = async (page = 1) => {
+  if (!canViewRenewPlans.value) {
+    renewPlans.value = []
+    return
+  }
+  loadingRenewPlans.value = true
+  try {
+    const params: Record<string, unknown> = {
+      page,
+      page_size: renewPlanPagination.page_size,
+    }
+    if (renewPlanFilters.connection_id !== ALL_VALUE) {
+      params.connection_id = Number(renewPlanFilters.connection_id)
+    }
+    if (renewPlanFilters.product_line_id !== ALL_VALUE) {
+      params.product_line_id = Number(renewPlanFilters.product_line_id)
+    }
+    if (renewPlanFilters.spec_key.trim()) {
+      params.spec_key = renewPlanFilters.spec_key.trim()
+    }
+    const res = await staticIpSupplyAPI.listRenewPlans(params, [403])
+    const items = (res.data?.data || []) as StaticIPSupplyRenewPlanView[]
+    renewPlans.value = items
+    for (const item of items) {
+      renewPlanPriceDrafts[item.id] = item.price_amount
+    }
+    const p = res.data?.pagination
+    if (p) {
+      renewPlanPagination.page = p.page
+      renewPlanPagination.page_size = p.page_size
+      renewPlanPagination.total = p.total
+      renewPlanPagination.total_page = p.total_page
+    }
+  } catch (err: any) {
+    renewPlans.value = []
+    if (err?.statusCode !== 403) {
+      notifyUnhandledError(err)
+    }
+  } finally {
+    loadingRenewPlans.value = false
+  }
+}
+
 const refreshAll = async () => {
-  await Promise.all([fetchConnections(), fetchLines(), fetchHotCountries(), fetchRoutes(routePagination.page)])
+  await Promise.all([
+    fetchConnections(),
+    fetchLines(),
+    fetchHotCountries(),
+    fetchRoutes(routePagination.page),
+    fetchRenewPlans(renewPlanPagination.page),
+  ])
+}
+
+const handleRenewPlanFilterReset = () => {
+  renewPlanFilters.connection_id = ALL_VALUE
+  renewPlanFilters.product_line_id = ALL_VALUE
+  renewPlanFilters.spec_key = ''
+  fetchRenewPlans(1)
+}
+
+const handleRenewPlanFilterEnter = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  fetchRenewPlans(1)
+}
+
+const changeRenewPlanPage = (page: number) => {
+  if (page < 1 || page > renewPlanPagination.total_page) return
+  fetchRenewPlans(page)
+}
+
+const changeRenewPlanPageSize = (size: number) => {
+  if (size === renewPlanPagination.page_size) return
+  renewPlanPagination.page_size = size
+  fetchRenewPlans(1)
+}
+
+const applyUpdatedRenewPlan = (updated: StaticIPSupplyRenewPlanView) => {
+  const idx = renewPlans.value.findIndex((item) => item.id === updated.id)
+  if (idx >= 0) {
+    renewPlans.value[idx] = updated
+  }
+  renewPlanPriceDrafts[updated.id] = updated.price_amount
+}
+
+const patchRenewPlan = async (plan: StaticIPSupplyRenewPlanView, payload: UpdateStaticIPSupplyRenewPlanPayload) => {
+  updatingRenewPlanId.value = plan.id
+  try {
+    const res = await staticIpSupplyAPI.updateRenewPlan(plan.id, payload)
+    const updated = res.data?.data as StaticIPSupplyRenewPlanView | undefined
+    if (updated) {
+      applyUpdatedRenewPlan(updated)
+    } else {
+      await fetchRenewPlans(renewPlanPagination.page)
+    }
+    notifySuccess(t('staticIpSupply.messages.renewPlanUpdated'))
+  } catch (err: any) {
+    renewPlanPriceDrafts[plan.id] = plan.price_amount
+    notifyUnhandledError(err)
+  } finally {
+    updatingRenewPlanId.value = null
+  }
+}
+
+const handleSaveRenewPlanPrice = async (plan: StaticIPSupplyRenewPlanView) => {
+  const rawPrice = String(renewPlanPriceDrafts[plan.id] ?? '').trim()
+  if (!isValidPositiveDecimal(rawPrice)) {
+    notifyError(t('staticIpSupply.messages.invalidRenewPlanPrice'))
+    return
+  }
+  await patchRenewPlan(plan, {
+    price_amount: rawPrice,
+    auto_pricing: false,
+  })
+}
+
+const handleRenewPlanPriceEnter = (event: KeyboardEvent, plan: StaticIPSupplyRenewPlanView) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void handleSaveRenewPlanPrice(plan)
+}
+
+const handleToggleRenewPlanAutoPricing = async (plan: StaticIPSupplyRenewPlanView, nextVal: boolean) => {
+  await patchRenewPlan(plan, { auto_pricing: nextVal })
+}
+
+const handleToggleRenewPlanActive = async (plan: StaticIPSupplyRenewPlanView, nextVal: boolean) => {
+  await patchRenewPlan(plan, { is_active: nextVal })
+}
+
+const openCreateRenewPlanDialog = () => {
+  const firstConn = sortedConnections.value[0]
+  renewPlanCreateForm.connection_id = firstConn ? String(firstConn.id) : ''
+  renewPlanCreateForm.product_line_id = ALL_VALUE
+  renewPlanCreateForm.spec_key = ''
+  renewPlanCreateForm.provider_plan_id = ''
+  renewPlanCreateForm.name = ''
+  renewPlanCreateForm.duration_days = 30
+  renewPlanCreateForm.upstream_price = ''
+  renewPlanCreateForm.upstream_currency = 'USD'
+  renewPlanCreateForm.price_amount = ''
+  renewPlanCreateForm.currency = ''
+  renewPlanCreateForm.auto_pricing = true
+  renewPlanCreateForm.is_active = true
+  renewPlanCreateForm.sort_order = 30
+  renewPlanDialogOpen.value = true
+}
+
+const handleCreateRenewPlan = async () => {
+  const connectionId = Number(renewPlanCreateForm.connection_id)
+  const specKey = renewPlanCreateForm.spec_key.trim()
+  const providerPlanId = renewPlanCreateForm.provider_plan_id.trim()
+  const durationDays = Number(renewPlanCreateForm.duration_days)
+  if (!connectionId || !specKey || !providerPlanId || !Number.isFinite(durationDays) || durationDays <= 0) {
+    notifyError(t('staticIpSupply.messages.renewPlanRequiredFields'))
+    return
+  }
+  const priceStr = renewPlanCreateForm.price_amount.trim()
+  const upstreamStr = renewPlanCreateForm.upstream_price.trim()
+  if (priceStr && !isValidPositiveDecimal(priceStr)) {
+    notifyError(t('staticIpSupply.messages.invalidRenewPlanPrice'))
+    return
+  }
+  if (!renewPlanCreateForm.auto_pricing && !priceStr) {
+    notifyError(t('staticIpSupply.messages.invalidRenewPlanPrice'))
+    return
+  }
+
+  creatingRenewPlan.value = true
+  try {
+    const payload: CreateStaticIPSupplyRenewPlanPayload = {
+      connection_id: connectionId,
+      product_line_id: renewPlanCreateForm.product_line_id !== ALL_VALUE ? Number(renewPlanCreateForm.product_line_id) : undefined,
+      spec_key: specKey,
+      provider_plan_id: providerPlanId,
+      name: renewPlanCreateForm.name.trim() || `${durationDays} Days`,
+      duration_days: Math.trunc(durationDays),
+      upstream_currency: renewPlanCreateForm.upstream_currency.trim().toUpperCase() || 'USD',
+      auto_pricing: renewPlanCreateForm.auto_pricing,
+      is_active: renewPlanCreateForm.is_active,
+      sort_order: Number(renewPlanCreateForm.sort_order) || Math.trunc(durationDays),
+    }
+    if (upstreamStr) {
+      payload.upstream_price = upstreamStr
+    }
+    if (priceStr) {
+      payload.price_amount = priceStr
+    }
+    if (renewPlanCreateForm.currency.trim()) {
+      payload.currency = renewPlanCreateForm.currency.trim().toUpperCase()
+    }
+    await staticIpSupplyAPI.createRenewPlan(payload)
+    notifySuccess(t('staticIpSupply.messages.renewPlanCreated'))
+    renewPlanDialogOpen.value = false
+    await fetchRenewPlans(1)
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    creatingRenewPlan.value = false
+  }
 }
 
 const handleRouteFilterReset = () => {
@@ -479,7 +719,7 @@ const handleSyncOffers = async () => {
       }),
     )
     syncDialogOpen.value = false
-    await fetchRoutes(1)
+    await Promise.all([fetchRoutes(1), fetchRenewPlans(1)])
   } catch (err: any) {
     notifyUnhandledError(err)
   } finally {
@@ -526,7 +766,7 @@ const handleApplyReprice = async () => {
       }),
     )
     repriceDialogOpen.value = false
-    await fetchRoutes(routePagination.page)
+    await Promise.all([fetchRoutes(routePagination.page), fetchRenewPlans(renewPlanPagination.page)])
   } catch (err: any) {
     notifyUnhandledError(err)
   } finally {
@@ -548,6 +788,24 @@ const routeStatusVariant = (status: string): 'default' | 'secondary' | 'destruct
 const routeStatusLabel = (status: string) => {
   const key = `staticIpSupply.routes.status.${status}`
   return t(key)
+}
+
+const stockStatusVariant = (status?: string): 'default' | 'secondary' | 'destructive' | 'outline' => {
+  switch (status) {
+    case 'in_stock':
+      return 'default'
+    case 'low_stock':
+      return 'secondary'
+    case 'out_of_stock':
+      return 'destructive'
+    default:
+      return 'outline'
+  }
+}
+
+const stockStatusLabel = (status?: string) => {
+  const normalized = status && ['in_stock', 'low_stock', 'out_of_stock', 'unknown'].includes(status) ? status : 'unknown'
+  return t(`staticIpSupply.routes.stockStatus.${normalized}`)
 }
 
 const lineDisplayName = (line: StaticIPProductLine) =>
@@ -578,10 +836,10 @@ onMounted(async () => {
         <Button
           variant="outline"
           data-testid="refresh-supply-btn"
-          :disabled="loadingRoutes || loadingLines"
+          :disabled="loadingRoutes || loadingLines || loadingRenewPlans"
           @click="refreshAll"
         >
-          <RefreshCw class="mr-1.5 h-4 w-4" :class="loadingRoutes || loadingLines ? 'animate-spin' : ''" />
+          <RefreshCw class="mr-1.5 h-4 w-4" :class="loadingRoutes || loadingLines || loadingRenewPlans ? 'animate-spin' : ''" />
           {{ t('staticIpSupply.refresh') }}
         </Button>
       </div>
@@ -653,16 +911,20 @@ onMounted(async () => {
     </Card>
 
     <Tabs v-model="activeTab" class="space-y-4">
-      <TabsList>
-        <TabsTrigger v-if="canViewRoutes" value="routes" data-testid="tab-routes" class="gap-1.5">
+      <TabsList class="max-w-full flex-nowrap overflow-x-auto">
+        <TabsTrigger v-if="canViewRoutes" value="routes" data-testid="tab-routes" class="flex-none gap-1.5">
           <Route class="h-4 w-4" />
           {{ t('staticIpSupply.tabs.routes') }}
         </TabsTrigger>
-        <TabsTrigger value="lines" data-testid="tab-lines" class="gap-1.5">
+        <TabsTrigger v-if="canViewRenewPlans" value="renew-plans" data-testid="tab-renew-plans" class="flex-none gap-1.5">
+          <CalendarClock class="h-4 w-4" />
+          {{ t('staticIpSupply.tabs.renewPlans') }}
+        </TabsTrigger>
+        <TabsTrigger value="lines" data-testid="tab-lines" class="flex-none gap-1.5">
           <Layers class="h-4 w-4" />
           {{ t('staticIpSupply.tabs.lines') }}
         </TabsTrigger>
-        <TabsTrigger v-if="canViewHotCountries" value="hot-countries" data-testid="tab-hot-countries" class="gap-1.5">
+        <TabsTrigger v-if="canViewHotCountries" value="hot-countries" data-testid="tab-hot-countries" class="flex-none gap-1.5">
           <Globe class="h-4 w-4" />
           {{ t('staticIpSupply.tabs.hotCountries') }}
         </TabsTrigger>
@@ -719,8 +981,8 @@ onMounted(async () => {
         </div>
 
         <div class="rounded-xl border border-border bg-card">
-          <TableSkeleton v-if="loadingRoutes" :rows="6" :columns="8" />
-          <div v-else class="overflow-x-auto">
+          <TableSkeleton v-if="loadingRoutes" :rows="6" :columns="10" />
+          <div v-else tabindex="0" role="region" :aria-label="t('staticIpSupply.tabs.routes')" class="overflow-x-auto">
             <Table data-testid="routes-table" class="text-xs [&_th]:px-1.5 [&_td]:px-1.5">
               <TableHeader>
                 <TableRow>
@@ -730,6 +992,7 @@ onMounted(async () => {
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.upstreamPrice') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.localPrice') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.priority') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.stockStatus') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.status') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.circuit') }}</TableHead>
                   <TableHead class="text-right whitespace-nowrap">{{ t('staticIpSupply.routes.columns.actions') }}</TableHead>
@@ -737,7 +1000,7 @@ onMounted(async () => {
               </TableHeader>
               <TableBody>
                 <TableRow v-if="routes.length === 0">
-                  <TableCell colspan="9" class="py-10 text-center text-muted-foreground">
+                  <TableCell colspan="10" class="py-10 text-center text-muted-foreground">
                     {{ t('staticIpSupply.routes.empty') }}
                   </TableCell>
                 </TableRow>
@@ -789,6 +1052,14 @@ onMounted(async () => {
                   </TableCell>
                   <TableCell class="whitespace-nowrap">
                     <Badge variant="outline">{{ item.priority }}</Badge>
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <Badge
+                      :variant="stockStatusVariant(item.stock_status)"
+                      :data-testid="`route-stock-status-badge-${item.id}`"
+                    >
+                      {{ stockStatusLabel(item.stock_status) }}
+                    </Badge>
                   </TableCell>
                   <TableCell class="whitespace-nowrap">
                     <Badge
@@ -850,6 +1121,208 @@ onMounted(async () => {
               :page-size-options="pageSizeOptions"
               @change-page="changeRoutePage"
               @change-page-size="changeRoutePageSize"
+            />
+          </div>
+        </div>
+      </TabsContent>
+
+      <TabsContent v-if="canViewRenewPlans" value="renew-plans" class="space-y-4">
+        <div class="rounded-xl border border-border bg-card p-4">
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-6">
+            <Select v-if="canViewConnections" v-model="renewPlanFilters.connection_id">
+              <SelectTrigger class="h-9 w-full" data-testid="renew-plan-filter-connection">
+                <SelectValue :placeholder="t('staticIpSupply.renewPlans.filters.connection')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.renewPlans.filters.allConnections') }}</SelectItem>
+                <SelectItem v-for="conn in sortedConnections" :key="conn.id" :value="String(conn.id)">
+                  #{{ conn.id }} {{ conn.name }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select v-model="renewPlanFilters.product_line_id">
+              <SelectTrigger class="h-9 w-full" data-testid="renew-plan-filter-line">
+                <SelectValue :placeholder="t('staticIpSupply.renewPlans.filters.productLine')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.renewPlans.filters.allLines') }}</SelectItem>
+                <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
+                  {{ lineDisplayName(line) }} ({{ line.code }})
+                </SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Input
+              v-model="renewPlanFilters.spec_key"
+              class="h-9 lg:col-span-2"
+              data-testid="renew-plan-filter-spec-key"
+              :placeholder="t('staticIpSupply.renewPlans.filters.specKeyPlaceholder')"
+              @keydown.enter="handleRenewPlanFilterEnter"
+            />
+
+            <div class="flex flex-wrap items-center gap-2 lg:col-span-2">
+              <Button class="h-9" data-testid="renew-plan-filter-search-btn" @click="fetchRenewPlans(1)">
+                {{ t('staticIpSupply.renewPlans.filters.search') }}
+              </Button>
+              <Button class="h-9" variant="outline" @click="handleRenewPlanFilterReset">
+                {{ t('staticIpSupply.renewPlans.filters.reset') }}
+              </Button>
+              <Button
+                v-if="canCreateRenewPlans"
+                class="h-9 ml-auto"
+                data-testid="create-renew-plan-btn"
+                @click="openCreateRenewPlanDialog"
+              >
+                <Plus class="mr-1.5 h-4 w-4" />
+                {{ t('staticIpSupply.renewPlans.createBtn') }}
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-border bg-card">
+          <TableSkeleton v-if="loadingRenewPlans" :rows="6" :columns="9" />
+          <div
+            v-else
+            tabindex="0"
+            role="region"
+            :aria-label="t('staticIpSupply.tabs.renewPlans')"
+            class="overflow-x-auto"
+          >
+            <Table data-testid="renew-plans-table" class="text-xs [&_th]:px-2 [&_td]:px-2">
+              <TableHeader>
+                <TableRow>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.id') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.specKey') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.connection') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.duration') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.upstreamPrice') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.localPrice') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.pricingMode') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.status') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.renewPlans.columns.updatedAt') }}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow v-if="renewPlans.length === 0">
+                  <TableCell colspan="9" class="py-10 text-center text-muted-foreground">
+                    {{ t('staticIpSupply.renewPlans.empty') }}
+                  </TableCell>
+                </TableRow>
+                <TableRow
+                  v-for="plan in renewPlans"
+                  :key="plan.id"
+                  :data-testid="`renew-plan-row-${plan.id}`"
+                >
+                  <TableCell class="whitespace-nowrap">
+                    <IdCell :value="plan.id" />
+                  </TableCell>
+                  <TableCell>
+                    <div class="max-w-[190px] truncate font-mono font-medium" :title="plan.spec_key">
+                      {{ plan.spec_key }}
+                    </div>
+                    <div class="max-w-[190px] truncate text-xs text-muted-foreground" :title="plan.product_line_code || '-'">
+                      {{ plan.product_line_code || '-' }}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <div
+                      class="max-w-[170px] truncate font-medium"
+                      :title="`#${plan.connection_id} ${plan.connection_name || '-'}`"
+                    >
+                      #{{ plan.connection_id }} {{ plan.connection_name || '-' }}
+                    </div>
+                    <div
+                      class="max-w-[170px] truncate text-xs text-muted-foreground"
+                      :title="`${plan.name} (${plan.provider_plan_id})`"
+                    >
+                      {{ plan.name }} · {{ plan.provider_plan_id }}
+                    </div>
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <Badge variant="outline">
+                      {{ t('staticIpSupply.renewPlans.durationDays', { days: plan.duration_days }) }}
+                    </Badge>
+                  </TableCell>
+                  <TableCell class="font-mono whitespace-nowrap">
+                    {{ plan.upstream_price }} {{ plan.upstream_currency }}
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <div v-if="canEditRenewPlans" class="flex items-center gap-1.5">
+                      <Input
+                        v-model="renewPlanPriceDrafts[plan.id]"
+                        type="text"
+                        inputmode="decimal"
+                        class="h-7 w-24 font-mono text-xs"
+                        :data-testid="`renew-plan-price-input-${plan.id}`"
+                        :disabled="updatingRenewPlanId === plan.id"
+                        @keydown.enter="handleRenewPlanPriceEnter($event, plan)"
+                      />
+                      <span class="text-muted-foreground">{{ plan.currency }}</span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        class="h-7 px-2 text-xs"
+                        :data-testid="`save-renew-plan-price-btn-${plan.id}`"
+                        :disabled="updatingRenewPlanId === plan.id"
+                        @click="handleSaveRenewPlanPrice(plan)"
+                      >
+                        {{ updatingRenewPlanId === plan.id ? t('staticIpSupply.renewPlans.saving') : t('staticIpSupply.renewPlans.savePrice') }}
+                      </Button>
+                    </div>
+                    <span v-else class="font-mono font-medium">{{ plan.price_amount }} {{ plan.currency }}</span>
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <div class="flex items-center gap-2">
+                      <Switch
+                        v-if="canEditRenewPlans"
+                        :model-value="plan.auto_pricing"
+                        :disabled="updatingRenewPlanId === plan.id"
+                        :data-testid="`renew-plan-auto-switch-${plan.id}`"
+                        @update:model-value="handleToggleRenewPlanAutoPricing(plan, Boolean($event))"
+                      />
+                      <Badge
+                        :variant="plan.auto_pricing ? 'outline' : 'secondary'"
+                        :data-testid="`renew-plan-pricing-badge-${plan.id}`"
+                      >
+                        {{ plan.auto_pricing ? t('staticIpSupply.renewPlans.autoPricing') : t('staticIpSupply.renewPlans.manualPricing') }}
+                      </Badge>
+                    </div>
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <div class="flex items-center gap-2">
+                      <Switch
+                        v-if="canEditRenewPlans"
+                        :model-value="plan.is_active"
+                        :disabled="updatingRenewPlanId === plan.id"
+                        :data-testid="`renew-plan-active-switch-${plan.id}`"
+                        @update:model-value="handleToggleRenewPlanActive(plan, Boolean($event))"
+                      />
+                      <Badge
+                        :variant="plan.is_active ? 'default' : 'secondary'"
+                        :data-testid="`renew-plan-status-badge-${plan.id}`"
+                      >
+                        {{ plan.is_active ? t('staticIpSupply.renewPlans.active') : t('staticIpSupply.renewPlans.inactive') }}
+                      </Badge>
+                    </div>
+                  </TableCell>
+                  <TableCell class="whitespace-nowrap text-muted-foreground">
+                    {{ formatDate(plan.updated_at) || '-' }}
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+          </div>
+          <div class="border-t border-border p-3">
+            <ListPagination
+              :page="renewPlanPagination.page"
+              :total-page="renewPlanPagination.total_page"
+              :total="renewPlanPagination.total"
+              :page-size="renewPlanPagination.page_size"
+              :page-size-options="pageSizeOptions"
+              @change-page="changeRenewPlanPage"
+              @change-page-size="changeRenewPlanPageSize"
             />
           </div>
         </div>
@@ -1405,6 +1878,145 @@ onMounted(async () => {
           </Button>
           <Button data-testid="save-line-btn" :disabled="savingLine" @click="handleSaveLine">
             {{ savingLine ? t('staticIpSupply.lines.dialog.saving') : t('staticIpSupply.lines.dialog.save') }}
+          </Button>
+        </DialogFooter>
+      </DialogScrollContent>
+    </Dialog>
+
+    <Dialog v-model:open="renewPlanDialogOpen">
+      <DialogScrollContent class="max-w-lg" data-testid="create-renew-plan-dialog">
+        <DialogHeader>
+          <DialogTitle>{{ t('staticIpSupply.renewPlans.dialog.title') }}</DialogTitle>
+        </DialogHeader>
+        <div class="space-y-4">
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.connection') }}</Label>
+              <Select v-if="canViewConnections" v-model="renewPlanCreateForm.connection_id">
+                <SelectTrigger class="h-9 w-full" data-testid="create-renew-plan-connection">
+                  <SelectValue :placeholder="t('staticIpSupply.renewPlans.dialog.connectionPlaceholder')" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="conn in sortedConnections" :key="conn.id" :value="String(conn.id)">
+                    #{{ conn.id }} {{ conn.name }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <Input
+                v-else
+                v-model="renewPlanCreateForm.connection_id"
+                type="number"
+                min="1"
+                class="h-9"
+              />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.productLine') }}</Label>
+              <Select v-model="renewPlanCreateForm.product_line_id">
+                <SelectTrigger class="h-9 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.renewPlans.dialog.productLineNone') }}</SelectItem>
+                  <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
+                    {{ lineDisplayName(line) }} ({{ line.code }})
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.renewPlans.dialog.specKey') }}</Label>
+            <Input
+              v-model="renewPlanCreateForm.spec_key"
+              class="h-9 font-mono"
+              data-testid="create-renew-plan-spec-key"
+              :placeholder="t('staticIpSupply.renewPlans.dialog.specKeyPlaceholder')"
+            />
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.providerPlanId') }}</Label>
+              <Input
+                v-model="renewPlanCreateForm.provider_plan_id"
+                class="h-9"
+                data-testid="create-renew-plan-provider-id"
+                :placeholder="t('staticIpSupply.renewPlans.dialog.providerPlanIdPlaceholder')"
+              />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.durationDays') }}</Label>
+              <Input
+                v-model.number="renewPlanCreateForm.duration_days"
+                type="number"
+                min="1"
+                class="h-9"
+                data-testid="create-renew-plan-duration"
+              />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.sortOrder') }}</Label>
+              <Input v-model.number="renewPlanCreateForm.sort_order" type="number" class="h-9" />
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <Label>{{ t('staticIpSupply.renewPlans.dialog.name') }}</Label>
+            <Input
+              v-model="renewPlanCreateForm.name"
+              class="h-9"
+              data-testid="create-renew-plan-name"
+              :placeholder="t('staticIpSupply.renewPlans.dialog.namePlaceholder')"
+            />
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.upstreamPrice') }}</Label>
+              <Input v-model="renewPlanCreateForm.upstream_price" type="text" inputmode="decimal" class="h-9" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.upstreamCurrency') }}</Label>
+              <Input v-model="renewPlanCreateForm.upstream_currency" class="h-9" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.priceAmount') }}</Label>
+              <Input
+                v-model="renewPlanCreateForm.price_amount"
+                type="text"
+                inputmode="decimal"
+                class="h-9"
+                data-testid="create-renew-plan-price"
+              />
+            </div>
+            <div class="space-y-1.5">
+              <Label>{{ t('staticIpSupply.renewPlans.dialog.currency') }}</Label>
+              <Input v-model="renewPlanCreateForm.currency" class="h-9" />
+            </div>
+          </div>
+          <p class="text-xs text-muted-foreground">
+            {{ t('staticIpSupply.renewPlans.dialog.priceAmountHint') }}
+          </p>
+
+          <div class="flex flex-wrap items-center gap-6">
+            <label class="flex items-center gap-2 text-xs text-foreground">
+              <Switch v-model="renewPlanCreateForm.auto_pricing" data-testid="create-renew-plan-auto-switch" />
+              <span>{{ t('staticIpSupply.renewPlans.dialog.autoPricing') }}</span>
+            </label>
+            <label class="flex items-center gap-2 text-xs text-foreground">
+              <Switch v-model="renewPlanCreateForm.is_active" data-testid="create-renew-plan-active-switch" />
+              <span>{{ t('staticIpSupply.renewPlans.dialog.isActive') }}</span>
+            </label>
+          </div>
+        </div>
+        <DialogFooter class="gap-2">
+          <Button variant="outline" @click="renewPlanDialogOpen = false">
+            {{ t('staticIpSupply.renewPlans.dialog.cancel') }}
+          </Button>
+          <Button data-testid="submit-create-renew-plan-btn" :disabled="creatingRenewPlan" @click="handleCreateRenewPlan">
+            {{ creatingRenewPlan ? t('staticIpSupply.renewPlans.dialog.saving') : t('staticIpSupply.renewPlans.dialog.save') }}
           </Button>
         </DialogFooter>
       </DialogScrollContent>

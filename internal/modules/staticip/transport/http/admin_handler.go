@@ -32,6 +32,7 @@ type AdminService interface {
 	ListAdminInstances(filter staticipcontract.InstanceListFilter) ([]domain.AdminInstanceView, int64, error)
 	GetAdminInstance(instanceID uint) (*domain.AdminInstanceView, error)
 	SyncAdminInstance(ctx context.Context, instanceID uint) (*domain.AdminInstanceView, error)
+	ResetAdminInstancePassword(ctx context.Context, adminID, instanceID uint) (*domain.AdminInstanceView, error)
 	ScanExpiringInstances(ctx context.Context, now time.Time) (*domain.ExpiryScanResult, error)
 }
 
@@ -325,6 +326,27 @@ func (h *AdminHandler) SyncInstance(c *gin.Context) {
 	response.Success(c, view)
 }
 
+func (h *AdminHandler) ResetInstancePassword(c *gin.Context) {
+	adminID, ok := ginutil.GetAdminID(c)
+	if !ok {
+		return
+	}
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), providerCallTimeout)
+	defer cancel()
+
+	view, err := h.service.ResetAdminInstancePassword(ctx, adminID, id)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_password_reset_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
 // TriggerExpiryScan 管理员手动触发静态 IP 到期状态流转与 7d/3d/1d 到期提醒扫描。
 func (h *AdminHandler) TriggerExpiryScan(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
@@ -386,6 +408,12 @@ func respondStaticIPError(c *gin.Context, err error, fallbackKey string) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_renew_plan_mismatch", nil)
 	case errors.Is(err, staticipcontract.ErrRenewOrderCreateFailed):
 		ginutil.RespondError(c, response.CodeInternal, "error.static_ip_renew_order_create_failed", err)
+	case errors.Is(err, staticipcontract.ErrPasswordResetUnsupported):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_password_reset_unsupported", nil)
+	case errors.Is(err, staticipcontract.ErrPasswordResetNotAllowed):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_password_reset_not_allowed", nil)
+	case errors.Is(err, staticipcontract.ErrPasswordResetCooldown):
+		ginutil.RespondError(c, response.CodeTooManyRequests, "error.static_ip_password_reset_cooldown", nil)
 	default:
 		ginutil.RespondError(c, response.CodeInternal, fallbackKey, err)
 	}

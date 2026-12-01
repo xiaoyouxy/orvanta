@@ -455,7 +455,10 @@ func (r *Store) ListAdmin(filter ordercontract.ListFilter) ([]orderdomain.Order,
 		query = query.Where("status = ?", filter.Status)
 	}
 	if filter.OrderNo != "" {
-		query = query.Where("order_no = ?", filter.OrderNo)
+		query = query.Where(
+			"order_no = ? OR id IN (SELECT DISTINCT o_child.parent_id FROM orders o_child WHERE o_child.deleted_at IS NULL AND o_child.parent_id IS NOT NULL AND o_child.order_no = ?)",
+			filter.OrderNo, filter.OrderNo,
+		)
 	}
 	if filter.GuestEmail != "" {
 		query = query.Where("guest_email = ?", filter.GuestEmail)

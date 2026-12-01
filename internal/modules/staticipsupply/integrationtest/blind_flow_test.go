@@ -1697,26 +1697,19 @@ func TestHeterogeneousSecondProviderBlindFlow(t *testing.T) {
 			t.Fatalf("instIPDeep.RenewCutoffAt=%v, want %v", instIPDeep.RenewCutoffAt, wantCutoff)
 		}
 
-		pIPD := decimal.RequireFromString("31.50")
-		upIPD := decimal.RequireFromString("3.00")
-		ipdPlans, err := staticIPSvc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
-			ConnectionID:   connIPDeep.ID,
-			LocalProductID: resSharedLine.LocalProductID,
-			LocalSKUID:     skuRes30.ID,
-			SpecKey:        "res_shared:US:LAX:10m",
-			RenewPlans: []staticipdomain.RenewPlanInput{{
-				ProviderPlanID: "30",
-				Name:           "30天续费-A",
-				DurationDays:   30,
-				UpstreamPrice:  &upIPD,
-				PriceAmount:    &pIPD,
-				AutoPricing:    true,
-			}},
-		})
-		if err != nil || len(ipdPlans) != 1 {
-			t.Fatalf("save IPDEEP renew plan: plans=%+v err=%v", ipdPlans, err)
+		var syncedIPDPlans []staticipdomain.RenewPlan
+		if err := db.Where("deleted_at IS NULL AND connection_id = ? AND local_sku_id = 0 AND spec_key = ?", connIPDeep.ID, "res_shared:US:LAX:10m").
+			Order("duration_days ASC, id ASC").Find(&syncedIPDPlans).Error; err != nil {
+			t.Fatalf("query synced IPDEEP renew plans: %v", err)
 		}
-		planIPDeep30 = ipdPlans[0]
+		if len(syncedIPDPlans) != 2 || syncedIPDPlans[0].DurationDays != 30 || syncedIPDPlans[1].DurationDays != 180 {
+			t.Fatalf("expected SyncOffers to auto-initialize 30d and 180d renew plans for connIPDeep, got %+v", syncedIPDPlans)
+		}
+		planIPDeep30 = syncedIPDPlans[0]
+		pIPD := planIPDeep30.PriceAmount.Decimal
+		if !pIPD.Equal(decimal.RequireFromString("31.50")) {
+			t.Fatalf("expected auto-synced 30d IPDEEP plan price 31.50, got %s", pIPD.String())
+		}
 
 		pHet := decimal.RequireFromString("33.60")
 		upHet := decimal.RequireFromString("3.20")
@@ -1742,9 +1735,11 @@ func TestHeterogeneousSecondProviderBlindFlow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetUserInstance: %v", err)
 		}
-		if !userView.CanRenew || len(userView.RenewPlans) != 1 || userView.RenewPlans[0].ID != planIPDeep30.ID {
-			t.Fatalf("expected 180d IPDEEP instance to match only birth-connection 30d plan %d, got can_renew=%v plans=%+v",
-				planIPDeep30.ID, userView.CanRenew, userView.RenewPlans)
+		if !userView.CanRenew || len(userView.RenewPlans) != 2 ||
+			userView.RenewPlans[0].ID != syncedIPDPlans[0].ID ||
+			userView.RenewPlans[1].ID != syncedIPDPlans[1].ID {
+			t.Fatalf("expected 180d IPDEEP instance to match auto-synced birth-connection plans (%d, %d), got can_renew=%v plans=%+v",
+				syncedIPDPlans[0].ID, syncedIPDPlans[1].ID, userView.CanRenew, userView.RenewPlans)
 		}
 		if userView.RenewCutoffAt == nil || !userView.RenewCutoffAt.UTC().Equal(wantCutoff) {
 			t.Fatalf("UserInstanceView.RenewCutoffAt=%v, want %v", userView.RenewCutoffAt, wantCutoff)

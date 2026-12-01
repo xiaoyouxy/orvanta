@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"encoding/json"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -91,6 +93,9 @@ func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, e
 	}
 	if !isSupportedProtocol(protocol) {
 		return nil, siteconnectioncontract.ErrInvalid
+	}
+	if err := validateExtraConfig(input.ExtraConfig); err != nil {
+		return nil, err
 	}
 
 	encryptedSecret, err := crypto.Encrypt(s.encryptKey, input.ApiSecret)
@@ -221,6 +226,9 @@ func (s *Service) Update(id uint, input UpdateInput) (*siteconnectiondomain.Conn
 		conn.AllowRenew = *input.AllowRenew
 	}
 	if input.ExtraConfig != nil {
+		if err := validateExtraConfig(input.ExtraConfig); err != nil {
+			return nil, err
+		}
 		conn.ExtraConfig = input.ExtraConfig
 	}
 
@@ -380,5 +388,167 @@ func isSupportedProtocol(protocol string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func validateExtraConfig(extra jsonmap.JSON) error {
+	if len(extra) == 0 {
+		return nil
+	}
+	rawPricing, exists := extra["static_ip_pricing"]
+	if !exists || rawPricing == nil {
+		return nil
+	}
+	pricingMap, ok := extractExtraConfigMap(rawPricing)
+	if !ok {
+		return siteconnectioncontract.ErrInvalid
+	}
+
+	if raw, ok := pricingMap["min_margin_percent"]; ok && raw != nil {
+		val, parsed := parsePricingDecimal(raw)
+		if !parsed || val.LessThan(decimal.Zero) {
+			return siteconnectioncontract.ErrInvalid
+		}
+	}
+	if raw, ok := pricingMap["base_bandwidth_mbps"]; ok && raw != nil {
+		val, parsed := parsePricingInt(raw)
+		if !parsed || val <= 0 {
+			return siteconnectioncontract.ErrInvalid
+		}
+	}
+	if raw, ok := pricingMap["bandwidth_step_mbps"]; ok && raw != nil {
+		val, parsed := parsePricingInt(raw)
+		if !parsed || val < 0 {
+			return siteconnectioncontract.ErrInvalid
+		}
+	}
+	if raw, ok := pricingMap["bandwidth_step_upstream_price"]; ok && raw != nil {
+		val, parsed := parsePricingDecimal(raw)
+		if !parsed || val.LessThan(decimal.Zero) {
+			return siteconnectioncontract.ErrInvalid
+		}
+	}
+	if raw, ok := pricingMap["duration_multipliers"]; ok && raw != nil {
+		mults, parsedMap := extractExtraConfigMap(raw)
+		if !parsedMap {
+			return siteconnectioncontract.ErrInvalid
+		}
+		for k, v := range mults {
+			trimmedKey := strings.TrimSpace(k)
+			days, err := strconv.Atoi(trimmedKey)
+			if err != nil || days <= 0 || strconv.Itoa(days) != trimmedKey {
+				return siteconnectioncontract.ErrInvalid
+			}
+			mult, parsedVal := parsePricingDecimal(v)
+			if !parsedVal || !mult.GreaterThan(decimal.Zero) {
+				return siteconnectioncontract.ErrInvalid
+			}
+		}
+	}
+	return nil
+}
+
+func extractExtraConfigMap(raw any) (map[string]any, bool) {
+	switch v := raw.(type) {
+	case map[string]any:
+		return v, true
+	case jsonmap.JSON:
+		return map[string]any(v), true
+	case map[string]float64:
+		out := make(map[string]any, len(v))
+		for k, val := range v {
+			out[k] = val
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func parsePricingDecimal(raw any) (decimal.Decimal, bool) {
+	switch v := raw.(type) {
+	case decimal.Decimal:
+		return v, true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return decimal.Zero, false
+		}
+		return decimal.NewFromFloat(v), true
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return decimal.Zero, false
+		}
+		return decimal.NewFromFloat(f), true
+	case int:
+		return decimal.NewFromInt(int64(v)), true
+	case int64:
+		return decimal.NewFromInt(v), true
+	case int32:
+		return decimal.NewFromInt(int64(v)), true
+	case uint:
+		return decimal.NewFromUint64(uint64(v)), true
+	case uint64:
+		return decimal.NewFromUint64(v), true
+	case uint32:
+		return decimal.NewFromUint64(uint64(v)), true
+	case json.Number:
+		d, err := decimal.NewFromString(strings.TrimSpace(v.String()))
+		return d, err == nil
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return decimal.Zero, false
+		}
+		d, err := decimal.NewFromString(trimmed)
+		return d, err == nil
+	default:
+		return decimal.Zero, false
+	}
+}
+
+func parsePricingInt(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int32:
+		return int64(v), true
+	case uint:
+		if uint64(v) > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(v), true
+	case uint64:
+		if v > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(v), true
+	case uint32:
+		return int64(v), true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < math.MinInt64 || v > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(v), true
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
+			return 0, false
+		}
+		return int64(f), true
+	case json.Number:
+		n, err := strconv.ParseInt(strings.TrimSpace(v.String()), 10, 64)
+		return n, err == nil
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(trimmed, 10, 64)
+		return n, err == nil
+	default:
+		return 0, false
 	}
 }

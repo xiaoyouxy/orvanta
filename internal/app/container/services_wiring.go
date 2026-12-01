@@ -107,6 +107,9 @@ func (a procurementAutoRefundAdapter) RefundProcurementFailure(input procurement
 func (c *Container) wireServiceDependencies() {
 	c.UserAuthService.SetMemberLevelService(c.MemberLevelService)
 	c.OrderRefundService.SetResellerAccounting(c.ResellerAccountingLedger)
+	if c.OrderService != nil && c.StaticIPService != nil {
+		c.OrderService.SetOrderCancelHook(c.StaticIPService)
+	}
 	if c.ProcurementOrderService != nil {
 		if c.StaticIPSupplyService != nil {
 			c.ProcurementOrderService.PurchaseRouteResolver = staticIPPurchaseRouteAdapter{

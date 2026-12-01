@@ -281,6 +281,16 @@ func (s *Service) requeueStalledSubmissions() {
 			if remark == "" {
 				remark = "procurement failed definitively"
 			}
+			if s.operationTerminationHook != nil {
+				if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(orders[i].LocalOrderID, constants.StaticIPOperationStatusFailed, remark); hookErr != nil {
+					logger.Warnw("procurement_operation_termination_hook_failed",
+						"procurement_order_id", orders[i].ID,
+						"local_order_id", orders[i].LocalOrderID,
+						"status", constants.StaticIPOperationStatusFailed,
+						"error", hookErr,
+					)
+				}
+			}
 			if refundErr := s.OrderRefund.RefundProcurementFailure(procurementcontract.AutoRefundInput{
 				OrderID:     orders[i].LocalOrderID,
 				FailedCount: qty,

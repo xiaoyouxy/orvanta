@@ -91,6 +91,63 @@ export interface SyncStaticIPOffersResult {
   created_routes: number
   updated_routes: number
   paused_negative_margin: number
+  created_renew_plans: number
+  updated_renew_plans: number
+  skipped_renew_plans: number
+}
+
+export interface StaticIPSupplyRenewPlanView {
+  id: number
+  connection_id: number
+  local_product_id: number
+  local_sku_id: number
+  spec_key: string
+  provider_plan_id: string
+  name: string
+  duration_days: number
+  upstream_price: string
+  upstream_currency: string
+  price_amount: string
+  currency: string
+  auto_pricing: boolean
+  is_active: boolean
+  sort_order: number
+  product_line_id: number
+  product_line_code?: string
+  connection_name?: string
+  provider_protocol?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateStaticIPSupplyRenewPlanPayload {
+  connection_id: number
+  product_line_id?: number
+  local_product_id?: number
+  spec_key: string
+  provider_plan_id: string
+  name: string
+  duration_days: number
+  upstream_price?: string
+  upstream_currency?: string
+  price_amount?: string
+  currency?: string
+  auto_pricing?: boolean
+  is_active?: boolean
+  sort_order?: number
+}
+
+export interface UpdateStaticIPSupplyRenewPlanPayload {
+  provider_plan_id?: string
+  name?: string
+  duration_days?: number
+  upstream_price?: string
+  upstream_currency?: string
+  price_amount?: string
+  currency?: string
+  auto_pricing?: boolean
+  is_active?: boolean
+  sort_order?: number
 }
 
 export interface StaticIPRepriceInput {
@@ -216,6 +273,13 @@ export const staticIpSupplyAPI = {
     api.post('/admin/static-ips/reprice/preview', data),
   applyReprice: (data: StaticIPRepriceInput) =>
     api.post('/admin/static-ips/reprice/apply', data),
+
+  listRenewPlans: (params?: Record<string, unknown>, silentStatuses?: number[]) =>
+    api.get('/admin/static-ips/supply/renew-plans', { params, silentStatuses }),
+  createRenewPlan: (data: CreateStaticIPSupplyRenewPlanPayload) =>
+    api.post('/admin/static-ips/supply/renew-plans', data),
+  updateRenewPlan: (id: number, data: UpdateStaticIPSupplyRenewPlanPayload) =>
+    api.put(`/admin/static-ips/supply/renew-plans/${id}`, data),
 
   listConnections: (params?: Record<string, unknown>, silentStatuses?: number[]) =>
     api.get('/admin/site-connections', { params, silentStatuses }),

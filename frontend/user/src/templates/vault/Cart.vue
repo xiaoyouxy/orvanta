@@ -13,7 +13,6 @@
 
     <VaultCheckoutSteps current="cart" />
 
-    <!-- 空购物车 -->
     <div v-if="cartItems.length === 0" class="my-8 flex flex-col items-center gap-3 rounded-xl border border-dashed py-16 text-center text-muted-foreground">
       <ShoppingCart class="h-10 w-10 opacity-60" />
       <p>{{ t('cart.empty') }}</p>
@@ -21,10 +20,9 @@
     </div>
 
     <div v-else class="grid items-start gap-7 lg:grid-cols-[minmax(0,1fr)_340px]">
-      <!-- 商品列表 -->
       <div class="grid min-w-0 gap-4">
         <article v-for="item in cartItems" :key="cartItemKey(item)" class="flex min-w-0 gap-4 rounded-xl border bg-card p-4">
-          <RouterLink :to="`/products/${item.slug}`" class="relative grid h-[88px] w-[88px] flex-none place-items-center overflow-hidden rounded-md bg-secondary">
+          <RouterLink :to="resolveCartItemRoute(item)" class="relative grid h-[88px] w-[88px] flex-none place-items-center overflow-hidden rounded-md bg-secondary">
             <img v-if="cartItemImage(item)" :src="cartItemImage(item)" :alt="getLocalizedText(item.title)" loading="lazy" class="absolute inset-0 h-full w-full object-cover" />
             <Package v-else class="h-10 w-10 text-muted-foreground" />
           </RouterLink>
@@ -32,7 +30,7 @@
           <div class="min-w-0 flex-1">
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
-                <RouterLink :to="`/products/${item.slug}`" class="block truncate font-bold hover:text-primary">{{ getLocalizedText(item.title) }}</RouterLink>
+                <RouterLink :to="resolveCartItemRoute(item)" class="block truncate font-bold hover:text-primary">{{ getLocalizedText(item.title) }}</RouterLink>
                 <p class="mt-1 text-[13px] text-muted-foreground">{{ t('cart.priceLabel') }}：{{ formatPrice(item.priceAmount, totalCurrency) }}</p>
                 <p v-if="itemSkuDisplay(item)" class="mt-1 text-[13px] text-muted-foreground">{{ t('cart.skuLabel') }}：{{ itemSkuDisplay(item) }}</p>
                 <p v-if="itemStockHint(item)" class="mt-1 text-[13px] text-muted-foreground">{{ itemStockHint(item) }}</p>
@@ -71,7 +69,6 @@
         </article>
       </div>
 
-      <!-- 汇总 -->
       <aside class="sticky top-[90px] rounded-xl border bg-card p-[22px]">
         <h2 class="mb-4 text-lg font-bold">{{ t('cart.summaryTitle') }}</h2>
         <div class="grid gap-3">
@@ -99,6 +96,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import VaultCheckoutSteps from './components/VaultCheckoutSteps.vue'
 import { useCart } from '../../composables/useCart'
+import { resolveCartItemRoute } from '../../stores/cart'
 
 const { t } = useI18n()
 

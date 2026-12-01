@@ -29,4 +29,7 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.POST("/static-ips/offers/sync", handler.SyncOffers)
 	authorized.POST("/static-ips/reprice/preview", handler.PreviewReprice)
 	authorized.POST("/static-ips/reprice/apply", handler.ApplyReprice)
+	authorized.GET("/static-ips/supply/renew-plans", handler.ListRenewPlans)
+	authorized.POST("/static-ips/supply/renew-plans", handler.CreateRenewPlan)
+	authorized.PUT("/static-ips/supply/renew-plans/:id", handler.UpdateRenewPlan)
 }

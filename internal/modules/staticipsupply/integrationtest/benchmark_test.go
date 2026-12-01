@@ -10,10 +10,12 @@ import (
 
 	"github.com/dujiao-next/internal/constants"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	staticipdomain "github.com/dujiao-next/internal/modules/staticip/domain"
 	staticipsupplycontract "github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	staticipsupplydomain "github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/upstream"
 	"github.com/shopspring/decimal"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -252,4 +254,128 @@ func BenchmarkStaticIPSupplyPublicCatalog560SKUs(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(sqlPerCall), "sql/op")
+}
+
+func buildSyncOffers100Cities3Durations() []upstream.StaticProxyOffer {
+	countries := []string{"US", "CA", "JP", "SG", "GB", "DE", "FR", "NL", "AU", "KR"}
+	durations := []struct {
+		id   string
+		days int
+		name string
+	}{
+		{id: "30", days: 30, name: "30 Days"},
+		{id: "90", days: 90, name: "90 Days"},
+		{id: "180", days: 180, name: "180 Days"},
+	}
+
+	offers := make([]upstream.StaticProxyOffer, 0, len(countries)*10*len(durations))
+	for _, country := range countries {
+		for cityIdx := 1; cityIdx <= 10; cityIdx++ {
+			cityCode := fmt.Sprintf("C%02d", cityIdx)
+			for _, dur := range durations {
+				offers = append(offers, upstream.StaticProxyOffer{
+					Product: upstream.StaticProxyProduct{
+						ID:          fmt.Sprintf("prod-%s-%s", country, cityCode),
+						ProxyType:   "staticResidential",
+						AreaCode:    "GLOBAL",
+						CountryCode: country,
+						CityCode:    cityCode,
+						Price:       "3.00",
+						Currency:    "USD",
+						Protocol:    "socks5",
+					},
+					Package: upstream.StaticProxyPackage{
+						ID:           dur.id,
+						Name:         dur.name,
+						Type:         "staticResidential",
+						DurationDays: dur.days,
+					},
+					Mbps:       10,
+					QuoteBasis: "catalog",
+				})
+			}
+		}
+	}
+	return offers
+}
+
+func seedSyncOffers100x3Fixture(tb testing.TB) (*supplyTestFixture, uint, *queryCounterLogger) {
+	tb.Helper()
+	f := newSupplyFixture(tb)
+	if err := f.db.AutoMigrate(&staticipdomain.RenewPlan{}); err != nil {
+		tb.Fatalf("migrate renew_plans: %v", err)
+	}
+	connID := f.seedConnection(tb, "IPDeepPerf100x3", constants.ConnectionProtocolIPDeep, 7.2, 50, true)
+	if _, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_perf",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "性能测试住宅", "zh-TW": "性能測試住宅", "en-US": "Perf Residential"},
+		SortOrder:     10,
+	}); err != nil {
+		tb.Fatalf("create product line: %v", err)
+	}
+	f.gateway.offers[connID] = buildSyncOffers100Cities3Durations()
+	counter := &queryCounterLogger{}
+	f.db.Logger = counter
+	return f, connID, counter
+}
+
+func TestStaticIPSupplySyncOffers100Cities3DurationsPerf(t *testing.T) {
+	f, connID, counter := seedSyncOffers100x3Fixture(t)
+	ctx := context.Background()
+
+	counter.count.Store(0)
+	start := time.Now()
+	res, err := f.svc.SyncOffers(ctx, staticipsupplycontract.SyncOffersInput{
+		ConnectionID:    connID,
+		DefaultPriority: 10,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("SyncOffers 100x3 failed: %v", err)
+	}
+	if res.MatchedOffers != 300 || res.CreatedSKUs != 300 || res.CreatedRoutes != 300 || res.CreatedRenewPlans != 300 {
+		t.Fatalf("unexpected sync result: %+v", res)
+	}
+	var renewPlanCount int64
+	if err := f.db.Model(&staticipdomain.RenewPlan{}).Where("deleted_at IS NULL AND connection_id = ? AND local_sku_id = 0", connID).Count(&renewPlanCount).Error; err != nil {
+		t.Fatalf("count renew plans: %v", err)
+	}
+	if renewPlanCount != 300 {
+		t.Fatalf("expected 300 renew plans persisted, got %d", renewPlanCount)
+	}
+	sqlCount := counter.count.Load()
+	t.Logf("SyncOffers 100 cities x 3 durations (with 300 renew plans): elapsed=%s (%.2fms) sql_queries=%d", elapsed, float64(elapsed.Microseconds())/1000.0, sqlCount)
+	if raceDetectorEnabled {
+		t.Logf("skipping 2s SyncOffers wall-clock budget under -race (elapsed=%s)", elapsed)
+		return
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("SyncOffers 100x3 elapsed %s exceeds 2s budget", elapsed)
+	}
+}
+
+func BenchmarkStaticIPSupplySyncOffers100Cities3Durations(b *testing.B) {
+	ctx := context.Background()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		f, connID, counter := seedSyncOffers100x3Fixture(b)
+		counter.count.Store(0)
+		b.StartTimer()
+
+		res, err := f.svc.SyncOffers(ctx, staticipsupplycontract.SyncOffersInput{
+			ConnectionID:    connID,
+			DefaultPriority: 10,
+		})
+
+		b.StopTimer()
+		if err != nil {
+			b.Fatalf("SyncOffers failed: %v", err)
+		}
+		if res.MatchedOffers != 300 || res.CreatedSKUs != 300 || res.CreatedRoutes != 300 {
+			b.Fatalf("unexpected sync result: %+v", res)
+		}
+		b.ReportMetric(float64(counter.count.Load()), "sql/op")
+	}
 }

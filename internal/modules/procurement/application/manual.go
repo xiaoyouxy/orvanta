@@ -29,6 +29,24 @@ func (s *Service) RetryManual(id uint) error {
 		return procurementcontract.ErrStatusInvalid
 	}
 
+	actionType := strings.TrimSpace(procOrder.ActionType)
+	if (actionType == constants.ProcurementActionRenew || actionType == constants.ProcurementActionChangeBandwidth) &&
+		procOrder.Status == constants.ProcurementStatusRejected &&
+		s.operationResolver != nil {
+		opSpec, resolved, resolveErr := s.operationResolver.ResolveForOrder(procOrder.LocalOrderID)
+		if resolveErr != nil {
+			return fmt.Errorf("resolve static ip operation: %w", resolveErr)
+		}
+		if resolved && opSpec != nil {
+			if conflict, _ := opSpec.TargetSpec["operation_conflict"].(bool); conflict {
+				return procurementcontract.ErrStatusInvalid
+			}
+			if satisfied, _ := opSpec.TargetSpec["already_satisfied"].(bool); satisfied {
+				return procurementcontract.ErrStatusInvalid
+			}
+		}
+	}
+
 	now := time.Now()
 	updates := map[string]interface{}{
 		"retry_count":   0,
@@ -110,6 +128,17 @@ func (s *Service) CancelManual(id uint) error {
 	}
 	if !canceled {
 		return procurementcontract.ErrStatusInvalid
+	}
+
+	if s.operationTerminationHook != nil {
+		if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusCanceled, "manually canceled"); hookErr != nil {
+			logger.Warnw("procurement_operation_termination_hook_failed",
+				"procurement_order_id", procOrder.ID,
+				"local_order_id", procOrder.LocalOrderID,
+				"status", constants.StaticIPOperationStatusCanceled,
+				"error", hookErr,
+			)
+		}
 	}
 
 	logger.Infow("procurement_manual_cancel",

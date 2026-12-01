@@ -22,7 +22,6 @@
       />
 
       <div v-else class="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-        <!-- 左侧 7 列：商品清单 / 人工交付表单 / 购买方式 / 优惠码 -->
         <div class="flex flex-col gap-5 lg:col-span-7">
           <section class="atelier-card rounded-[16px] bg-card p-5 md:p-6">
             <h2 class="border-b pb-3 text-base font-bold tracking-[-0.015em]">{{ t('checkout.itemsTitle') }}</h2>
@@ -38,7 +37,7 @@
                 </div>
                 <div class="min-w-0 flex-1">
                   <RouterLink
-                    :to="`/products/${item.slug}`"
+                    :to="resolveCartItemRoute(item)"
                     class="line-clamp-2 text-sm font-semibold leading-snug text-foreground hover:underline"
                   >
                     {{ getLocalizedText(item.title) }}
@@ -143,7 +142,6 @@
           </section>
         </div>
 
-        <!-- 右侧 5 列：吸顶结算账单 + 支付渠道 -->
         <aside class="atelier-card h-fit rounded-[16px] bg-card p-6 lg:sticky lg:top-[84px] lg:col-span-5">
           <h2 class="border-b pb-3.5 text-base font-bold tracking-[-0.015em]">{{ t('checkout.submitTitle') }}</h2>
 
@@ -201,7 +199,6 @@
             <AlertDescription>{{ checkoutAlert.message }}</AlertDescription>
           </Alert>
 
-          <!-- 支付方式 -->
           <div class="mt-5">
             <h3 class="mb-2.5 text-[12.5px] font-semibold text-muted-foreground">{{ t('checkout.paymentMethod') }}</h3>
 
@@ -307,6 +304,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { useCheckout } from '../../composables/useCheckout'
+import { resolveCartItemRoute } from '../../stores/cart'
 
 const { t } = useI18n()
 

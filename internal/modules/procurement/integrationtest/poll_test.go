@@ -740,3 +740,87 @@ func BenchmarkRequeueStalledSubmissions(b *testing.B) {
 	}
 	b.StopTimer()
 }
+
+func TestPollAndCallback_TerminalStatesNotifyOperationTerminationHook(t *testing.T) {
+	t.Run("poll_provision_failed_notifies_failed", func(t *testing.T) {
+		db := setupProcurementTestDB(t)
+		ord := createProcTestOrder(t, db, "POLL-HOOK-FAIL", constants.OrderStatusFulfilling, constants.FulfillmentTypeUpstream)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"order_id": 5001,
+				"order_no": "UP-5001",
+				"status":   "provision_failed",
+			})
+		}))
+		defer server.Close()
+
+		connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+		conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
+			Name: "poll-fail-conn", BaseURL: server.URL,
+			ApiKey: "k", ApiSecret: "s", Protocol: constants.ConnectionProtocolDujiaoNext,
+		})
+		proc := createTestProcurementOrder(t, db, conn.ID, ord.ID, ord.OrderNo, constants.ProcurementStatusAccepted)
+		db.Model(proc).Updates(map[string]any{"upstream_order_id": uint(5001), "upstream_order_no": "UP-5001"})
+
+		termHook := &recordingOperationTerminationHook{}
+		orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+		svc := procurementapp.NewService(procurementapp.Options{
+			Repository:               procurementgormstore.New(db),
+			Orders:                   procurementorder.New(orderStore),
+			Connections:              procurementupstream.New(connSvc),
+			OperationTerminationHook: termHook,
+		})
+		if err := svc.PollUpstreamStatus(proc.ID); err != nil {
+			t.Fatalf("PollUpstreamStatus: %v", err)
+		}
+		hooks := termHook.snapshot()
+		if len(hooks) != 1 || hooks[0].LocalOrderID != ord.ID || hooks[0].Status != constants.StaticIPOperationStatusFailed {
+			t.Fatalf("expected failed termination hook on provision_failed, got %+v", hooks)
+		}
+	})
+
+	t.Run("callback_partial_failed_notifies_failed", func(t *testing.T) {
+		db := setupProcurementTestDB(t)
+		ord := createProcTestOrder(t, db, "CB-HOOK-PARTIAL", constants.OrderStatusFulfilling, constants.FulfillmentTypeUpstream)
+		proc := createTestProcurementOrder(t, db, 1, ord.ID, ord.OrderNo, constants.ProcurementStatusAccepted)
+		db.Model(proc).Update("expected_quantity", 2)
+
+		termHook := &recordingOperationTerminationHook{}
+		orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+		svc := procurementapp.NewService(procurementapp.Options{
+			Repository:               procurementgormstore.New(db),
+			Orders:                   procurementorder.New(orderStore),
+			OperationTerminationHook: termHook,
+		})
+		if err := svc.HandleUpstreamCallback(proc.ID, "partial_failed", &procurementcontract.Fulfillment{SuccessCount: 1}); err != nil {
+			t.Fatalf("HandleUpstreamCallback partial_failed: %v", err)
+		}
+		hooks := termHook.snapshot()
+		if len(hooks) != 1 || hooks[0].LocalOrderID != ord.ID || hooks[0].Status != constants.StaticIPOperationStatusFailed {
+			t.Fatalf("expected failed termination hook on partial_failed, got %+v", hooks)
+		}
+	})
+
+	t.Run("callback_canceled_notifies_canceled", func(t *testing.T) {
+		db := setupProcurementTestDB(t)
+		ord := createProcTestOrder(t, db, "CB-HOOK-CANCELED", constants.OrderStatusFulfilling, constants.FulfillmentTypeUpstream)
+		proc := createTestProcurementOrder(t, db, 1, ord.ID, ord.OrderNo, constants.ProcurementStatusAccepted)
+
+		termHook := &recordingOperationTerminationHook{}
+		orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+		svc := procurementapp.NewService(procurementapp.Options{
+			Repository:               procurementgormstore.New(db),
+			Orders:                   procurementorder.New(orderStore),
+			OperationTerminationHook: termHook,
+		})
+		if err := svc.HandleUpstreamCallback(proc.ID, "canceled", nil); err != nil {
+			t.Fatalf("HandleUpstreamCallback canceled: %v", err)
+		}
+		hooks := termHook.snapshot()
+		if len(hooks) != 1 || hooks[0].LocalOrderID != ord.ID || hooks[0].Status != constants.StaticIPOperationStatusCanceled {
+			t.Fatalf("expected canceled termination hook on upstream canceled, got %+v", hooks)
+		}
+	})
+}

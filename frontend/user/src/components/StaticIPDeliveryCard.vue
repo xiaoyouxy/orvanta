@@ -6,13 +6,22 @@
           <Globe class="h-4 w-4" />
         </span>
         <span class="text-sm font-bold text-foreground">
-          {{ delivery.action === 'renew' ? t('staticIp.delivery.renewTitle') : t('staticIp.delivery.title') }}
+          {{
+            delivery.action === 'change_bandwidth'
+              ? t('staticIp.delivery.changeBandwidthTitle')
+              : delivery.action === 'renew'
+                ? t('staticIp.delivery.renewTitle')
+                : t('staticIp.delivery.title')
+          }}
         </span>
         <Badge variant="info" size="sm">
           {{ t('staticIp.delivery.itemCount', { count: delivery.items.length }) }}
         </Badge>
         <Badge v-if="delivery.action === 'renew'" variant="success" size="sm">
           {{ t('staticIp.delivery.renewBadge') }}
+        </Badge>
+        <Badge v-else-if="delivery.action === 'change_bandwidth'" variant="success" size="sm">
+          {{ t('staticIp.delivery.changeBandwidthBadge') }}
         </Badge>
       </div>
 
@@ -34,6 +43,35 @@
           days: delivery.renewReceipt.duration_days,
         })
       }}
+    </div>
+
+    <div
+      v-else-if="delivery.action === 'change_bandwidth' && bandwidthReceiptSummary"
+      class="mt-3 rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-xs font-medium text-success"
+      data-testid="static-ip-change-bandwidth-receipt"
+    >
+      {{
+        t('staticIp.delivery.changeBandwidthSummary', {
+          from: bandwidthReceiptSummary.from,
+          to: bandwidthReceiptSummary.to,
+        })
+      }}
+    </div>
+
+    <div
+      class="mt-3 flex flex-col gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
+      data-testid="static-ip-delivery-password-notice"
+    >
+      <span class="inline-flex min-w-0 flex-1 items-start gap-1.5 leading-relaxed">
+        <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+        <span>{{ t('staticIp.delivery.passwordChangedNotice') }}</span>
+      </span>
+      <Button as-child variant="outline" size="sm" class="self-start sm:self-auto shrink-0" :class="actionButtonClass">
+        <RouterLink to="/me/static-ips" data-testid="static-ip-delivery-password-notice-link">
+          {{ t('staticIp.actions.manageMyStaticIps') }}
+          <ArrowUpRight class="h-3.5 w-3.5" aria-hidden="true" />
+        </RouterLink>
+      </Button>
     </div>
 
     <div v-if="delivery.items.length > 0" class="mt-3 flex flex-wrap items-center justify-between gap-2">
@@ -97,7 +135,10 @@
             <Badge v-if="item.status" :variant="getStaticIPStatusVariant(item.status)" size="xs">
               {{ statusLabel(item.status) }}
             </Badge>
-            <Badge v-if="item.mbps && item.mbps > 0" variant="info" size="xs">
+            <Badge v-if="item.previous_mbps && item.mbps" variant="success" size="xs" class="font-mono">
+              {{ item.previous_mbps }} → {{ item.mbps }} Mbps
+            </Badge>
+            <Badge v-else-if="item.mbps && item.mbps > 0" variant="info" size="xs">
               {{ t('staticIp.fields.bandwidthValue', { mbps: item.mbps }) }}
             </Badge>
           </div>
@@ -166,7 +207,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUpRight, Check, Clock, Copy, Eye, EyeOff, Globe, MapPin } from 'lucide-vue-next'
+import { ArrowUpRight, Check, Clock, Copy, Eye, EyeOff, Globe, Info, MapPin } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { StaticIPDeliveryItem } from '../api/types'
@@ -201,6 +242,18 @@ let copiedItemTimer: ReturnType<typeof setTimeout> | null = null
 let copiedAllTimer: ReturnType<typeof setTimeout> | null = null
 
 const delivery = computed(() => parseStaticIPDelivery(props.fulfillment))
+
+const bandwidthReceiptSummary = computed<{ from: number; to: number } | null>(() => {
+  const current = delivery.value
+  if (!current || current.action !== 'change_bandwidth') return null
+  const receipt = current.changeBandwidthReceipt
+  const firstReceiptItem = receipt?.instances?.[0]
+  const firstItem = current.items[0]
+  const from = Number(receipt?.previous_mbps ?? firstReceiptItem?.previous_mbps ?? firstItem?.previous_mbps ?? 0)
+  const to = Number(receipt?.target_mbps ?? firstReceiptItem?.new_mbps ?? firstItem?.mbps ?? 0)
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= 0) return null
+  return { from, to }
+})
 
 const formatOptions = computed<Array<{ value: ProxyFormat; label: string }>>(() => [
   { value: 'colon', label: t('staticIp.formats.colon') },

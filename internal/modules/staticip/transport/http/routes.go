@@ -19,6 +19,7 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.GET("/static-ips", handler.ListInstances)
 	authorized.GET("/static-ips/:id", handler.GetInstance)
 	authorized.POST("/static-ips/:id/sync", handler.SyncInstance)
+	authorized.POST("/static-ips/:id/reset-password", handler.ResetInstancePassword)
 	authorized.POST("/static-ips/expiry-scan", handler.TriggerExpiryScan)
 }
 
@@ -28,7 +29,11 @@ func RegisterUserRoutes(user gin.IRoutes, handler *UserHandler) {
 		panic("staticip user routes: required dependency is nil")
 	}
 	user.GET("/static-ips", handler.ListMyInstances)
+	user.GET("/static-ips/summary", handler.GetMySummary)
 	user.GET("/static-ips/:id", handler.GetMyInstance)
 	user.POST("/static-ips/:id/sync", handler.SyncMyInstance)
+	user.POST("/static-ips/:id/reset-password", handler.ResetMyInstancePassword)
+	user.POST("/static-ips/:id/change-bandwidth-quote", handler.QuoteMyInstanceBandwidthChange)
+	user.POST("/static-ips/:id/change-bandwidth-orders", handler.CreateMyInstanceBandwidthChangeOrder)
 	user.POST("/static-ips/renew-orders", handler.CreateRenewOrder)
 }

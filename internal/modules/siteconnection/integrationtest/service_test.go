@@ -19,6 +19,7 @@ import (
 
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/crypto"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 
 	"github.com/shopspring/decimal"
 )
@@ -265,6 +266,227 @@ func TestSiteConnectionServiceSupportsIPDeepLifecycleSwitchesAndPing(t *testing.
 	}); err != siteconnectioncontract.ErrInvalid {
 		t.Fatalf("expected ErrInvalid for unknown protocol, got %v", err)
 	}
+}
+
+func TestSiteConnectionServiceValidatesStaticIPPricingExtraConfig(t *testing.T) {
+	validPricing := jsonmap.JSON{
+		"language": "en",
+		"static_ip_pricing": map[string]any{
+			"min_margin_percent":            15.5,
+			"base_bandwidth_mbps":           10,
+			"bandwidth_step_mbps":           5,
+			"bandwidth_step_upstream_price": 2.5,
+			"duration_multipliers": map[string]any{
+				"30":  1,
+				"90":  2.85,
+				"180": "5.4",
+			},
+		},
+	}
+
+	t.Run("create accepts valid static_ip_pricing and zero optional thresholds", func(t *testing.T) {
+		repo := &siteConnectionRepoStub{}
+		svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+
+		created, err := svc.Create(siteconnectionapp.CreateInput{
+			Name:        "IPDeep Valid",
+			BaseURL:     "https://ipdeep.example.com",
+			ApiKey:      "k1",
+			ApiSecret:   "s1",
+			Protocol:    constants.ConnectionProtocolIPDeep,
+			ExtraConfig: validPricing,
+		})
+		if err != nil {
+			t.Fatalf("expected valid pricing create to succeed, got %v", err)
+		}
+		if created.ExtraConfig == nil || created.ExtraConfig["static_ip_pricing"] == nil {
+			t.Fatalf("expected extra_config.static_ip_pricing persisted, got %#v", created.ExtraConfig)
+		}
+
+		zeroPricing := jsonmap.JSON{
+			"static_ip_pricing": map[string]any{
+				"min_margin_percent":            0,
+				"base_bandwidth_mbps":           10,
+				"bandwidth_step_mbps":           0,
+				"bandwidth_step_upstream_price": 0,
+				"duration_multipliers":          map[string]any{},
+			},
+		}
+		if _, err := svc.Create(siteconnectionapp.CreateInput{
+			Name:        "IPDeep Zero",
+			BaseURL:     "https://ipdeep.example.com",
+			ApiKey:      "k2",
+			ApiSecret:   "s2",
+			Protocol:    constants.ConnectionProtocolIPDeep,
+			ExtraConfig: zeroPricing,
+		}); err != nil {
+			t.Fatalf("expected zero optional pricing fields to succeed, got %v", err)
+		}
+	})
+
+	invalidCases := []struct {
+		name        string
+		extraConfig jsonmap.JSON
+	}{
+		{
+			name:        "static_ip_pricing not an object",
+			extraConfig: jsonmap.JSON{"static_ip_pricing": "bad"},
+		},
+		{
+			name: "negative min_margin_percent",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"min_margin_percent": -0.1},
+			},
+		},
+		{
+			name: "non-numeric min_margin_percent",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"min_margin_percent": "abc"},
+			},
+		},
+		{
+			name: "zero base_bandwidth_mbps",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"base_bandwidth_mbps": 0},
+			},
+		},
+		{
+			name: "negative base_bandwidth_mbps",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"base_bandwidth_mbps": -10},
+			},
+		},
+		{
+			name: "fractional base_bandwidth_mbps",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"base_bandwidth_mbps": 10.5},
+			},
+		},
+		{
+			name: "negative bandwidth_step_mbps",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"bandwidth_step_mbps": -5},
+			},
+		},
+		{
+			name: "fractional bandwidth_step_mbps",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"bandwidth_step_mbps": 2.5},
+			},
+		},
+		{
+			name: "negative bandwidth_step_upstream_price",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"bandwidth_step_upstream_price": -1},
+			},
+		},
+		{
+			name: "duration_multipliers not an object",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"duration_multipliers": []int{1, 2}},
+			},
+		},
+		{
+			name: "duration_multipliers zero key",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_multipliers": map[string]any{"0": 1},
+				},
+			},
+		},
+		{
+			name: "duration_multipliers negative key",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_multipliers": map[string]any{"-30": 1},
+				},
+			},
+		},
+		{
+			name: "duration_multipliers non-integer key",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_multipliers": map[string]any{"abc": 1},
+				},
+			},
+		},
+		{
+			name: "duration_multipliers zero value",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_multipliers": map[string]any{"30": 0},
+				},
+			},
+		},
+		{
+			name: "duration_multipliers negative value",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_multipliers": map[string]any{"90": -2.5},
+				},
+			},
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("create rejects "+tc.name, func(t *testing.T) {
+			repo := &siteConnectionRepoStub{}
+			svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+			_, err := svc.Create(siteconnectionapp.CreateInput{
+				Name:        "IPDeep Bad",
+				BaseURL:     "https://ipdeep.example.com",
+				ApiKey:      "k",
+				ApiSecret:   "s",
+				Protocol:    constants.ConnectionProtocolIPDeep,
+				ExtraConfig: tc.extraConfig,
+			})
+			if err != siteconnectioncontract.ErrInvalid {
+				t.Fatalf("expected ErrInvalid, got %v", err)
+			}
+			if repo.conn != nil {
+				t.Fatalf("connection must not be created when extra_config is invalid")
+			}
+		})
+
+		t.Run("update rejects "+tc.name, func(t *testing.T) {
+			repo := &siteConnectionRepoStub{conn: newReapplyTestConn()}
+			svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+			_, err := svc.Update(7, siteconnectionapp.UpdateInput{
+				ExtraConfig: tc.extraConfig,
+			})
+			if err != siteconnectioncontract.ErrInvalid {
+				t.Fatalf("expected ErrInvalid, got %v", err)
+			}
+			if repo.updated {
+				t.Fatalf("connection must not be updated when extra_config is invalid")
+			}
+		})
+	}
+
+	t.Run("update accepts valid static_ip_pricing and unrelated extra_config", func(t *testing.T) {
+		repo := &siteConnectionRepoStub{conn: newReapplyTestConn()}
+		svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+
+		updated, err := svc.Update(7, siteconnectionapp.UpdateInput{
+			ExtraConfig: validPricing,
+		})
+		if err != nil {
+			t.Fatalf("expected valid pricing update to succeed, got %v", err)
+		}
+		if updated.ExtraConfig["static_ip_pricing"] == nil {
+			t.Fatalf("expected static_ip_pricing stored on update, got %#v", updated.ExtraConfig)
+		}
+
+		updated, err = svc.Update(7, siteconnectionapp.UpdateInput{
+			ExtraConfig: jsonmap.JSON{"language": "zh"},
+		})
+		if err != nil {
+			t.Fatalf("expected unrelated extra_config update to succeed, got %v", err)
+		}
+		if updated.ExtraConfig["language"] != "zh" {
+			t.Fatalf("expected language preserved, got %#v", updated.ExtraConfig)
+		}
+	})
 }
 
 func mustMarshalTestJSON(v any) []byte {

@@ -15,7 +15,6 @@
 
     <VaultCheckoutSteps current="checkout" :skip-cart="isBuyNowMode" />
 
-    <!-- 空 -->
     <div v-if="cartItems.length === 0" class="my-8 flex flex-col items-center gap-3 rounded-xl border border-dashed py-16 text-center text-muted-foreground">
       <ShoppingCart class="h-10 w-10 opacity-60" />
       <p>{{ t('checkout.empty') }}</p>
@@ -24,7 +23,6 @@
 
     <div v-else class="grid items-start gap-7 lg:grid-cols-[minmax(0,1fr)_360px]">
       <div class="grid min-w-0 gap-[18px]">
-        <!-- 商品确认 -->
         <section class="rounded-xl border bg-card p-5">
           <h2 class="mb-3.5 text-lg font-bold">{{ t('checkout.itemsTitle') }}</h2>
           <div class="grid gap-3">
@@ -39,7 +37,7 @@
                 <Package v-else class="h-7 w-7 text-muted-foreground" />
               </div>
               <div class="min-w-0 flex-1">
-                <RouterLink :to="`/products/${item.slug}`" class="block font-bold hover:text-primary">{{ getLocalizedText(item.title) }}</RouterLink>
+                <RouterLink :to="resolveCartItemRoute(item)" class="block font-bold hover:text-primary">{{ getLocalizedText(item.title) }}</RouterLink>
                 <div class="mt-0.5 text-[12.5px] text-muted-foreground">{{ t('checkout.quantityLabel') }}：{{ item.quantity }}</div>
                 <div v-if="itemSkuDisplay(item)" class="mt-0.5 text-[12.5px] text-muted-foreground">{{ t('checkout.skuLabel') }}：{{ itemSkuDisplay(item) }}</div>
                 <div v-if="itemStockHint(item)" class="mt-0.5 text-[12.5px]" :class="itemStockExceeded(item) ? 'text-warning' : 'text-muted-foreground'">{{ itemStockHint(item) }}</div>
@@ -56,7 +54,6 @@
           </div>
         </section>
 
-        <!-- 自定义表单（复用） -->
         <CheckoutManualForm
           v-if="manualFormProducts.length"
           :manual-form-products="manualFormProducts"
@@ -67,13 +64,11 @@
           :manual-field-error="manualFieldError"
         />
 
-        <!-- 优惠码 -->
         <section v-if="!isResellerTenant" class="rounded-xl border bg-card p-5">
           <h2 class="mb-3.5 text-lg font-bold">{{ t('checkout.couponTitle') }}</h2>
           <Input v-model="couponCode" type="text" class="h-11" :placeholder="t('checkout.couponPlaceholder')" />
         </section>
 
-        <!-- 下单方式 -->
         <section v-if="!userAuthStore.isAuthenticated" class="rounded-xl border bg-card p-5">
           <h2 class="mb-3.5 text-lg font-bold">{{ t('checkout.modeTitle') }}</h2>
           <div class="mb-3.5 flex flex-wrap gap-2.5">
@@ -116,7 +111,6 @@
         </section>
       </div>
 
-      <!-- 右栏：汇总 + 支付 -->
       <aside class="sticky top-[90px] rounded-xl border bg-card p-[22px]">
         <h2 class="mb-2.5 text-lg font-bold">{{ t('checkout.submitTitle') }}</h2>
         <p class="mb-4 rounded-sm border bg-secondary px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">{{ t('checkout.submitHint') }}</p>
@@ -136,7 +130,6 @@
         <div v-if="previewLoading || couponRefreshing" class="mt-3 text-xs text-muted-foreground">{{ previewStatusText }}</div>
         <div v-if="checkoutAlert" class="mt-3.5 rounded-sm px-3 py-2.5 text-[13px] font-semibold" :class="checkoutAlert.level === 'error' ? 'bg-destructive/10 text-destructive' : 'bg-warning/10 text-warning'">{{ checkoutAlert.message }}</div>
 
-        <!-- 支付方式 -->
         <div class="my-[18px] border-t pt-4">
           <h3 class="mb-3 text-sm font-bold">{{ t('checkout.paymentMethod') }}</h3>
 
@@ -208,6 +201,7 @@ import TurnstileCaptcha from '../../components/captcha/TurnstileCaptcha.vue'
 import CheckoutManualForm from '../../components/checkout/CheckoutManualForm.vue'
 import VaultCheckoutSteps from './components/VaultCheckoutSteps.vue'
 import { useCheckout } from '../../composables/useCheckout'
+import { resolveCartItemRoute } from '../../stores/cart'
 
 const { t } = useI18n()
 
@@ -230,7 +224,6 @@ const {
   submitting, canSubmit, handleSubmit,
 } = useCheckout()
 
-// 字符串模板 ref，逻辑在 composable 内，显式标记避免 noUnusedLocals 误报。
 void guestImageCaptchaRef
 void guestTurnstileRef
 </script>

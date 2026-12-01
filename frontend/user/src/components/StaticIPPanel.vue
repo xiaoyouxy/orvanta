@@ -46,6 +46,7 @@
         type="button"
         role="tab"
         :aria-selected="filters.status === tab.status"
+        :data-testid="`static-ip-summary-tab-${tab.status || 'all'}`"
         class="rounded-2xl border bg-card px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition-all cursor-pointer hover:bg-secondary/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         :class="filters.status === tab.status ? 'static-ip-tab-active' : ''"
         @click="selectStatusTab(tab.status)"
@@ -59,7 +60,10 @@
             {{ t(tab.labelKey) }}
           </span>
         </span>
-        <span class="font-mono text-base font-bold tabular-nums text-foreground">
+        <span
+          class="font-mono text-base font-bold tabular-nums text-foreground"
+          :data-testid="`static-ip-summary-count-${tab.status || 'all'}`"
+        >
           {{ summaryCounts[tab.countKey] }}
         </span>
       </button>
@@ -237,7 +241,10 @@
 
         <template v-if="hasProxyString(inst)">
           <div class="mt-3 rounded-xl border bg-secondary/45 p-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-            <code class="min-w-0 flex-1 break-all px-1.5 py-0.5 font-mono text-xs text-foreground select-all">
+            <code
+              class="min-w-0 flex-1 break-all px-1.5 py-0.5 font-mono text-xs text-foreground select-all"
+              data-testid="static-ip-proxy-string"
+            >
               {{ displayProxyString(inst) }}
             </code>
 
@@ -344,6 +351,33 @@
             >
               <RefreshCw class="h-3.5 w-3.5" :class="syncingIds[inst.id] ? 'animate-spin' : ''" />
               {{ syncingIds[inst.id] ? t('staticIp.actions.syncing') : t('staticIp.actions.sync') }}
+            </Button>
+
+            <Button
+              v-if="canChangePasswordPanelInstance(inst)"
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 px-2.5 text-xs"
+              :disabled="Boolean(resettingPasswordIds[inst.id])"
+              data-testid="static-ip-reset-password-btn"
+              @click="openResetPasswordModal(inst)"
+            >
+              <KeyRound class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ resettingPasswordIds[inst.id] ? t('staticIp.actions.resettingPassword') : t('staticIp.actions.resetPassword') }}
+            </Button>
+
+            <Button
+              v-if="canChangeBandwidthPanelInstance(inst)"
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 px-2.5 text-xs"
+              data-testid="static-ip-change-bandwidth-btn"
+              @click="openChangeBandwidthModal(inst)"
+            >
+              <Gauge class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ t('staticIp.actions.upgradeBandwidth') }}
             </Button>
 
             <template v-if="canRenewPanelInstance(inst)">
@@ -620,6 +654,240 @@
         </div>
       </Transition>
     </Teleport>
+
+    <dialog
+      ref="resetPasswordDialogRef"
+      aria-labelledby="reset-password-dialog-title"
+      data-testid="static-ip-reset-password-dialog"
+      class="static-ip-native-dialog m-auto w-[calc(100vw-2rem)] max-w-md rounded-2xl border bg-card p-6 text-foreground shadow-2xl max-h-[90vh] overflow-y-auto"
+      @cancel="handleResetPasswordDialogCancel"
+      @close="handleResetPasswordDialogClose"
+    >
+      <div v-if="resetPasswordTarget">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h1 id="reset-password-dialog-title" class="text-lg font-bold text-foreground">
+              {{ t('staticIp.resetPasswordModal.title') }}
+            </h1>
+            <p class="mt-1 text-xs text-muted-foreground">
+              {{ t('staticIp.resetPasswordModal.subtitle') }}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="h-8 w-8 shrink-0"
+            :disabled="resetPasswordSubmitting"
+            :aria-label="t('staticIp.resetPasswordModal.cancel')"
+            @click="closeResetPasswordModal"
+          >
+            <X class="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </div>
+
+        <Alert
+          v-if="resetPasswordModalError"
+          class="mt-4"
+          variant="destructive"
+          role="alert"
+        >
+          <AlertDescription>{{ resetPasswordModalError }}</AlertDescription>
+        </Alert>
+
+        <div class="mt-4 rounded-xl border bg-secondary/40 px-3.5 py-2.5 text-xs">
+          <div class="font-semibold text-muted-foreground">
+            {{ t('staticIp.resetPasswordModal.targetInstance') }}
+          </div>
+          <div class="mt-1 font-mono font-semibold text-foreground break-all">
+            {{ resetPasswordTarget.exit_ip || resetPasswordTarget.host || resetPasswordTarget.external_instance_id }}
+          </div>
+          <div class="mt-0.5 text-muted-foreground">
+            {{ formatStaticIPRegion(resetPasswordTarget) }}
+          </div>
+        </div>
+
+        <div class="mt-3 flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2.5 text-xs text-warning">
+          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{{ t('staticIp.resetPasswordModal.warning') }}</span>
+        </div>
+
+        <div class="mt-5 flex justify-end gap-2.5">
+          <Button
+            type="button"
+            variant="outline"
+            autofocus
+            :disabled="resetPasswordSubmitting"
+            @click="closeResetPasswordModal"
+          >
+            {{ t('staticIp.resetPasswordModal.cancel') }}
+          </Button>
+          <Button
+            type="button"
+            class="font-bold"
+            :disabled="resetPasswordSubmitting"
+            data-testid="static-ip-reset-password-confirm"
+            @click="submitResetPassword"
+          >
+            {{ resetPasswordSubmitting ? t('staticIp.resetPasswordModal.submitting') : t('staticIp.resetPasswordModal.confirm') }}
+          </Button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog
+      ref="changeBandwidthDialogRef"
+      closedby="any"
+      aria-labelledby="change-bandwidth-dialog-title"
+      data-testid="static-ip-change-bandwidth-dialog"
+      class="static-ip-native-dialog m-auto w-[calc(100vw-2rem)] max-w-md rounded-2xl border bg-card p-6 text-foreground shadow-2xl max-h-[90vh] overflow-y-auto"
+      @cancel="handleChangeBandwidthDialogCancel"
+      @close="handleChangeBandwidthDialogClose"
+      @pointerdown="handleChangeBandwidthPointerDown"
+      @pointerup="handleChangeBandwidthPointerUp"
+    >
+      <div v-if="changeBandwidthTarget">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h1 id="change-bandwidth-dialog-title" class="text-lg font-bold text-foreground">
+              {{ t('staticIp.changeBandwidthModal.title') }}
+            </h1>
+            <p class="mt-1 text-xs text-muted-foreground">
+              {{ t('staticIp.changeBandwidthModal.subtitle') }}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="h-8 w-8 shrink-0"
+            :disabled="changeBandwidthSubmitting"
+            :aria-label="t('staticIp.changeBandwidthModal.cancel')"
+            @click="closeChangeBandwidthModal"
+          >
+            <X class="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </div>
+
+        <Alert
+          v-if="changeBandwidthModalError"
+          class="mt-4"
+          variant="destructive"
+          role="alert"
+        >
+          <AlertDescription>{{ changeBandwidthModalError }}</AlertDescription>
+        </Alert>
+
+        <div class="mt-4 rounded-xl border bg-secondary/40 px-3.5 py-2.5 text-xs space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-muted-foreground">
+              {{ t('staticIp.changeBandwidthModal.targetInstance') }}
+            </span>
+            <Badge variant="info" size="xs" class="font-mono">
+              {{ t('staticIp.changeBandwidthModal.currentBandwidth', { mbps: changeBandwidthTarget.mbps }) }}
+            </Badge>
+          </div>
+          <div class="font-mono font-semibold text-foreground break-all">
+            {{ changeBandwidthTarget.exit_ip || changeBandwidthTarget.host || changeBandwidthTarget.external_instance_id }}
+          </div>
+          <div class="text-muted-foreground">
+            {{ formatStaticIPRegion(changeBandwidthTarget) }}
+          </div>
+        </div>
+
+        <div class="mt-4">
+          <div class="mb-2 text-xs font-semibold text-muted-foreground">
+            {{ t('staticIp.changeBandwidthModal.selectTarget') }}
+          </div>
+          <div
+            v-if="changeBandwidthOptions.length > 0"
+            class="grid grid-cols-2 gap-2 sm:grid-cols-3"
+          >
+            <button
+              v-for="mbps in changeBandwidthOptions"
+              :key="mbps"
+              type="button"
+              :data-testid="`static-ip-bw-option-${mbps}`"
+              :aria-pressed="selectedTargetMbps === mbps"
+              class="flex flex-col items-center justify-center rounded-xl border px-3 py-2.5 text-center transition-all cursor-pointer"
+              :class="selectedTargetMbps === mbps
+                ? 'border-primary bg-primary/10 ring-1 ring-primary text-foreground'
+                : 'bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground'"
+              :disabled="changeBandwidthSubmitting"
+              @click="selectBandwidthTarget(mbps)"
+            >
+              <span class="font-mono text-sm font-bold text-foreground">{{ mbps }} Mbps</span>
+              <span class="mt-0.5 text-[11px] text-muted-foreground">
+                +{{ mbps - changeBandwidthTarget.mbps }} Mbps
+              </span>
+            </button>
+          </div>
+          <div
+            v-else
+            class="rounded-xl border border-dashed px-3 py-3 text-center text-xs text-muted-foreground"
+          >
+            {{ t('staticIp.changeBandwidthModal.noOptions') }}
+          </div>
+        </div>
+
+        <div
+          v-if="changeBandwidthQuoteLoading"
+          class="mt-4 rounded-xl border bg-secondary/40 px-3.5 py-3 text-xs text-muted-foreground"
+          data-testid="static-ip-bw-quote-loading"
+        >
+          {{ t('staticIp.changeBandwidthModal.quoting') }}
+        </div>
+
+        <div
+          v-else-if="changeBandwidthQuote"
+          class="mt-4 rounded-xl border bg-secondary/40 p-3.5 text-sm space-y-1.5"
+          data-testid="static-ip-bw-quote-summary"
+        >
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span>{{ t('staticIp.changeBandwidthModal.bandwidthChange') }}</span>
+            <span class="font-mono font-semibold text-foreground">
+              {{ changeBandwidthQuote.current_mbps }} → {{ changeBandwidthQuote.target_mbps }} Mbps
+            </span>
+          </div>
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span>{{ t('staticIp.changeBandwidthModal.remainingDays') }}</span>
+            <span class="font-mono tabular-nums text-foreground">
+              {{ t('staticIp.changeBandwidthModal.daysValue', { days: changeBandwidthQuote.remaining_days }) }}
+            </span>
+          </div>
+          <div class="flex items-center justify-between border-t pt-2">
+            <span class="text-xs font-semibold text-foreground">{{ t('staticIp.changeBandwidthModal.totalAmount') }}</span>
+            <span
+              class="font-mono text-base font-extrabold tabular-nums text-primary"
+              data-testid="static-ip-bw-quote-price"
+            >
+              {{ formatMoney(changeBandwidthQuote.price_amount, changeBandwidthQuote.currency) }}
+            </span>
+          </div>
+        </div>
+
+        <div class="mt-5 flex justify-end gap-2.5">
+          <Button
+            type="button"
+            variant="outline"
+            autofocus
+            :disabled="changeBandwidthSubmitting"
+            @click="closeChangeBandwidthModal"
+          >
+            {{ t('staticIp.changeBandwidthModal.cancel') }}
+          </Button>
+          <Button
+            type="button"
+            class="font-bold"
+            :disabled="!changeBandwidthQuote || changeBandwidthQuoteLoading || changeBandwidthSubmitting"
+            data-testid="static-ip-bw-confirm"
+            @click="submitChangeBandwidthOrder"
+          >
+            {{ changeBandwidthSubmitting ? t('staticIp.changeBandwidthModal.submitting') : t('staticIp.changeBandwidthModal.confirm') }}
+          </Button>
+        </div>
+      </div>
+    </dialog>
   </div>
 </template>
 
@@ -642,7 +910,11 @@ export interface StaticIPExtendedCapabilities {
 export interface StaticIPPanelInstanceLike {
   id: number
   status?: string | null
+  mbps?: number | null
   can_renew?: boolean
+  can_change_bandwidth?: boolean
+  bandwidth_step_mbps?: number | null
+  bandwidth_options?: number[] | null
   expire_at?: string | null
   renew_cutoff_at?: string | null
   renew_plans?: Array<{ id: number }> | null
@@ -655,6 +927,33 @@ export interface StaticIPRenewCutoffStatus {
   remainingMs: number
   hours: number
   minutes: number
+}
+
+export interface StaticIPSummaryCounts {
+  total: number
+  active: number
+  expiringSoon: number
+  expired: number
+}
+
+export function normalizeStaticIPSummaryCounts(
+  raw: {
+    total?: unknown
+    active?: unknown
+    expiring_soon?: unknown
+    expired?: unknown
+  } | null | undefined,
+): StaticIPSummaryCounts {
+  const toNonNegInt = (value: unknown) => {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0
+  }
+  return {
+    total: toNonNegInt(raw?.total),
+    active: toNonNegInt(raw?.active),
+    expiringSoon: toNonNegInt(raw?.expiring_soon),
+    expired: toNonNegInt(raw?.expired),
+  }
 }
 
 export interface StaticIPInstanceActions {
@@ -736,6 +1035,10 @@ export function resolveInstanceActions(
   const statusRenewable = status !== 'failed'
     && status !== 'released'
     && !(status === 'expired' && caps.supports_expired_renew === false)
+  const statusPasswordResettable = status === 'active' || status === 'expiring_soon'
+  const expireRaw = String(inst.expire_at ?? '').trim()
+  const expireMs = expireRaw ? Date.parse(expireRaw) : Number.NaN
+  const notExpiredByClock = Number.isNaN(expireMs) || expireMs > nowMs
 
   const canRenew = Boolean(
     inst.can_renew
@@ -745,17 +1048,26 @@ export function resolveInstanceActions(
     && inst.renew_plans.length > 0
     && cutoff.state !== 'closed',
   )
-  const canChangePassword = Boolean(caps.supports_change_password)
+  const canChangePassword = Boolean(
+    caps.supports_change_password
+    && statusPasswordResettable
+    && notExpiredByClock,
+  )
   const canCustomPassword = Boolean(caps.supports_custom_password)
   const canManageWhitelist = Boolean(caps.supports_per_ip_whitelist || caps.supports_ip_whitelist)
-  const canChangeBandwidth = Boolean(caps.supports_change_bandwidth)
+  const canChangeBandwidth = Boolean(
+    caps.supports_change_bandwidth
+    && statusPasswordResettable
+    && notExpiredByClock
+    && inst.can_change_bandwidth !== false,
+  )
   const canReplaceIp = Boolean(caps.supports_replace_ip)
 
   const visibleCapabilityKeys: string[] = []
   if (caps.supports_renew) visibleCapabilityKeys.push('supports_renew')
-  if (canChangePassword) visibleCapabilityKeys.push('supports_change_password')
+  if (caps.supports_change_password) visibleCapabilityKeys.push('supports_change_password')
   if (canCustomPassword) visibleCapabilityKeys.push('supports_custom_password')
-  if (canChangeBandwidth) visibleCapabilityKeys.push('supports_change_bandwidth')
+  if (caps.supports_change_bandwidth) visibleCapabilityKeys.push('supports_change_bandwidth')
   if (canReplaceIp) visibleCapabilityKeys.push('supports_replace_ip')
   if (canManageWhitelist) visibleCapabilityKeys.push('supports_per_ip_whitelist')
 
@@ -769,10 +1081,31 @@ export function resolveInstanceActions(
     visibleCapabilityKeys,
   }
 }
+
+export function resolveBandwidthTargetOptions(
+  inst: Pick<StaticIPPanelInstanceLike, 'mbps' | 'bandwidth_step_mbps' | 'bandwidth_options'> | null | undefined,
+): number[] {
+  if (!inst) return []
+  const currentMbps = Math.trunc(Number(inst.mbps ?? 0))
+  if (Array.isArray(inst.bandwidth_options) && inst.bandwidth_options.length > 0) {
+    const valid = new Set<number>()
+    for (const raw of inst.bandwidth_options) {
+      const value = Math.trunc(Number(raw))
+      if (Number.isFinite(value) && value > currentMbps) {
+        valid.add(value)
+      }
+    }
+    return Array.from(valid).sort((a, b) => a - b)
+  }
+  if (currentMbps <= 0) return []
+  const rawStep = Math.trunc(Number(inst.bandwidth_step_mbps ?? 0))
+  const step = rawStep > 0 ? rawStep : 5
+  return [currentMbps + step, currentMbps + step * 2, currentMbps + step * 3, currentMbps + step * 4]
+}
 </script>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -784,14 +1117,17 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Gauge,
   Globe,
+  KeyRound,
   MapPin,
   RefreshCw,
   RotateCw,
   Search,
   X,
 } from 'lucide-vue-next'
-import { staticIPAPI, type StaticIPInstanceData, type StaticIPRenewPlanData } from '../api'
+import { staticIPAPI, type StaticIPRenewPlanData } from '../api'
+import type { StaticIPBandwidthChangeQuoteData, StaticIPInstanceViewData } from '../api/staticIp'
 import { pageAlertToneClass, pageAlertVariant, type PageAlert } from '../utils/alerts'
 import { copyText } from '../utils/clipboard'
 import { debounceAsync } from '../utils/debounce'
@@ -820,17 +1156,10 @@ import PanelHeading from './shared/PanelHeading.vue'
 
 type PrimaryStatusTab = '' | 'active' | 'expiring_soon' | 'expired'
 
-interface SummaryCounts {
-  total: number
-  active: number
-  expiringSoon: number
-  expired: number
-}
-
 interface StatusTabDescriptor {
   status: PrimaryStatusTab
   labelKey: string
-  countKey: keyof SummaryCounts
+  countKey: keyof StaticIPSummaryCounts
   dotClass: string
 }
 
@@ -845,15 +1174,17 @@ const router = useRouter()
 const { t } = useI18n()
 
 const loading = ref(true)
-const instances = ref<StaticIPInstanceData[]>([])
+const instances = ref<StaticIPInstanceViewData[]>([])
 const pagination = ref({ page: 1, page_size: 20, total: 0, total_page: 1 })
-const summaryCounts = ref<SummaryCounts>({ total: 0, active: 0, expiringSoon: 0, expired: 0 })
+const summaryCounts = ref<StaticIPSummaryCounts>({ total: 0, active: 0, expiringSoon: 0, expired: 0 })
+const summaryLoaded = ref(false)
 const filters = reactive({ keyword: '', status: '' })
 const panelAlert = ref<PageAlert | null>(null)
 const selectedFormatMode = ref<ProxyCopyFormatMode>('auto')
 const revealedPasswords = ref<Record<number, boolean>>({})
 const expandedIds = ref<Record<number, boolean>>({})
 const syncingIds = ref<Record<number, boolean>>({})
+const resettingPasswordIds = ref<Record<number, boolean>>({})
 const copiedId = ref<number | null>(null)
 const selectedIds = ref<number[]>([])
 const nowMs = ref(Date.now())
@@ -862,11 +1193,26 @@ let copiedTimer: ReturnType<typeof setTimeout> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 
 const showRenewModal = ref(false)
-const renewModalInstances = ref<StaticIPInstanceData[]>([])
+const renewModalInstances = ref<StaticIPInstanceViewData[]>([])
 const renewModalPlans = ref<StaticIPRenewPlanData[]>([])
 const selectedRenewPlanId = ref<number | null>(null)
 const renewSubmitting = ref(false)
 const renewModalError = ref('')
+
+const resetPasswordDialogRef = ref<HTMLDialogElement | null>(null)
+const resetPasswordTarget = ref<StaticIPInstanceViewData | null>(null)
+const resetPasswordSubmitting = ref(false)
+const resetPasswordModalError = ref('')
+
+const changeBandwidthDialogRef = ref<HTMLDialogElement | null>(null)
+const changeBandwidthTarget = ref<StaticIPInstanceViewData | null>(null)
+const selectedTargetMbps = ref<number | null>(null)
+const changeBandwidthQuote = ref<StaticIPBandwidthChangeQuoteData | null>(null)
+const changeBandwidthQuoteLoading = ref(false)
+const changeBandwidthSubmitting = ref(false)
+const changeBandwidthModalError = ref('')
+let changeBandwidthQuoteSeq = 0
+let changeBandwidthPressedOutside = false
 
 const statusOptions = computed(() => [
   { value: '', label: t('staticIp.status.all') },
@@ -920,6 +1266,8 @@ const renewTotalAmount = computed(() => {
   return calculateRenewTotalAmount(selectedRenewPlan.value.price_amount, renewModalInstances.value.length)
 })
 
+const changeBandwidthOptions = computed(() => resolveBandwidthTargetOptions(changeBandwidthTarget.value))
+
 const refreshSummaryFromUnfilteredPage = () => {
   summaryCounts.value = {
     total: pagination.value.total,
@@ -929,10 +1277,26 @@ const refreshSummaryFromUnfilteredPage = () => {
   }
 }
 
-const loadInstances = async (page = 1) => {
+const loadSummary = async (): Promise<boolean> => {
+  try {
+    const response = await staticIPAPI.summary()
+    if (response.data.data) {
+      summaryCounts.value = normalizeStaticIPSummaryCounts(response.data.data)
+      summaryLoaded.value = true
+      return true
+    }
+    return false
+  } catch (err) {
+    console.error('Failed to load static IP summary', err)
+    return false
+  }
+}
+
+const loadInstances = async (page = 1, includeSummary = false) => {
   loading.value = true
   panelAlert.value = null
   const isUnfiltered = !filters.status && !filters.keyword.trim()
+  const summaryPromise = includeSummary ? loadSummary() : null
   try {
     const response = await staticIPAPI.list({
       page,
@@ -944,7 +1308,12 @@ const loadInstances = async (page = 1) => {
     if (response.data.pagination) {
       pagination.value = response.data.pagination
     }
-    if (isUnfiltered) {
+    if (summaryPromise) {
+      const ok = await summaryPromise
+      if (!ok && !summaryLoaded.value && isUnfiltered) {
+        refreshSummaryFromUnfilteredPage()
+      }
+    } else if (!summaryLoaded.value && isUnfiltered) {
       refreshSummaryFromUnfilteredPage()
     }
     const validIds = new Set(instances.value.map((item) => item.id))
@@ -967,7 +1336,7 @@ const applyFilters = () => {
   debouncedLoadInstances.cancel()
   loadInstances(1)
 }
-const refreshCurrentPage = () => loadInstances(pagination.value.page)
+const refreshCurrentPage = () => loadInstances(pagination.value.page, true)
 
 const clearKeyword = () => {
   filters.keyword = ''
@@ -988,7 +1357,7 @@ const resetFilters = () => {
   filters.status = ''
   selectedIds.value = []
   debouncedLoadInstances.cancel()
-  loadInstances(1)
+  loadInstances(1, true)
 }
 
 const statusProxy = computed({
@@ -1034,7 +1403,7 @@ const clearSelection = () => {
   selectedIds.value = []
 }
 
-const isRenewUrgent = (inst: StaticIPInstanceData) =>
+const isRenewUrgent = (inst: StaticIPInstanceViewData) =>
   inst.status === 'expiring_soon' || inst.status === 'expired'
 
 const statusLabel = (status?: string) => {
@@ -1044,7 +1413,7 @@ const statusLabel = (status?: string) => {
   return translated === key ? status : translated
 }
 
-const hostPortText = (inst: StaticIPInstanceData) => {
+const hostPortText = (inst: StaticIPInstanceViewData) => {
   const host = inst.host || inst.exit_ip || '-'
   return inst.port ? `${host}:${inst.port}` : host
 }
@@ -1105,13 +1474,13 @@ const toggleDetails = (id: number) => {
   }
 }
 
-const resolvedFormatFor = (inst: StaticIPInstanceData) =>
+const resolvedFormatFor = (inst: StaticIPInstanceViewData) =>
   resolveInstanceProxyFormat(selectedFormatMode.value, inst.protocol)
 
-const hasProxyString = (inst: StaticIPInstanceData) =>
+const hasProxyString = (inst: StaticIPInstanceViewData) =>
   Boolean(formatProxyString(inst, resolvedFormatFor(inst)))
 
-const displayProxyString = (inst: StaticIPInstanceData) => {
+const displayProxyString = (inst: StaticIPInstanceViewData) => {
   const format = resolvedFormatFor(inst)
   if (revealedPasswords.value[inst.id]) {
     return formatProxyString(inst, format)
@@ -1119,13 +1488,19 @@ const displayProxyString = (inst: StaticIPInstanceData) => {
   return maskProxyString(inst, format)
 }
 
-const renewCutoffStatus = (inst: StaticIPInstanceData) =>
+const renewCutoffStatus = (inst: StaticIPInstanceViewData) =>
   resolveRenewCutoffStatus(inst, nowMs.value)
 
-const canRenewPanelInstance = (inst: StaticIPInstanceData) =>
+const canRenewPanelInstance = (inst: StaticIPInstanceViewData) =>
   resolveInstanceActions(inst, nowMs.value).canRenew
 
-const renewCutoffWarningText = (inst: StaticIPInstanceData) => {
+const canChangePasswordPanelInstance = (inst: StaticIPInstanceViewData) =>
+  resolveInstanceActions(inst, nowMs.value).canChangePassword
+
+const canChangeBandwidthPanelInstance = (inst: StaticIPInstanceViewData) =>
+  resolveInstanceActions(inst, nowMs.value).canChangeBandwidth
+
+const renewCutoffWarningText = (inst: StaticIPInstanceViewData) => {
   const cutoff = renewCutoffStatus(inst)
   if (cutoff.hours > 0) {
     return t('staticIp.renewCutoff.warningHoursMinutes', {
@@ -1138,10 +1513,10 @@ const renewCutoffWarningText = (inst: StaticIPInstanceData) => {
   })
 }
 
-const visibleCapabilities = (inst: StaticIPInstanceData): string[] =>
+const visibleCapabilities = (inst: StaticIPInstanceViewData): string[] =>
   resolveInstanceActions(inst, nowMs.value).visibleCapabilityKeys
 
-const handleCopyProxy = async (inst: StaticIPInstanceData) => {
+const handleCopyProxy = async (inst: StaticIPInstanceViewData) => {
   const value = formatProxyString(inst, resolvedFormatFor(inst))
   if (!value) return
   try {
@@ -1159,7 +1534,7 @@ const handleCopyProxy = async (inst: StaticIPInstanceData) => {
   }
 }
 
-const handleSyncInstance = async (inst: StaticIPInstanceData) => {
+const handleSyncInstance = async (inst: StaticIPInstanceViewData) => {
   syncingIds.value = { ...syncingIds.value, [inst.id]: true }
   panelAlert.value = null
   try {
@@ -1167,9 +1542,7 @@ const handleSyncInstance = async (inst: StaticIPInstanceData) => {
     const updated = response.data.data
     if (updated) {
       instances.value = instances.value.map((item) => (item.id === inst.id ? updated : item))
-      if (!filters.status && !filters.keyword.trim()) {
-        refreshSummaryFromUnfilteredPage()
-      }
+      void loadSummary()
     }
     panelAlert.value = {
       level: 'success',
@@ -1187,7 +1560,7 @@ const handleSyncInstance = async (inst: StaticIPInstanceData) => {
   }
 }
 
-const openRenewModal = (targetInstances: StaticIPInstanceData[], plans: StaticIPRenewPlanData[]) => {
+const openRenewModal = (targetInstances: StaticIPInstanceViewData[], plans: StaticIPRenewPlanData[]) => {
   renewModalInstances.value = targetInstances
   renewModalPlans.value = plans
   selectedRenewPlanId.value = plans[0]?.id ?? null
@@ -1195,7 +1568,7 @@ const openRenewModal = (targetInstances: StaticIPInstanceData[], plans: StaticIP
   showRenewModal.value = true
 }
 
-const openSingleRenewModal = (inst: StaticIPInstanceData) => {
+const openSingleRenewModal = (inst: StaticIPInstanceViewData) => {
   const eligibility = resolveBatchRenewEligibility([inst])
   if (!eligibility.eligible) return
   openRenewModal([inst], eligibility.commonPlans)
@@ -1210,6 +1583,202 @@ const closeRenewModal = () => {
   if (renewSubmitting.value) return
   showRenewModal.value = false
   renewModalError.value = ''
+}
+
+const openResetPasswordModal = async (inst: StaticIPInstanceViewData) => {
+  resetPasswordTarget.value = inst
+  resetPasswordModalError.value = ''
+  await nextTick()
+  const dialog = resetPasswordDialogRef.value
+  if (dialog && !dialog.open) {
+    dialog.showModal()
+  }
+}
+
+const closeResetPasswordModal = () => {
+  if (resetPasswordSubmitting.value) return
+  const dialog = resetPasswordDialogRef.value
+  if (dialog?.open) {
+    dialog.close()
+  } else {
+    resetPasswordTarget.value = null
+    resetPasswordModalError.value = ''
+  }
+}
+
+const handleResetPasswordDialogCancel = (event: Event) => {
+  if (resetPasswordSubmitting.value) {
+    event.preventDefault()
+  }
+}
+
+const handleResetPasswordDialogClose = () => {
+  const dialog = resetPasswordDialogRef.value
+  if (dialog) {
+    dialog.returnValue = ''
+  }
+  resetPasswordTarget.value = null
+  resetPasswordModalError.value = ''
+}
+
+const submitResetPassword = async () => {
+  const target = resetPasswordTarget.value
+  if (!target || resetPasswordSubmitting.value) return
+  resetPasswordSubmitting.value = true
+  resetPasswordModalError.value = ''
+  resettingPasswordIds.value = { ...resettingPasswordIds.value, [target.id]: true }
+  panelAlert.value = null
+  try {
+    const response = await staticIPAPI.resetPassword(target.id)
+    const updated = response.data.data
+    if (updated) {
+      instances.value = instances.value.map((item) => (item.id === target.id ? updated : item))
+      revealedPasswords.value = {
+        ...revealedPasswords.value,
+        [target.id]: true,
+      }
+    }
+    resetPasswordDialogRef.value?.close()
+    panelAlert.value = {
+      level: 'success',
+      message: t('staticIp.messages.resetPasswordSuccess'),
+    }
+  } catch (err: any) {
+    resetPasswordModalError.value = err?.message || t('staticIp.messages.resetPasswordFailed')
+  } finally {
+    resetPasswordSubmitting.value = false
+    const next = { ...resettingPasswordIds.value }
+    delete next[target.id]
+    resettingPasswordIds.value = next
+  }
+}
+
+const isPointerOutsideDialog = (event: PointerEvent, dialog: HTMLDialogElement) => {
+  const rect = dialog.getBoundingClientRect()
+  return (
+    event.clientX < rect.left
+    || event.clientX > rect.right
+    || event.clientY < rect.top
+    || event.clientY > rect.bottom
+  )
+}
+
+const fetchBandwidthQuote = async (instanceId: number, targetMbps: number) => {
+  const seq = ++changeBandwidthQuoteSeq
+  changeBandwidthQuoteLoading.value = true
+  changeBandwidthQuote.value = null
+  changeBandwidthModalError.value = ''
+  try {
+    const response = await staticIPAPI.quoteBandwidthChange(instanceId, targetMbps)
+    if (seq !== changeBandwidthQuoteSeq) return
+    changeBandwidthQuote.value = response.data.data ?? null
+  } catch (err: any) {
+    if (seq !== changeBandwidthQuoteSeq) return
+    changeBandwidthQuote.value = null
+    changeBandwidthModalError.value = err?.message || t('staticIp.messages.bandwidthQuoteFailed')
+  } finally {
+    if (seq === changeBandwidthQuoteSeq) {
+      changeBandwidthQuoteLoading.value = false
+    }
+  }
+}
+
+const selectBandwidthTarget = (targetMbps: number) => {
+  const target = changeBandwidthTarget.value
+  if (!target || changeBandwidthSubmitting.value) return
+  selectedTargetMbps.value = targetMbps
+  void fetchBandwidthQuote(target.id, targetMbps)
+}
+
+const openChangeBandwidthModal = async (inst: StaticIPInstanceViewData) => {
+  changeBandwidthTarget.value = inst
+  changeBandwidthQuote.value = null
+  changeBandwidthModalError.value = ''
+  changeBandwidthQuoteLoading.value = false
+  changeBandwidthQuoteSeq += 1
+  const options = resolveBandwidthTargetOptions(inst)
+  selectedTargetMbps.value = options[0] ?? null
+  await nextTick()
+  const dialog = changeBandwidthDialogRef.value
+  if (dialog && !dialog.open) {
+    dialog.showModal()
+  }
+  if (selectedTargetMbps.value !== null) {
+    void fetchBandwidthQuote(inst.id, selectedTargetMbps.value)
+  }
+}
+
+const closeChangeBandwidthModal = () => {
+  if (changeBandwidthSubmitting.value) return
+  const dialog = changeBandwidthDialogRef.value
+  if (dialog?.open) {
+    dialog.close()
+  } else {
+    changeBandwidthTarget.value = null
+    selectedTargetMbps.value = null
+    changeBandwidthQuote.value = null
+    changeBandwidthModalError.value = ''
+  }
+}
+
+const handleChangeBandwidthDialogCancel = (event: Event) => {
+  if (changeBandwidthSubmitting.value) {
+    event.preventDefault()
+  }
+}
+
+const handleChangeBandwidthDialogClose = () => {
+  const dialog = changeBandwidthDialogRef.value
+  if (dialog) {
+    dialog.returnValue = ''
+  }
+  changeBandwidthQuoteSeq += 1
+  changeBandwidthTarget.value = null
+  selectedTargetMbps.value = null
+  changeBandwidthQuote.value = null
+  changeBandwidthQuoteLoading.value = false
+  changeBandwidthModalError.value = ''
+}
+
+const handleChangeBandwidthPointerDown = (event: PointerEvent) => {
+  if ('closedBy' in HTMLDialogElement.prototype) return
+  const dialog = changeBandwidthDialogRef.value
+  if (!dialog) return
+  changeBandwidthPressedOutside = isPointerOutsideDialog(event, dialog)
+}
+
+const handleChangeBandwidthPointerUp = (event: PointerEvent) => {
+  if ('closedBy' in HTMLDialogElement.prototype) return
+  const dialog = changeBandwidthDialogRef.value
+  if (!dialog || !changeBandwidthPressedOutside || changeBandwidthSubmitting.value) {
+    changeBandwidthPressedOutside = false
+    return
+  }
+  changeBandwidthPressedOutside = false
+  if (isPointerOutsideDialog(event, dialog)) {
+    closeChangeBandwidthModal()
+  }
+}
+
+const submitChangeBandwidthOrder = async () => {
+  const target = changeBandwidthTarget.value
+  const targetMbps = selectedTargetMbps.value
+  if (!target || !targetMbps || changeBandwidthSubmitting.value) return
+  changeBandwidthSubmitting.value = true
+  changeBandwidthModalError.value = ''
+  try {
+    const response = await staticIPAPI.createBandwidthChangeOrder(target.id, targetMbps)
+    const orderNo = response.data.data?.order_no
+    if (!orderNo) {
+      throw new Error(t('staticIp.messages.bandwidthOrderCreateFailed'))
+    }
+    changeBandwidthDialogRef.value?.close()
+    await router.push(`/pay?order_no=${encodeURIComponent(orderNo)}`)
+  } catch (err: any) {
+    changeBandwidthModalError.value = err?.message || t('staticIp.messages.bandwidthOrderCreateFailed')
+  } finally {
+    changeBandwidthSubmitting.value = false
+  }
 }
 
 const submitRenewOrder = async () => {
@@ -1242,7 +1811,7 @@ const handleKeydown = (event: KeyboardEvent) => {
 }
 
 onMounted(() => {
-  loadInstances(1)
+  void loadInstances(1, true)
   countdownTimer = setInterval(() => {
     nowMs.value = Date.now()
   }, 30_000)
@@ -1271,6 +1840,17 @@ onUnmounted(() => {
 .static-ip-card-selected {
   outline: 2px solid var(--ui-accent);
   outline-offset: -2px;
+}
+
+dialog.static-ip-native-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.static-ip-native-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(4px);
 }
 
 .fade-enter-active,

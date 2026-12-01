@@ -350,15 +350,12 @@ test('full configurator selection to checkout submission completes within <= 5 c
   let clicks = 0
   let state = buy.resolveCatalogSelection(catalog)
 
-  // Click 1: switch product line -> datacenter line (auto-selects JP / TYO / 30d)
   clicks += 1
   state = buy.resolveCatalogSelection(catalog, { ...state, lineId: 2 })
 
-  // Click 2: select 180-day duration
   clicks += 1
   state = buy.resolveCatalogSelection(catalog, { ...state, durationDays: 180 })
 
-  // Click 3: submit Buy Now
   const line = catalog.product_lines.find((l) => l.id === state.lineId)!
   const country = line.countries.find((c) => c.code === state.countryCode)!
   const city = country.cities.find((c) => c.code === state.cityCode)!
@@ -368,7 +365,6 @@ test('full configurator selection to checkout submission completes within <= 5 c
 
   assert.ok(clicks <= 5, `Expected <= 5 clicks, got ${clicks}`)
 
-  // Even full customization on multi-bandwidth line (switch city, switch bandwidth, switch duration, buy) <= 5 clicks
   let resClicks = 0
   let resState = buy.resolveCatalogSelection(catalog)
   resClicks += 1
@@ -379,7 +375,7 @@ test('full configurator selection to checkout submission completes within <= 5 c
   resState = buy.resolveCatalogSelection(catalog, { ...resState, bandwidthMbps: 20 })
   resClicks += 1
   resState = buy.resolveCatalogSelection(catalog, { ...resState, durationDays: 30 })
-  resClicks += 1 // Click Buy Now
+  resClicks += 1
   assert.ok(resClicks <= 5, `Expected <= 5 clicks for full residential selection, got ${resClicks}`)
 })
 
@@ -422,7 +418,6 @@ test('StaticIPPanel dynamically hides unsupported capabilities and warns within 
     'supports_change_bandwidth',
   ])
 
-  // Fallback calculation: expire_at - renew_cutoff_minutes (720 min = 12h) when renew_cutoff_at is absent
   const fallbackWarningInst = {
     id: 2,
     status: 'expiring_soon',
@@ -455,7 +450,6 @@ test('StaticIPPanel dynamically hides unsupported capabilities and warns within 
     'supports_per_ip_whitelist',
   ])
 
-  // Closed cutoff window disables renewal even if backend flag was stale
   const closedCutoffInst = {
     ...directWarningInst,
     id: 3,
@@ -464,7 +458,6 @@ test('StaticIPPanel dynamically hides unsupported capabilities and warns within 
   assert.equal(panel.resolveRenewCutoffStatus(closedCutoffInst, nowMs).state, 'closed')
   assert.equal(panel.resolveInstanceActions(closedCutoffInst, nowMs).canRenew, false)
 
-  // More than 24h away -> open (no warning banner)
   const openCutoffInst = {
     ...directWarningInst,
     id: 4,
@@ -472,7 +465,6 @@ test('StaticIPPanel dynamically hides unsupported capabilities and warns within 
   }
   assert.equal(panel.resolveRenewCutoffStatus(openCutoffInst, nowMs).state, 'open')
 
-  // Expired instance with supports_expired_renew: false disables renewal
   const expiredNoRenewInst = {
     ...directWarningInst,
     id: 5,
@@ -540,4 +532,388 @@ test('router, API client, navbar templates, and Payment/OrderDetail static IP gu
   const paymentSrc = readFileSync(resolve(__dirname, '../src/views/Payment.vue'), 'utf8')
   assert.ok(paymentSrc.includes('to="/me/static-ips"'))
   assert.ok(paymentSrc.includes('payment-static-ip-link'))
+})
+
+test('resolveCartItemRoute resolves explicit productRoute, falls back for empty slug, and eliminates /products/ dead links across all templates', async () => {
+  const cartMod = await import('../src/stores/cart.ts')
+  assert.equal(typeof cartMod.resolveCartItemRoute, 'function', 'Expected resolveCartItemRoute export in stores/cart.ts')
+
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: '/static-ips/buy' }),
+    '/static-ips/buy',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: undefined }),
+    '/static-ips/buy',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '   ' }),
+    '/static-ips/buy',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: 'us-residential-ip' }),
+    '/products/us-residential-ip',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: 'us-residential-ip', productRoute: '/static-ips/buy' }),
+    '/static-ips/buy',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: 'us-residential-ip', productRoute: '//evil.example/phish' }),
+    '/products/us-residential-ip',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: 'https://evil.example/phish' }),
+    '/static-ips/buy',
+  )
+
+  const buySrc = readFileSync(resolve(__dirname, '../src/views/StaticIPBuy.vue'), 'utf8')
+  assert.ok(buySrc.includes("productRoute: '/static-ips/buy'"), 'StaticIPBuy.vue must set productRoute on cart items')
+
+  const cartCheckoutFiles = [
+    '../src/views/Cart.vue',
+    '../src/views/Checkout.vue',
+    '../src/templates/vault/Cart.vue',
+    '../src/templates/vault/Checkout.vue',
+    '../src/templates/atelier/Cart.vue',
+    '../src/templates/atelier/Checkout.vue',
+  ]
+  for (const relPath of cartCheckoutFiles) {
+    const src = readFileSync(resolve(__dirname, relPath), 'utf8')
+    assert.ok(
+      !src.includes('/products/${item.slug}'),
+      `${relPath} must not construct raw /products/\${item.slug} dead links`,
+    )
+    assert.ok(
+      src.includes('resolveCartItemRoute(item)'),
+      `${relPath} must use resolveCartItemRoute(item)`,
+    )
+  }
+})
+
+test('vault and atelier Payment and OrderDetail components detect static IP orders and render /me/static-ips guidance banner', async () => {
+  const staticIpFirstPurchaseOrder = {
+    order_no: 'DJ-STATIC-001',
+    items: [
+      {
+        sku_snapshot: {
+          spec_values: {
+            country_code: 'US',
+            city_code: 'LAX',
+            duration_days: 30,
+          },
+        },
+      },
+    ],
+  }
+  const staticIpRenewOrder = {
+    order_no: 'DJ-STATIC-REN-001',
+    items: [
+      {
+        sku_snapshot: {
+          renew_plan_id: 9,
+          target_instance_ids: [101],
+        },
+      },
+    ],
+  }
+  const staticIpChildFulfillmentOrder = {
+    order_no: 'DJ-STATIC-CHILD-001',
+    items: [],
+    children: [
+      {
+        fulfillment: {
+          delivery_data: {
+            schema: 'static_ip_v1',
+            items: [{ external_instance_id: 'ext-1', exit_ip: '203.0.113.10' }],
+          },
+        },
+      },
+    ],
+  }
+  const regularOrder = {
+    order_no: 'DJ-REG-001',
+    items: [{ sku_snapshot: { spec_values: { edition: 'pro' } } }],
+    fulfillment: { delivery_data: { schema: 'card_secret_v1' } },
+  }
+
+  const staticIpUtils = await import('../src/utils/staticIp.ts')
+  assert.equal(typeof staticIpUtils.isStaticIPOrderRecord, 'function', 'Expected isStaticIPOrderRecord in utils/staticIp.ts')
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(staticIpFirstPurchaseOrder), true, 'utils/staticIp.ts first purchase')
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(staticIpRenewOrder), true, 'utils/staticIp.ts renew order')
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(staticIpChildFulfillmentOrder), true, 'utils/staticIp.ts child fulfillment')
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(regularOrder), false, 'utils/staticIp.ts regular order')
+
+  assert.equal(typeof staticIpUtils.isStaticIPFulfillmentContext, 'function')
+  assert.equal(
+    staticIpUtils.isStaticIPFulfillmentContext(
+      { delivery_data: { schema: 'static_ip_v1', items: [] } },
+      [],
+    ),
+    true,
+  )
+  assert.equal(
+    staticIpUtils.isStaticIPFulfillmentContext(
+      { status: 'pending' },
+      staticIpFirstPurchaseOrder.items,
+    ),
+    true,
+  )
+  assert.equal(
+    staticIpUtils.isStaticIPFulfillmentContext(
+      { status: 'delivered', payload: 'CODE-123' },
+      regularOrder.items,
+    ),
+    false,
+  )
+
+  for (const relPath of [
+    '../src/templates/vault/Payment.vue',
+    '../src/templates/atelier/Payment.vue',
+  ]) {
+    const src = readFileSync(resolve(__dirname, relPath), 'utf8')
+    assert.ok(src.includes('data-testid="payment-static-ip-banner"'), `${relPath} missing payment-static-ip-banner`)
+    assert.ok(src.includes('data-testid="payment-static-ip-link"'), `${relPath} missing payment-static-ip-link`)
+    assert.ok(src.includes('to="/me/static-ips"'), `${relPath} missing /me/static-ips link`)
+  }
+
+  for (const relPath of [
+    '../src/templates/vault/components/VaultOrderFulfillment.vue',
+    '../src/templates/atelier/components/AtelierOrderBody.vue',
+  ]) {
+    const src = readFileSync(resolve(__dirname, relPath), 'utf8')
+    assert.ok(src.includes('data-testid="order-detail-static-ip-banner"'), `${relPath} missing order-detail-static-ip-banner`)
+    assert.ok(src.includes('data-testid="order-detail-static-ip-link"'), `${relPath} missing order-detail-static-ip-link`)
+    assert.ok(src.includes('to="/me/static-ips"'), `${relPath} missing /me/static-ips link`)
+  }
+})
+
+test('StaticIPPanel consumes /static-ips/summary for global counts above page size 20', async () => {
+  const apiSrc = readFileSync(resolve(__dirname, '../src/api/staticIp.ts'), 'utf8')
+  assert.ok(apiSrc.includes("'/static-ips/summary'"), 'api/staticIp.ts must expose /static-ips/summary')
+
+  const panelSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPPanel.vue'), 'utf8')
+  assert.ok(panelSrc.includes('staticIPAPI.summary()'), 'StaticIPPanel.vue must call staticIPAPI.summary()')
+
+  const panel = await loadSfcModuleExports('../src/components/StaticIPPanel.vue')
+  assert.equal(typeof panel.normalizeStaticIPSummaryCounts, 'function')
+  assert.deepEqual(
+    panel.normalizeStaticIPSummaryCounts({
+      total: 25,
+      active: 15,
+      expiring_soon: 6,
+      expired: 4,
+      provisioning: 0,
+      failed: 0,
+      released: 0,
+    }),
+    { total: 25, active: 15, expiringSoon: 6, expired: 4 },
+  )
+  assert.deepEqual(
+    panel.normalizeStaticIPSummaryCounts(null),
+    { total: 0, active: 0, expiringSoon: 0, expired: 0 },
+  )
+})
+
+test('StaticIPBuy adapts top padding and sticky offset per storefront template', async () => {
+  const buy = await loadSfcModuleExports('../src/views/StaticIPBuy.vue')
+  assert.equal(typeof buy.resolveStaticIPBuyTopPaddingClass, 'function')
+  assert.equal(typeof buy.resolveStaticIPBuyStickyTopClass, 'function')
+
+  assert.equal(buy.resolveStaticIPBuyTopPaddingClass('classic'), 'pt-24')
+  assert.equal(buy.resolveStaticIPBuyTopPaddingClass('vault'), 'pt-6')
+  assert.equal(buy.resolveStaticIPBuyTopPaddingClass('atelier'), 'pt-[88px]')
+  assert.equal(buy.resolveStaticIPBuyTopPaddingClass(undefined), 'pt-24')
+
+  assert.equal(buy.resolveStaticIPBuyStickyTopClass('classic'), 'lg:top-24')
+  assert.equal(buy.resolveStaticIPBuyStickyTopClass('vault'), 'lg:top-[90px]')
+  assert.equal(buy.resolveStaticIPBuyStickyTopClass('atelier'), 'lg:top-[84px]')
+
+  const buySrc = readFileSync(resolve(__dirname, '../src/views/StaticIPBuy.vue'), 'utf8')
+  assert.ok(buySrc.includes('getActiveTemplate'), 'StaticIPBuy.vue must read active template')
+  assert.ok(buySrc.includes('resolveStaticIPBuyTopPaddingClass'), 'StaticIPBuy.vue must apply template-aware top padding')
+})
+
+test('parseStaticIPDelivery parses change_bandwidth_receipt and StaticIPPanel exposes bandwidth upgrade controls', async () => {
+  const staticIpUtils = await import('../src/utils/staticIp.ts')
+  const parsed = staticIpUtils.parseStaticIPDelivery({
+    delivery_data: {
+      schema: 'static_ip_v1',
+      action: 'change_bandwidth',
+      change_bandwidth_receipt: {
+        operation_id: 12,
+        instance_id: 5,
+        previous_mbps: 10,
+        target_mbps: 20,
+        next_spec_key: 'res_pro_bw:US:LAX:20m',
+      },
+      items: [
+        {
+          instance_id: 5,
+          external_instance_id: '90010',
+          host: 'lax.example',
+          exit_ip: '198.51.100.90',
+          port: '1080',
+          username: 'u',
+          password: 'p',
+          protocol: 'socks5',
+          status: 'active',
+          previous_mbps: 10,
+          mbps: 20,
+        },
+      ],
+    },
+  })
+  assert.ok(parsed, 'expected change_bandwidth delivery to parse')
+  assert.equal(parsed.action, 'change_bandwidth')
+  assert.equal(parsed.changeBandwidthReceipt?.previous_mbps, 10)
+  assert.equal(parsed.changeBandwidthReceipt?.target_mbps, 20)
+  assert.equal(parsed.items.length, 1)
+  assert.equal(parsed.items[0]?.previous_mbps, 10)
+  assert.equal(parsed.items[0]?.mbps, 20)
+
+  const panel = await loadSfcModuleExports('../src/components/StaticIPPanel.vue')
+  assert.equal(typeof panel.resolveBandwidthTargetOptions, 'function')
+  assert.deepEqual(
+    panel.resolveBandwidthTargetOptions({ mbps: 10, bandwidth_step_mbps: 5, bandwidth_options: [30, 20, 10, 20] }),
+    [20, 30],
+  )
+  assert.deepEqual(
+    panel.resolveBandwidthTargetOptions({ mbps: 10, bandwidth_step_mbps: 5 }),
+    [15, 20, 25, 30],
+  )
+
+  const nowMs = Date.parse('2026-05-10T12:00:00Z')
+  assert.equal(
+    panel.resolveInstanceActions({
+      id: 9,
+      status: 'expired',
+      expire_at: '2026-05-09T12:00:00Z',
+      capabilities: { supports_change_bandwidth: true },
+    }, nowMs).canChangeBandwidth,
+    false,
+  )
+
+  const panelSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPPanel.vue'), 'utf8')
+  assert.ok(panelSrc.includes('data-testid="static-ip-change-bandwidth-dialog"'))
+  assert.ok(panelSrc.includes('staticIPAPI.quoteBandwidthChange'))
+  assert.ok(panelSrc.includes('staticIPAPI.createBandwidthChangeOrder'))
+
+  const cardSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPDeliveryCard.vue'), 'utf8')
+  assert.ok(cardSrc.includes('data-testid="static-ip-change-bandwidth-receipt"'))
+})
+
+test('resolveCartItemRoute rejects backslash and control-character open redirects', async () => {
+  const cartMod = await import('../src/stores/cart.ts')
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: '/\\evil.com' }),
+    '/static-ips/buy',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: 'us-residential-ip', productRoute: '/\\evil.com' }),
+    '/products/us-residential-ip',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: '/path\\with\\backslash' }),
+    '/static-ips/buy',
+  )
+  assert.equal(
+    cartMod.resolveCartItemRoute({ slug: '', productRoute: '/\tevil.com' }),
+    '/static-ips/buy',
+  )
+})
+
+test('change_bandwidth orders are detected consistently across all 3 storefront templates and vault OrderDetail shows static IP banner when fulfillment is null', async () => {
+  const staticIpUtils = await import('../src/utils/staticIp.ts')
+  assert.equal(typeof staticIpUtils.isStaticIPOrderItem, 'function', 'Expected shared isStaticIPOrderItem in utils/staticIp.ts')
+  assert.equal(typeof staticIpUtils.isStaticIPOrderRecord, 'function', 'Expected shared isStaticIPOrderRecord in utils/staticIp.ts')
+
+  const changeBandwidthOrder = {
+    order_no: 'DJ-STATIC-BW-001',
+    fulfillment: null,
+    items: [
+      {
+        sku_snapshot: {
+          action: 'change_bandwidth',
+          instance_id: 42,
+          next_spec_key: 'res_pro_bw:US:LAX:20m',
+          previous_mbps: 10,
+          target_mbps: 20,
+        },
+      },
+    ],
+  }
+  const renewActionOnlyOrder = {
+    order_no: 'DJ-STATIC-REN-ACTION-001',
+    fulfillment: null,
+    items: [
+      {
+        sku_snapshot: {
+          action: 'renew',
+        },
+      },
+    ],
+  }
+  const instanceSpecKeyOnlyOrder = {
+    order_no: 'DJ-STATIC-BW-FALLBACK-001',
+    fulfillment: null,
+    items: [
+      {
+        sku_snapshot: {
+          instance_id: 42,
+          next_spec_key: 'res_pro_bw:US:LAX:20m',
+        },
+      },
+    ],
+  }
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(changeBandwidthOrder), true)
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(renewActionOnlyOrder), true)
+  assert.equal(staticIpUtils.isStaticIPOrderRecord(instanceSpecKeyOnlyOrder), true)
+
+  const consumerFiles = [
+    '../src/views/Payment.vue',
+    '../src/views/OrderDetail.vue',
+    '../src/templates/vault/Payment.vue',
+    '../src/templates/vault/components/VaultOrderFulfillment.vue',
+    '../src/templates/atelier/Payment.vue',
+    '../src/templates/atelier/components/AtelierOrderBody.vue',
+  ]
+  for (const relPath of consumerFiles) {
+    const src = readFileSync(resolve(__dirname, relPath), 'utf8')
+    assert.ok(
+      src.includes('utils/staticIp'),
+      `${relPath} must import shared static IP order helpers from utils/staticIp`,
+    )
+  }
+
+  const vaultBodySrc = readFileSync(resolve(__dirname, '../src/templates/vault/components/VaultOrderBody.vue'), 'utf8')
+  assert.ok(
+    vaultBodySrc.includes('data-testid="order-detail-static-ip-banner"'),
+    'VaultOrderBody.vue must render order-detail-static-ip-banner even when fulfillment is null',
+  )
+  assert.ok(
+    vaultBodySrc.includes('to="/me/static-ips"'),
+    'VaultOrderBody.vue must render /me/static-ips link',
+  )
+  assert.ok(
+    vaultBodySrc.includes(':hide-static-ip-banner="true"'),
+    'VaultOrderBody.vue must suppress duplicate banner inside VaultOrderFulfillment',
+  )
+
+  const vaultFulfillmentSrc = readFileSync(
+    resolve(__dirname, '../src/templates/vault/components/VaultOrderFulfillment.vue'),
+    'utf8',
+  )
+  const propsBlock = /defineProps<\{([\s\S]*?)\}>\(\)/.exec(vaultFulfillmentSrc)
+  assert.ok(propsBlock, 'VaultOrderFulfillment.vue must declare props via defineProps')
+  const declaredProps = new Set([...propsBlock[1].matchAll(/^\s*(\w+)\??:/gm)].map((m) => m[1]))
+  const camelize = (name: string) => name.replace(/-(\w)/g, (_, c: string) => c.toUpperCase())
+  for (const usage of vaultBodySrc.matchAll(/<VaultOrderFulfillment\b([\s\S]*?)\/>/g)) {
+    for (const bound of usage[1].matchAll(/\s:([a-z][\w-]*)=/g)) {
+      assert.ok(
+        declaredProps.has(camelize(bound[1])),
+        `VaultOrderBody.vue binds :${bound[1]} but VaultOrderFulfillment.vue declares no prop ${camelize(bound[1])}`,
+      )
+    }
+  }
 })

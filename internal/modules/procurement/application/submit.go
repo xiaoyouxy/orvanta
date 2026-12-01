@@ -140,6 +140,45 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 	if actionType == "" {
 		actionType = constants.ProcurementActionPurchase
 	}
+	if (actionType == constants.ProcurementActionRenew || actionType == constants.ProcurementActionChangeBandwidth) && s.operationResolver != nil {
+		opSpec, resolved, resolveErr := s.operationResolver.ResolveForOrder(procOrder.LocalOrderID)
+		if resolveErr != nil {
+			s.markProcurementError(procOrder, fmt.Sprintf("resolve static ip operation failed: %v", resolveErr))
+			return fmt.Errorf("resolve static ip operation: %w", resolveErr)
+		}
+		if resolved && opSpec != nil && len(opSpec.TargetSpec) > 0 {
+			if procOrder.UpstreamSpec == nil {
+				procOrder.UpstreamSpec = jsonmap.JSON{}
+			}
+			for _, key := range []string{
+				"operation_conflict",
+				"operation_conflict_reason",
+				"already_satisfied",
+				"already_satisfied_reason",
+			} {
+				if val, exists := opSpec.TargetSpec[key]; exists {
+					procOrder.UpstreamSpec[key] = val
+				}
+			}
+		}
+	}
+
+	if conflict, ok := procOrder.UpstreamSpec["operation_conflict"].(bool); ok && conflict {
+		errMsg := "static ip instance already has another pending operation"
+		if rawReason, ok := procOrder.UpstreamSpec["operation_conflict_reason"].(string); ok && strings.TrimSpace(rawReason) != "" {
+			errMsg = strings.TrimSpace(rawReason)
+		}
+		return s.handleSubmitFailure(procOrder, connection, errMsg, false, "operation_conflict")
+	}
+
+	if satisfied, ok := procOrder.UpstreamSpec["already_satisfied"].(bool); ok && satisfied {
+		errMsg := "static ip instance bandwidth already satisfies target"
+		if rawReason, ok := procOrder.UpstreamSpec["already_satisfied_reason"].(string); ok && strings.TrimSpace(rawReason) != "" {
+			errMsg = strings.TrimSpace(rawReason)
+		}
+		return s.handleSubmitFailure(procOrder, connection, errMsg, false, "already_satisfied")
+	}
+
 	if actionType == constants.ProcurementActionPurchase && !connection.AllowNewPurchase() {
 		s.rejectProcurement(procOrder, fmt.Sprintf("connection %d disabled for new purchases", procOrder.ConnectionID))
 		return nil
@@ -234,6 +273,16 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 							)
 						}
 					}
+					if s.operationTerminationHook != nil {
+						if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+							logger.Warnw("procurement_operation_termination_hook_failed",
+								"procurement_order_id", procOrder.ID,
+								"local_order_id", procOrder.LocalOrderID,
+								"status", constants.StaticIPOperationStatusFailed,
+								"error", hookErr,
+							)
+						}
+					}
 					s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
 					return nil
 				}
@@ -251,7 +300,20 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 			TraceID:           procOrder.TraceID,
 			CallbackURL:       connection.CallbackURL(),
 		}
-	} else {
+	} else if actionType == constants.ProcurementActionChangeBandwidth {
+		qty := procOrder.ExpectedQuantity
+		if qty <= 0 {
+			qty = 1
+		}
+		req = procurementcontract.CreateOrderRequest{
+			UpstreamSpec:      procOrder.UpstreamSpec,
+			ActionType:        actionType,
+			Quantity:          qty,
+			DownstreamOrderNo: reqNo,
+			TraceID:           procOrder.TraceID,
+			CallbackURL:       connection.CallbackURL(),
+		}
+	} else if actionType == constants.ProcurementActionPurchase {
 		if len(localOrder.Items) == 0 {
 			s.rejectProcurement(procOrder, fmt.Sprintf("local order %d has no items", localOrder.ID))
 			return nil // 永久性错误，不重试
@@ -286,6 +348,8 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 		if len(item.ManualFormSubmissionJSON) > 0 {
 			req.ManualFormData = item.ManualFormSubmissionJSON
 		}
+	} else {
+		return s.handleSubmitFailure(procOrder, connection, fmt.Sprintf("unsupported procurement action %q", actionType), false, "invalid_request")
 	}
 
 	// 发 HTTP 前先以 CAS 切入 submitted 租约态，消除并发 Worker 或巡检补投造成的双扣款窗口。
@@ -315,10 +379,15 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 	defer cancel()
 
 	var resp *procurementcontract.CreateOrderResult
-	if actionType == constants.ProcurementActionRenew {
+	switch actionType {
+	case constants.ProcurementActionRenew:
 		resp, err = connection.RenewOrder(ctx, req)
-	} else {
+	case constants.ProcurementActionChangeBandwidth:
+		resp, err = connection.ChangeBandwidthOrder(ctx, req)
+	case constants.ProcurementActionPurchase:
 		resp, err = connection.CreateOrder(ctx, req)
+	default:
+		return s.handleSubmitFailure(procOrder, connection, fmt.Sprintf("unsupported procurement action %q", actionType), false, "invalid_request")
 	}
 	if err != nil {
 		if !connection.IdempotentOnReqOrderNo() {
@@ -433,6 +502,16 @@ func (s *Service) rejectProcurement(procOrder *procurementdomain.Order, errMsg s
 		"procurement_order_id", procOrder.ID,
 		"error", errMsg,
 	)
+	if s.operationTerminationHook != nil {
+		if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+			logger.Warnw("procurement_operation_termination_hook_failed",
+				"procurement_order_id", procOrder.ID,
+				"local_order_id", procOrder.LocalOrderID,
+				"status", constants.StaticIPOperationStatusFailed,
+				"error", hookErr,
+			)
+		}
+	}
 	s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
 }
 
@@ -721,7 +800,7 @@ func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connec
 
 	if !retryable && !failoverLookupFailed {
 		switch code {
-		case "product_out_of_stock", "renew_window_closed", "invalid_request", "product_unavailable", "sku_unavailable":
+		case "product_out_of_stock", "renew_window_closed", "invalid_request", "product_unavailable", "sku_unavailable", "operation_conflict", "already_satisfied":
 			if orderSnapshot := loadLocalOrder(); orderSnapshot != nil && orderSnapshot.UserID > 0 {
 				failedDefinitive, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusFailedDefinitive, map[string]interface{}{
 					"error_message": errMsg,
@@ -761,6 +840,16 @@ func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connec
 					}
 				}
 
+				if s.operationTerminationHook != nil {
+					if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+						logger.Warnw("procurement_operation_termination_hook_failed",
+							"procurement_order_id", procOrder.ID,
+							"local_order_id", procOrder.LocalOrderID,
+							"status", constants.StaticIPOperationStatusFailed,
+							"error", hookErr,
+						)
+					}
+				}
 				s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)
 				return nil
 			}
@@ -784,6 +873,17 @@ func (s *Service) handleSubmitFailure(procOrder *procurementdomain.Order, connec
 		"procurement_order_id", procOrder.ID,
 		"error", errMsg,
 	)
+
+	if s.operationTerminationHook != nil {
+		if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
+			logger.Warnw("procurement_operation_termination_hook_failed",
+				"procurement_order_id", procOrder.ID,
+				"local_order_id", procOrder.LocalOrderID,
+				"status", constants.StaticIPOperationStatusFailed,
+				"error", hookErr,
+			)
+		}
+	}
 
 	// 回退本地订单状态并通知管理员
 	s.rollbackLocalOrderOnProcurementFailure(procOrder, errMsg)

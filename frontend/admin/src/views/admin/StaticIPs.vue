@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Copy, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type {
   AdminProduct,
@@ -11,6 +11,7 @@ import type {
   AdminStaticIPBindingView,
   AdminStaticIPExpiryScanResult,
   AdminStaticIPInstance,
+  AdminStaticIPRenewPlan,
   AdminStaticProxyAreaNode,
   AdminStaticProxyPackage,
   AdminStaticProxyProduct,
@@ -20,7 +21,7 @@ import ListPagination from '@/components/ListPagination.vue'
 import TableSkeleton from '@/components/TableSkeleton.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogHeader, DialogScrollContent, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogHeader, DialogScrollContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -48,18 +49,30 @@ import {
 const ALL_VALUE = '__all__'
 const pageSizeOptions = [10, 20, 50, 100]
 
+const DETAIL_BOOLEAN_CAPABILITY_ITEMS = [
+  ...STATIC_IP_CAPABILITY_ITEMS,
+  { key: 'supports_expired_renew', labelKey: 'staticIps.capabilities.supports_expired_renew' },
+  { key: 'supports_live_quote', labelKey: 'staticIps.capabilities.supports_live_quote' },
+  { key: 'supports_live_stock', labelKey: 'staticIps.capabilities.supports_live_stock' },
+  { key: 'supports_custom_password', labelKey: 'staticIps.capabilities.supports_custom_password' },
+] as const
+
 const { t } = useI18n()
 const authStore = useAdminAuthStore()
 
 const canBindSKU = computed(() => authStore.hasPermission('POST:/admin/static-ips/bindings'))
 const canSaveRenewPlans = computed(() => authStore.hasPermission('PUT:/admin/static-ips/renew-plans'))
 const canSyncInstance = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/sync'))
+const canResetPassword = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/reset-password'))
 const canRunExpiryScan = computed(() => authStore.hasPermission('POST:/admin/static-ips/expiry-scan'))
 
 const loading = ref(true)
 const instances = ref<AdminStaticIPInstance[]>([])
 const connections = ref<AdminSiteConnection[]>([])
 const syncingId = ref<number | null>(null)
+const resettingPasswordId = ref<number | null>(null)
+const showResetPasswordDialog = ref(false)
+const resetPasswordTarget = ref<AdminStaticIPInstance | null>(null)
 const scanningExpiry = ref(false)
 
 const pagination = reactive({
@@ -175,6 +188,50 @@ const handleSyncInstance = async (item: AdminStaticIPInstance) => {
   }
 }
 
+const canResetInstancePassword = (item: AdminStaticIPInstance | null | undefined): boolean => {
+  if (!item || !canResetPassword.value) return false
+  if (!item.capabilities?.supports_change_password) return false
+  if (item.status !== 'active' && item.status !== 'expiring_soon') return false
+  if (item.expire_at) {
+    const expireMs = Date.parse(item.expire_at)
+    if (!Number.isNaN(expireMs) && expireMs <= Date.now()) {
+      return false
+    }
+  }
+  return true
+}
+
+const openResetPasswordDialog = (item: AdminStaticIPInstance) => {
+  resetPasswordTarget.value = item
+  showResetPasswordDialog.value = true
+}
+
+const handleConfirmResetPassword = async () => {
+  const target = resetPasswordTarget.value
+  if (!target || resettingPasswordId.value !== null) return
+  resettingPasswordId.value = target.id
+  try {
+    const res = await adminAPI.resetStaticIPPassword(target.id)
+    const updated = res.data?.data as AdminStaticIPInstance | undefined
+    if (updated) {
+      const idx = instances.value.findIndex((row) => row.id === target.id)
+      if (idx >= 0) {
+        instances.value[idx] = updated
+      }
+      if (detailInstance.value?.id === target.id) {
+        detailInstance.value = updated
+      }
+    }
+    showResetPasswordDialog.value = false
+    resetPasswordTarget.value = null
+    notifySuccess(t('staticIps.messages.resetPasswordSuccess'))
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    resettingPasswordId.value = null
+  }
+}
+
 const handleRunExpiryScan = async () => {
   scanningExpiry.value = true
   try {
@@ -246,13 +303,22 @@ const showBindingDialog = ref(false)
 const loadingProducts = ref(false)
 const loadingSkus = ref(false)
 const loadingBinding = ref(false)
+const loadingRenewPlans = ref(false)
 const loadingCatalog = ref(false)
 const savingBinding = ref(false)
 const savingPlansOnly = ref(false)
 
 const products = ref<AdminProduct[]>([])
+const productSearchKeyword = ref('')
+const productPagination = reactive({
+  page: 1,
+  page_size: 20,
+  total: 0,
+  total_page: 1,
+})
 const productSkus = ref<AdminProductSKU[]>([])
 const existingBinding = ref<AdminStaticIPBindingView | null>(null)
+const loadedRenewPlansSpecKey = ref('')
 
 const catalogPackages = ref<AdminStaticProxyPackage[]>([])
 const catalogProducts = ref<AdminStaticProxyProduct[]>([])
@@ -319,8 +385,79 @@ const previewRenewPlanPrice = (plan: StaticIPRenewPlanDraft) => {
   )
 }
 
+const mapRenewPlansToDrafts = (plans: AdminStaticIPRenewPlan[]): StaticIPRenewPlanDraft[] =>
+  plans.map((plan, idx) => ({
+    provider_plan_id: plan.provider_plan_id || '',
+    name: plan.name || '',
+    duration_days: plan.duration_days ?? 30,
+    upstream_price: plan.upstream_price !== undefined && plan.upstream_price !== null ? String(plan.upstream_price) : '',
+    upstream_currency: plan.upstream_currency || 'USD',
+    price_amount: plan.price_amount !== undefined && plan.price_amount !== null ? String(plan.price_amount) : '',
+    currency: plan.currency || '',
+    auto_pricing: Boolean(plan.auto_pricing),
+    is_active: plan.is_active !== false,
+    sort_order: plan.sort_order ?? idx,
+  }))
+
+const computeSpecKeyFromForm = (): string => {
+  const proxyType = bindingForm.spec.proxy_type.trim().toLowerCase()
+  const areaCode = bindingForm.spec.area_code.trim()
+  const countryCode = bindingForm.spec.country_code.trim()
+  const cityCode = bindingForm.spec.city_code.trim()
+  if (!areaCode && !countryCode && !cityCode) {
+    return ''
+  }
+  const nativeType = Math.max(0, Math.trunc(Number(bindingForm.spec.native_type) || 0))
+  const mbps = Math.max(0, Math.trunc(Number(bindingForm.spec.mbps) || 0))
+  return `${proxyType}:${areaCode}:${countryCode}:${cityCode}:${nativeType}:${mbps}`
+}
+
+const resolveBindingSpecKey = (): string | undefined => {
+  const computedKey = computeSpecKeyFromForm()
+  if (existingBinding.value?.spec_key) {
+    const existing = existingBinding.value.spec
+    const unchanged =
+      existing &&
+      (existing.proxy_type || '').trim().toLowerCase() === bindingForm.spec.proxy_type.trim().toLowerCase() &&
+      (existing.area_code || '').trim() === bindingForm.spec.area_code.trim() &&
+      (existing.country_code || '').trim() === bindingForm.spec.country_code.trim() &&
+      (existing.city_code || '').trim() === bindingForm.spec.city_code.trim() &&
+      (existing.native_type ?? 0) === Math.max(0, Math.trunc(Number(bindingForm.spec.native_type) || 0)) &&
+      (existing.mbps ?? 0) === Math.max(0, Math.trunc(Number(bindingForm.spec.mbps) || 0))
+    if (unchanged || !computedKey) {
+      return existingBinding.value.spec_key
+    }
+  }
+  return computedKey || loadedRenewPlansSpecKey.value || existingBinding.value?.spec_key || undefined
+}
+
+const fetchExistingRenewPlansForBinding = async (connectionId: number, skuId: number) => {
+  if (!connectionId || !skuId) {
+    renewPlanDrafts.value = []
+    loadedRenewPlansSpecKey.value = ''
+    return
+  }
+  loadingRenewPlans.value = true
+  try {
+    const res = await adminAPI.getStaticIPRenewPlans(
+      { connection_id: connectionId, local_sku_id: skuId },
+      [404],
+    )
+    const plans = (res.data?.data || []) as AdminStaticIPRenewPlan[]
+    renewPlanDrafts.value = mapRenewPlansToDrafts(plans)
+    loadedRenewPlansSpecKey.value = plans.find((p) => String(p.spec_key || '').trim())?.spec_key?.trim() || ''
+  } catch (err: any) {
+    if (err?.statusCode !== 404) {
+      notifyUnhandledError(err)
+    }
+  } finally {
+    loadingRenewPlans.value = false
+  }
+}
+
 const resetBindingSpecAndPlans = () => {
   existingBinding.value = null
+  loadedRenewPlansSpecKey.value = ''
   Object.assign(bindingForm.spec, {
     proxy_type: '',
     area_code: '',
@@ -373,29 +510,51 @@ const applyBindingView = (view: AdminStaticIPBindingView) => {
   bindingForm.local_cost_price_amount = view.local_cost_price_amount !== undefined && view.local_cost_price_amount !== null ? String(view.local_cost_price_amount) : ''
   bindingForm.auto_pricing = false
 
-  renewPlanDrafts.value = (view.renew_plans || []).map((plan, idx) => ({
-    provider_plan_id: plan.provider_plan_id || '',
-    name: plan.name || '',
-    duration_days: plan.duration_days ?? 30,
-    upstream_price: plan.upstream_price !== undefined && plan.upstream_price !== null ? String(plan.upstream_price) : '',
-    upstream_currency: plan.upstream_currency || 'USD',
-    price_amount: plan.price_amount !== undefined && plan.price_amount !== null ? String(plan.price_amount) : '',
-    currency: plan.currency || '',
-    auto_pricing: Boolean(plan.auto_pricing),
-    is_active: plan.is_active !== false,
-    sort_order: plan.sort_order ?? idx,
-  }))
+  renewPlanDrafts.value = mapRenewPlansToDrafts(view.renew_plans || [])
+  loadedRenewPlansSpecKey.value = view.spec_key || ''
 }
 
-const fetchProductsForBinding = async () => {
+const fetchProductsForBinding = async (page = 1) => {
   loadingProducts.value = true
   try {
-    const res = await adminAPI.getProducts({ page: 1, page_size: 100 })
+    const keyword = productSearchKeyword.value.trim()
+    const res = await adminAPI.getProducts({
+      page,
+      page_size: productPagination.page_size,
+      search: keyword || undefined,
+    })
     products.value = (res.data?.data || []) as AdminProduct[]
-  } catch {
+    const p = res.data?.pagination
+    if (p) {
+      productPagination.page = p.page
+      productPagination.page_size = p.page_size
+      productPagination.total = p.total
+      productPagination.total_page = Math.max(1, p.total_page || 1)
+    } else {
+      productPagination.page = page
+      productPagination.total = products.value.length
+      productPagination.total_page = 1
+    }
+  } catch (err: any) {
     products.value = []
+    notifyUnhandledError(err)
   } finally {
     loadingProducts.value = false
+  }
+}
+
+const handleProductSearchEnter = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void fetchProductsForBinding(1)
+}
+
+const handleBindingConnectionChange = async (connIdStr: string) => {
+  selectedConnectionId.value = connIdStr
+  const connId = Number(connIdStr)
+  const skuId = Number(selectedSkuId.value)
+  if (connId && skuId) {
+    await fetchExistingRenewPlansForBinding(connId, skuId)
   }
 }
 
@@ -446,12 +605,18 @@ const handleSelectSku = async (skuIdStr: string) => {
   } finally {
     loadingBinding.value = false
   }
+
+  const activeConnectionId = Number(selectedConnectionId.value)
+  if (activeConnectionId) {
+    await fetchExistingRenewPlansForBinding(activeConnectionId, skuId)
+  }
 }
 
 const openBindingDialog = async () => {
   showBindingDialog.value = true
   selectedProductId.value = ''
   selectedSkuId.value = ''
+  productSearchKeyword.value = ''
   productSkus.value = []
   catalogPackages.value = []
   catalogProducts.value = []
@@ -466,9 +631,7 @@ const openBindingDialog = async () => {
       ? String(sortedConnections.value[0].id)
       : ''
 
-  if (products.value.length === 0) {
-    await fetchProductsForBinding()
-  }
+  await fetchProductsForBinding(1)
 }
 
 const handleLoadCatalog = async () => {
@@ -646,14 +809,21 @@ const handleSaveRenewPlansOnly = async () => {
 
   savingPlansOnly.value = true
   try {
+    const resolvedSpecKey = resolveBindingSpecKey()
     const payload = buildSaveRenewPlansPayload({
       connection_id: selectedConnectionId.value,
       local_product_id: selectedProductId.value || undefined,
       local_sku_id: selectedSkuId.value,
-      spec_key: existingBinding.value?.spec_key,
+      spec_key: resolvedSpecKey,
       renew_plans: renewPlanDrafts.value,
     })
-    await adminAPI.saveStaticIPRenewPlans(payload)
+    const res = await adminAPI.saveStaticIPRenewPlans(payload)
+    const savedPlans = (res.data?.data || []) as AdminStaticIPRenewPlan[]
+    if (Array.isArray(savedPlans)) {
+      renewPlanDrafts.value = mapRenewPlansToDrafts(savedPlans)
+      loadedRenewPlansSpecKey.value =
+        savedPlans.find((p) => String(p.spec_key || '').trim())?.spec_key?.trim() || resolvedSpecKey || ''
+    }
     notifySuccess(t('staticIps.messages.renewPlansSaveSuccess'))
     fetchInstances(pagination.page)
   } catch (err: any) {
@@ -832,6 +1002,17 @@ onMounted(async () => {
                 <Badge v-if="item.protocol" variant="secondary" class="px-1.5 py-0 text-[10px] uppercase">
                   {{ item.protocol }}
                 </Badge>
+                <Badge v-if="item.mbps && item.mbps > 0" variant="outline" class="px-1.5 py-0 font-mono text-[10px]" data-testid="admin-static-ip-mbps">
+                  {{ item.mbps }} Mbps
+                </Badge>
+                <Badge
+                  v-if="item.capabilities?.supports_change_bandwidth"
+                  variant="secondary"
+                  class="px-1.5 py-0 text-[10px] text-indigo-700"
+                  data-testid="admin-static-ip-change-bandwidth-badge"
+                >
+                  {{ t('staticIps.actionChangeBandwidth') }}
+                </Badge>
               </div>
             </TableCell>
             <TableCell class="px-4 py-3">
@@ -879,6 +1060,17 @@ onMounted(async () => {
                 >
                   {{ syncingId === item.id ? t('staticIps.syncing') : t('staticIps.sync') }}
                 </Button>
+                <Button
+                  v-if="canResetInstancePassword(item)"
+                  size="sm"
+                  variant="outline"
+                  :disabled="resettingPasswordId === item.id"
+                  data-testid="admin-static-ip-reset-password-btn"
+                  @click="openResetPasswordDialog(item)"
+                >
+                  <KeyRound class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ resettingPasswordId === item.id ? t('staticIps.resettingPassword') : t('staticIps.resetPassword') }}
+                </Button>
               </div>
             </TableCell>
           </TableRow>
@@ -910,10 +1102,24 @@ onMounted(async () => {
               <span class="text-xs font-medium text-muted-foreground">
                 {{ t('staticIps.detailDialog.connectionString') }}
               </span>
-              <Button size="sm" variant="outline" class="h-7 text-xs" @click="copyText(detailConnectionString)">
-                <Copy class="mr-1 h-3.5 w-3.5" />
-                {{ t('staticIps.copy') }}
-              </Button>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <Button
+                  v-if="canResetInstancePassword(detailInstance)"
+                  size="sm"
+                  variant="outline"
+                  class="h-7 text-xs"
+                  :disabled="resettingPasswordId === detailInstance.id"
+                  data-testid="admin-detail-reset-password-btn"
+                  @click="openResetPasswordDialog(detailInstance)"
+                >
+                  <KeyRound class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ resettingPasswordId === detailInstance.id ? t('staticIps.resettingPassword') : t('staticIps.resetPassword') }}
+                </Button>
+                <Button size="sm" variant="outline" class="h-7 text-xs" @click="copyText(detailConnectionString)">
+                  <Copy class="mr-1 h-3.5 w-3.5" />
+                  {{ t('staticIps.copy') }}
+                </Button>
+              </div>
             </div>
             <div class="break-all font-mono text-xs text-foreground">{{ detailConnectionString }}</div>
           </div>
@@ -994,21 +1200,36 @@ onMounted(async () => {
                   ({{ expiryLabel(detailInstance.expire_at) }})
                 </span>
               </div>
+              <div class="mt-1.5 text-xs text-muted-foreground" data-testid="detail-renew-cutoff-at">
+                {{ t('staticIps.detailDialog.renewCutoffAt') }}:
+                <span class="text-foreground">{{ formatDate(detailInstance.renew_cutoff_at) || '-' }}</span>
+              </div>
             </div>
           </div>
 
-          <div>
+          <div data-testid="detail-capabilities">
             <h3 class="mb-2 text-xs font-medium uppercase text-muted-foreground">
               {{ t('staticIps.detailDialog.capabilities') }}
             </h3>
             <div class="flex flex-wrap gap-1.5">
               <Badge
-                v-for="cap in STATIC_IP_CAPABILITY_ITEMS"
+                v-for="cap in DETAIL_BOOLEAN_CAPABILITY_ITEMS"
                 :key="cap.key"
                 :variant="detailInstance.capabilities?.[cap.key] ? 'default' : 'outline'"
                 :class="detailInstance.capabilities?.[cap.key] ? '' : 'text-muted-foreground opacity-60'"
               >
                 {{ t(cap.labelKey) }}
+              </Badge>
+              <Badge variant="secondary" data-testid="detail-cap-renew-cutoff-minutes">
+                {{ t('staticIps.capabilities.renew_cutoff_minutes') }}:
+                {{
+                  (detailInstance.capabilities?.renew_cutoff_minutes ?? 0) > 0
+                    ? t('staticIps.capabilities.renew_cutoff_minutes_value', { minutes: detailInstance.capabilities?.renew_cutoff_minutes })
+                    : t('staticIps.capabilities.renew_cutoff_none')
+                }}
+              </Badge>
+              <Badge v-if="detailInstance.capabilities?.renew_scope" variant="secondary" data-testid="detail-cap-renew-scope">
+                {{ t('staticIps.capabilities.renew_scope') }}: {{ detailInstance.capabilities.renew_scope }}
               </Badge>
             </div>
           </div>
@@ -1082,10 +1303,30 @@ onMounted(async () => {
           </div>
 
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">
+            <div class="space-y-2">
+              <label class="block text-xs font-medium text-muted-foreground">
                 {{ t('staticIps.bindingDialog.localProduct') }}
               </label>
+              <div class="flex items-center gap-2">
+                <Input
+                  v-model="productSearchKeyword"
+                  class="h-8 flex-1 text-xs"
+                  data-testid="binding-product-search-input"
+                  :placeholder="t('staticIps.bindingDialog.productSearchPlaceholder')"
+                  @keydown.enter="handleProductSearchEnter"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  class="h-8 text-xs"
+                  data-testid="binding-product-search-btn"
+                  :disabled="loadingProducts"
+                  @click="fetchProductsForBinding(1)"
+                >
+                  {{ t('staticIps.bindingDialog.productSearchBtn') }}
+                </Button>
+              </div>
               <Select :model-value="selectedProductId" :disabled="loadingProducts" @update:model-value="handleSelectProduct(String($event))">
                 <SelectTrigger class="h-9 w-full">
                   <SelectValue :placeholder="t('staticIps.bindingDialog.selectProduct')" />
@@ -1096,6 +1337,39 @@ onMounted(async () => {
                   </SelectItem>
                 </SelectContent>
               </Select>
+              <div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>
+                  {{
+                    t('staticIps.bindingDialog.productPageInfo', {
+                      page: productPagination.page,
+                      totalPage: productPagination.total_page,
+                      total: productPagination.total,
+                    })
+                  }}
+                </span>
+                <div class="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 px-2 text-xs"
+                    :disabled="loadingProducts || productPagination.page <= 1"
+                    @click="fetchProductsForBinding(productPagination.page - 1)"
+                  >
+                    {{ t('staticIps.bindingDialog.prevPage') }}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 px-2 text-xs"
+                    :disabled="loadingProducts || productPagination.page >= productPagination.total_page"
+                    @click="fetchProductsForBinding(productPagination.page + 1)"
+                  >
+                    {{ t('staticIps.bindingDialog.nextPage') }}
+                  </Button>
+                </div>
+              </div>
             </div>
 
             <div>
@@ -1145,7 +1419,7 @@ onMounted(async () => {
                 <label class="mb-1.5 block text-xs font-medium text-muted-foreground">
                   {{ t('staticIps.bindingDialog.connection') }}
                 </label>
-                <Select v-model="selectedConnectionId">
+                <Select :model-value="selectedConnectionId" @update:model-value="handleBindingConnectionChange(String($event))">
                   <SelectTrigger class="h-9 w-full">
                     <SelectValue :placeholder="t('staticIps.bindingDialog.selectConnection')" />
                   </SelectTrigger>
@@ -1366,7 +1640,14 @@ onMounted(async () => {
             </div>
 
             <div
-              v-if="renewPlanDrafts.length === 0"
+              v-if="loadingRenewPlans"
+              class="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground"
+            >
+              {{ t('staticIps.bindingDialog.loadingRenewPlans') }}
+            </div>
+
+            <div
+              v-else-if="renewPlanDrafts.length === 0"
               class="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground"
             >
               {{ t('staticIps.bindingDialog.noRenewPlansHint') }}
@@ -1469,6 +1750,51 @@ onMounted(async () => {
               @click="handleSaveBindingAndPlans"
             >
               {{ savingBinding ? t('staticIps.bindingDialog.saving') : t('staticIps.bindingDialog.saveBindingAndPlans') }}
+            </Button>
+          </div>
+        </div>
+      </DialogScrollContent>
+    </Dialog>
+
+    <Dialog v-model:open="showResetPasswordDialog">
+      <DialogScrollContent
+        class="w-[calc(100vw-1rem)] max-w-md p-4 sm:p-6"
+        data-testid="admin-reset-password-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{{ t('staticIps.resetPasswordDialog.title') }}</DialogTitle>
+          <DialogDescription v-if="resetPasswordTarget" class="text-xs leading-relaxed">
+            {{
+              t('staticIps.resetPasswordDialog.description', {
+                id: resetPasswordTarget.id,
+                endpoint: formatStaticIPEndpoint(resetPasswordTarget),
+              })
+            }}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div v-if="resetPasswordTarget" class="space-y-4 text-sm">
+          <div class="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              autofocus
+              :disabled="resettingPasswordId !== null"
+              @click="showResetPasswordDialog = false"
+            >
+              {{ t('staticIps.resetPasswordDialog.cancel') }}
+            </Button>
+            <Button
+              type="button"
+              :disabled="resettingPasswordId !== null"
+              data-testid="admin-reset-password-confirm"
+              @click="handleConfirmResetPassword"
+            >
+              {{
+                resettingPasswordId !== null
+                  ? t('staticIps.resetPasswordDialog.submitting')
+                  : t('staticIps.resetPasswordDialog.confirm')
+              }}
             </Button>
           </div>
         </div>
