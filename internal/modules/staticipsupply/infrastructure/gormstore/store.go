@@ -232,8 +232,8 @@ func (s *Store) ListActiveConnectionRoutesByProductIDs(productIDs []uint) ([]dom
 	var routes []domain.SKURoute
 	err := s.db.Table("static_ip_sku_routes").
 		Select(
-			"static_ip_sku_routes.id, static_ip_sku_routes.local_sku_id, static_ip_sku_routes.stock_mode, "+
-				"static_ip_sku_routes.stock_status, static_ip_sku_routes.stock_quantity, "+
+			"static_ip_sku_routes.id, static_ip_sku_routes.local_sku_id, static_ip_sku_routes.provider_spec_json, "+
+				"static_ip_sku_routes.stock_mode, static_ip_sku_routes.stock_status, static_ip_sku_routes.stock_quantity, "+
 				"static_ip_sku_routes.priority, static_ip_sku_routes.route_status, static_ip_sku_routes.circuit_open_until",
 		).
 		Joins("INNER JOIN product_skus ON product_skus.id = static_ip_sku_routes.local_sku_id").

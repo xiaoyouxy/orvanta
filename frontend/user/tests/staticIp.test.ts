@@ -512,6 +512,12 @@ test('StaticIPPanel wires updateUserStaticIPNote with IME-safe inline editing co
   assert.ok(panelSrc.includes('event.isComposing || event.keyCode === 229'), 'StaticIPPanel.vue must guard Enter with IME composition check')
   assert.ok(panelSrc.includes('data-testid="static-ip-note-edit-btn"'))
   assert.ok(panelSrc.includes('data-testid="static-ip-note-input"'))
+  const noteInputMatch = panelSrc.match(/<input\b[^>]*data-testid="static-ip-note-input"[^>]*>/)
+  assert.ok(noteInputMatch, 'StaticIPPanel.vue must render static-ip-note-input')
+  assert.ok(
+    !/:?maxlength\s*=/.test(noteInputMatch[0]),
+    'static-ip-note-input must not bind maxlength so astral emoji notes are counted by Unicode runes',
+  )
   assert.ok(panelSrc.includes('data-testid="static-ip-note-save-btn"'))
   assert.ok(panelSrc.includes('data-testid="static-ip-note-cancel-btn"'))
   assert.ok(panelSrc.includes('data-testid="static-ip-note-clear-btn"'))
@@ -742,7 +748,7 @@ test('buildProxyClientGuideSnippets builds IPv4, IPv6, URL-encoded credentials, 
     "socks5://user%2B1:p%40ss%3Aword%2F1'q@proxy.example.com:1080#US%20Shop",
   )
   assert.ok(guide.client.clashYaml.value.includes('type: socks5'))
-  assert.ok(guide.client.clashYaml.value.includes('server: proxy.example.com'))
+  assert.ok(guide.client.clashYaml.value.includes('server: "proxy.example.com"'))
   assert.ok(guide.client.clashYaml.value.includes('port: 1080'))
   assert.ok(guide.client.clashYaml.value.includes('udp: true'))
   assert.ok(guide.client.clashYaml.maskedValue.includes('password: "••••••••"'))
@@ -775,6 +781,35 @@ test('buildProxyClientGuideSnippets builds IPv4, IPv6, URL-encoded credentials, 
   assert.ok(!ipv6Guide.client.clashYaml.value.includes('udp: true'))
   assert.ok(ipv6Guide.cli.curlHttp.value.includes('http://u%3Av:p%23w%2F1@[2001:db8::1]:8080'))
   assert.ok(ipv6Guide.cli.curlSocks5.value.includes('socks5://u%3Av:p%23w%2F1@[2001:db8::1]:8080'))
+
+  const bracketedIpv6Guide = buildProxyClientGuideSnippets(makeInstance({
+    host: '[2001:db8::1]',
+    exit_ip: '2001:db8::1',
+    port: '8080',
+    protocol: 'http',
+  }))
+  assert.ok(bracketedIpv6Guide)
+  assert.equal(bracketedIpv6Guide.bracketedHost, '[2001:db8::1]')
+  assert.ok(bracketedIpv6Guide.client.clashYaml.value.includes('  server: "2001:db8::1"'))
+  assert.ok(!bracketedIpv6Guide.client.clashYaml.value.includes('[2001:db8::1]'))
+  assert.ok(!bracketedIpv6Guide.client.v2raynUri.value.includes('[['))
+
+  const hashHostGuide = buildProxyClientGuideSnippets(makeInstance({
+    host: 'proxy#node.example.com',
+    port: '1080',
+    protocol: 'socks5',
+  }))
+  assert.ok(hashHostGuide)
+  assert.ok(hashHostGuide.client.clashYaml.value.includes('  server: "proxy#node.example.com"'))
+
+  const newlineHostGuide = buildProxyClientGuideSnippets(makeInstance({
+    host: 'proxy.example.com\ninjected: true',
+    port: '1080',
+    protocol: 'socks5',
+  }))
+  assert.ok(newlineHostGuide)
+  assert.ok(newlineHostGuide.client.clashYaml.value.includes('  server: "proxy.example.com\\ninjected: true"'))
+  assert.ok(!newlineHostGuide.client.clashYaml.value.split('\n').some((line) => line.trim() === 'injected: true'))
 
   assert.equal(buildProxyClientGuideSnippets(makeInstance({ status: 'released' })), null)
   assert.equal(buildProxyClientGuideSnippets(makeInstance({ host: '', exit_ip: '' })), null)

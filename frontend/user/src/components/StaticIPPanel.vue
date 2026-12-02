@@ -274,7 +274,6 @@
                       v-model="noteDraft"
                       type="text"
                       name="user_note"
-                      :maxlength="STATIC_IP_NOTE_MAX_LENGTH"
                       enterkeyhint="done"
                       :disabled="savingNote"
                       :placeholder="t('staticIp.note.placeholder', { max: STATIC_IP_NOTE_MAX_LENGTH })"
@@ -1470,7 +1469,7 @@ const headerSummaryText = computed(() => {
 })
 
 const isSelectablePanelInstance = (inst: StaticIPInstanceViewData) =>
-  hasStaticIPCredentials(inst)
+  hasStaticIPCredentials(inst) || canRenewPanelInstance(inst)
 
 const selectablePageInstances = computed(() => instances.value.filter((i) => isSelectablePanelInstance(i)))
 

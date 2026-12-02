@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useAdminAuthStore } from '@/stores/auth'
 import { AlertTriangle } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type {
@@ -41,6 +42,15 @@ interface DurationMultiplierRow {
 }
 
 const { t } = useI18n()
+const authStore = useAdminAuthStore()
+const canCreateConnection = computed(() => authStore.hasPermission('POST:/admin/site-connections'))
+const canEditConnection = computed(() => authStore.hasPermission('PUT:/admin/site-connections/:id'))
+const canDeleteConnection = computed(() => authStore.hasPermission('DELETE:/admin/site-connections/:id'))
+const canPingConnection = computed(() => authStore.hasPermission('POST:/admin/site-connections/:id/ping'))
+const canToggleConnectionStatus = computed(() => authStore.hasPermission('PUT:/admin/site-connections/:id/status'))
+const canReapplyMarkup = computed(() => authStore.hasPermission('POST:/admin/site-connections/:id/reapply-markup'))
+const canViewStaticIPSupply = computed(() => authStore.hasPermission('GET:/admin/static-ips/lines'))
+const canLoadUpstreamCategories = computed(() => authStore.hasPermission('GET:/admin/upstream-categories'))
 const loading = ref(true)
 const siteCurrency = ref('CNY')
 const connections = ref<AdminSiteConnection[]>([])
@@ -293,7 +303,7 @@ const categoryRows = computed(() => {
 })
 
 const loadUpstreamCategories = async () => {
-  if (!editingId.value) return
+  if (!canLoadUpstreamCategories.value || !editingId.value) return
   loadingUpstreamCategories.value = true
   try {
     const res = await adminAPI.getUpstreamCategories({ connection_id: String(editingId.value) })
@@ -448,6 +458,7 @@ const resetForm = () => {
 }
 
 const openCreateModal = () => {
+  if (!canCreateConnection.value) return
   isEditing.value = false
   editingId.value = null
   clearErrors()
@@ -456,6 +467,7 @@ const openCreateModal = () => {
 }
 
 const openEditModal = (conn: AdminSiteConnection) => {
+  if (!canEditConnection.value) return
   isEditing.value = true
   editingId.value = conn.id
   clearErrors()
@@ -564,6 +576,7 @@ const pricingKey = (p: ReturnType<typeof buildPayload>) =>
   JSON.stringify([p.exchange_rate, p.price_markup_percent, p.price_rounding_mode, p.category_markups])
 
 const handleSubmit = async () => {
+  if (isEditing.value ? !canEditConnection.value : !canCreateConnection.value) return
   const baseValid = validate({ ...form } as Record<string, unknown>)
   const pricingResult = validateAndBuildStaticIpPricing()
   if (!baseValid || !pricingResult.valid) return
@@ -581,7 +594,7 @@ const handleSubmit = async () => {
 
     const pricingChanged = !isEditing.value || pricingKey(payload) !== pricingSnapshot
     const categoryMarkups = (payload.category_markups ?? {}) as Record<string, number>
-    if (savedId && pricingChanged && Object.keys(categoryMarkups).length > 0) {
+    if (savedId && canReapplyMarkup.value && pricingChanged && Object.keys(categoryMarkups).length > 0) {
       try {
         const res = await adminAPI.reapplyConnectionMarkup(savedId)
         const count = (res.data?.data as { updated_products?: number } | undefined)?.updated_products ?? 0
@@ -624,6 +637,7 @@ const balanceTooltip = (conn: AdminSiteConnection, info: ConnectionBalanceDispla
 }
 
 const handlePing = async (conn: AdminSiteConnection) => {
+  if (!canPingConnection.value) return
   pingingId.value = conn.id
   try {
     const res = await adminAPI.pingSiteConnection(conn.id)
@@ -660,6 +674,7 @@ const handlePing = async (conn: AdminSiteConnection) => {
 }
 
 const handleToggleStatus = async (conn: AdminSiteConnection) => {
+  if (!canToggleConnectionStatus.value) return
   const nextStatus = conn.status === 'active' ? 'disabled' : 'active'
   try {
     await adminAPI.updateSiteConnectionStatus(conn.id, { status: nextStatus })
@@ -671,6 +686,7 @@ const handleToggleStatus = async (conn: AdminSiteConnection) => {
 }
 
 const handleDelete = async (conn: AdminSiteConnection) => {
+  if (!canDeleteConnection.value) return
   const confirmed = await confirmAction({
     description: t('siteConnections.delete.confirm', { name: conn.name || '#' + conn.id }),
     confirmText: t('admin.common.delete'),
@@ -687,6 +703,7 @@ const handleDelete = async (conn: AdminSiteConnection) => {
 }
 
 const handleReapplyMarkup = async (conn: AdminSiteConnection) => {
+  if (!canReapplyMarkup.value) return
   const confirmed = await confirmAction({
     description: t('siteConnections.reapplyMarkup.confirm', { name: conn.name || '#' + conn.id }),
     confirmText: t('siteConnections.actions.reapplyMarkup'),
@@ -738,7 +755,7 @@ onMounted(() => {
   <div class="space-y-6">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <h1 class="text-2xl font-semibold">{{ t('siteConnections.title') }}</h1>
-      <Button class="w-full sm:w-auto" @click="openCreateModal">{{ t('siteConnections.createButton') }}</Button>
+      <Button v-if="canCreateConnection" class="w-full sm:w-auto" @click="openCreateModal">{{ t('siteConnections.createButton') }}</Button>
     </div>
 
     <div tabindex="0" role="region" :aria-label="t('siteConnections.title')" class="rounded-xl border border-border bg-card overflow-x-auto">
@@ -862,8 +879,9 @@ onMounted(() => {
             <TableCell class="min-w-[80px] px-6 py-4 text-xs text-muted-foreground">{{ formatTime(conn.last_ping_at) }}</TableCell>
             <TableCell class="min-w-[160px] px-6 py-4 text-right">
               <div class="flex flex-wrap items-center justify-end gap-2">
-                <Button size="sm" variant="outline" :data-testid="`edit-connection-btn-${conn.id}`" @click="openEditModal(conn)">{{ t('admin.common.edit') }}</Button>
+                <Button v-if="canEditConnection" size="sm" variant="outline" :data-testid="`edit-connection-btn-${conn.id}`" @click="openEditModal(conn)">{{ t('admin.common.edit') }}</Button>
                 <Button
+                  v-if="canPingConnection"
                   size="sm"
                   variant="outline"
                   :data-testid="`ping-connection-btn-${conn.id}`"
@@ -873,7 +891,7 @@ onMounted(() => {
                   {{ pingingId === conn.id ? t('siteConnections.ping.loading') : 'Ping' }}
                 </Button>
                 <RouterLink
-                  v-if="isStaticProxyProtocol(conn.protocol)"
+                  v-if="isStaticProxyProtocol(conn.protocol) && canViewStaticIPSupply"
                   to="/static-ip-supply"
                   :data-testid="`supply-link-btn-${conn.id}`"
                   :class="buttonVariants({ variant: 'outline', size: 'sm' })"
@@ -881,7 +899,7 @@ onMounted(() => {
                   {{ t('siteConnections.actions.manageStaticIpSupply') }}
                 </RouterLink>
                 <Button
-                  v-else-if="(conn.price_markup_percent && Number(conn.price_markup_percent) !== 0) || (conn.exchange_rate != null && Number(conn.exchange_rate) !== 1)"
+                  v-if="!isStaticProxyProtocol(conn.protocol) && canReapplyMarkup && ((conn.price_markup_percent && Number(conn.price_markup_percent) !== 0) || (conn.exchange_rate != null && Number(conn.exchange_rate) !== 1))"
                   size="sm"
                   variant="outline"
                   :disabled="reapplyingId === conn.id"
@@ -889,10 +907,10 @@ onMounted(() => {
                 >
                   {{ reapplyingId === conn.id ? '...' : t('siteConnections.actions.reapplyMarkup') }}
                 </Button>
-                <Button size="sm" variant="outline" @click="handleToggleStatus(conn)">
+                <Button v-if="canToggleConnectionStatus" size="sm" variant="outline" @click="handleToggleStatus(conn)">
                   {{ conn.status === 'active' ? t('siteConnections.actions.disable') : t('siteConnections.actions.enable') }}
                 </Button>
-                <Button size="sm" variant="destructive" @click="handleDelete(conn)">{{ t('admin.common.delete') }}</Button>
+                <Button v-if="canDeleteConnection" size="sm" variant="destructive" @click="handleDelete(conn)">{{ t('admin.common.delete') }}</Button>
               </div>
             </TableCell>
           </TableRow>
@@ -1273,7 +1291,7 @@ onMounted(() => {
               <div class="flex items-center justify-between gap-2">
                 <label class="block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.categoryMarkups') }}</label>
                 <Button
-                  v-if="isEditing"
+                  v-if="isEditing && canLoadUpstreamCategories"
                   type="button"
                   variant="outline"
                   size="sm"

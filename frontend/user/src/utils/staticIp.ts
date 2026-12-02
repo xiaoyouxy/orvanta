@@ -811,10 +811,13 @@ function buildClashYamlNode(params: {
     password: string
     maskPassword: boolean
 }): string {
+    const cleanHost = params.host.startsWith('[') && params.host.endsWith(']') && params.host.includes(':')
+        ? params.host.slice(1, -1)
+        : params.host
     const lines: string[] = [
         `- name: ${JSON.stringify(params.name)}`,
         `  type: ${params.type}`,
-        `  server: ${params.host.includes(':') ? JSON.stringify(params.host) : params.host}`,
+        `  server: ${JSON.stringify(cleanHost)}`,
     ]
     if (params.port) {
         const numericPort = /^\d+$/.test(params.port) ? Number(params.port) : null

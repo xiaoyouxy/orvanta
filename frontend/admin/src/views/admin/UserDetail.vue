@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useAdminAuthStore } from '@/stores/auth'
 import { adminAPI, type AdminWalletAccount, type AdminWalletTransaction } from '@/api/admin'
 import type { AdminUser, AdminOrder, AdminPayment, AdminMemberLevel, AdminUserOAuthIdentity } from '@/api/types'
 import IdCell from '@/components/IdCell.vue'
@@ -33,7 +34,29 @@ import { formatDate, formatMoney, getLocalizedText } from '@/utils/format'
 
 const { t } = useI18n()
 const route = useRoute()
+const authStore = useAdminAuthStore()
 const userId = computed(() => Number(route.params.id))
+
+const canViewUsersList = computed(() => authStore.hasPermission('GET:/admin/users'))
+const canViewSettings = computed(() => authStore.hasPermission('GET:/admin/settings'))
+const canViewMemberLevels = computed(() => authStore.hasPermission('GET:/admin/member-levels'))
+const canSetMemberLevel = computed(() => authStore.hasPermission('PUT:/admin/users/:id/member-level'))
+const canResetUser2FA = computed(() => authStore.hasPermission('DELETE:/admin/users/:id/2fa'))
+const canViewOrders = computed(() => authStore.hasPermission('GET:/admin/orders'))
+const canViewPayments = computed(() => authStore.hasPermission('GET:/admin/payments'))
+const canViewCoupons = computed(() => authStore.hasPermission('GET:/admin/users/:id/coupon-usages'))
+const canViewWallet = computed(() => authStore.hasPermission('GET:/admin/users/:id/wallet'))
+const canViewWalletTransactions = computed(() => authStore.hasPermission('GET:/admin/users/:id/wallet/transactions'))
+const canAdjustWallet = computed(() => authStore.hasPermission('POST:/admin/users/:id/wallet/adjust'))
+
+const canUnbindOAuth = (identity: AdminUserOAuthIdentity) => {
+  const provider = managedOAuthProvider(identity)
+  if (provider === 'google') return authStore.hasPermission('DELETE:/admin/users/:id/oauth/google')
+  if (provider === 'telegram') return authStore.hasPermission('DELETE:/admin/users/:id/oauth/telegram')
+  return false
+}
+
+type UserDetailTab = 'orders' | 'payments' | 'coupons' | 'wallet'
 
 interface UserDetailCouponUsage {
   id: number
@@ -49,13 +72,30 @@ interface UserDetailCouponUsage {
 const user = ref<(AdminUser & Record<string, unknown>) | null>(null)
 const userError = ref('')
 
-const activeTab = ref<'orders' | 'payments' | 'coupons' | 'wallet'>('orders')
-const tabs = computed<Array<{ key: 'orders' | 'payments' | 'coupons' | 'wallet'; label: string }>>(() => [
-  { key: 'orders', label: t('admin.userDetail.tabs.orders') },
-  { key: 'payments', label: t('admin.userDetail.tabs.payments') },
-  { key: 'coupons', label: t('admin.userDetail.tabs.coupons') },
-  { key: 'wallet', label: t('admin.userDetail.tabs.wallet') },
-])
+const activeTab = ref<UserDetailTab | null>(null)
+const tabs = computed<Array<{ key: UserDetailTab; label: string }>>(() => {
+  const items: Array<{ key: UserDetailTab; label: string }> = []
+  if (canViewOrders.value) {
+    items.push({ key: 'orders', label: t('admin.userDetail.tabs.orders') })
+  }
+  if (canViewPayments.value) {
+    items.push({ key: 'payments', label: t('admin.userDetail.tabs.payments') })
+  }
+  if (canViewCoupons.value) {
+    items.push({ key: 'coupons', label: t('admin.userDetail.tabs.coupons') })
+  }
+  if (canViewWallet.value || canViewWalletTransactions.value) {
+    items.push({ key: 'wallet', label: t('admin.userDetail.tabs.wallet') })
+  }
+  return items
+})
+
+const syncActiveTab = () => {
+  if (activeTab.value && tabs.value.some((tab) => tab.key === activeTab.value)) {
+    return
+  }
+  activeTab.value = tabs.value[0]?.key ?? null
+}
 
 const orders = ref<AdminOrder[]>([])
 const ordersLoading = ref(false)
@@ -97,6 +137,10 @@ const fetchUser = async () => {
 }
 
 const fetchSiteCurrency = async () => {
+  if (!canViewSettings.value) {
+    siteCurrency.value = 'CNY'
+    return
+  }
   try {
     const response = await adminAPI.getSettings({ key: 'site_config' })
     const data = response.data?.data as Record<string, unknown>
@@ -111,6 +155,10 @@ const memberLevels = ref<AdminMemberLevel[]>([])
 const memberLevelUpdating = ref(false)
 
 const fetchMemberLevels = async () => {
+  if (!canViewMemberLevels.value) {
+    memberLevels.value = []
+    return
+  }
   try {
     const response = await adminAPI.getMemberLevels({ page: 1, page_size: 100 })
     memberLevels.value = response.data.data || []
@@ -128,6 +176,7 @@ const currentMemberLevelName = computed(() => {
 })
 
 const handleMemberLevelChange = async (value: AcceptableValue) => {
+  if (!canSetMemberLevel.value) return
   const levelId = Number(value)
   if (!Number.isFinite(levelId) || !user.value) return
   memberLevelUpdating.value = true
@@ -142,7 +191,7 @@ const handleMemberLevelChange = async (value: AcceptableValue) => {
 }
 
 const fetchOrders = async (page = 1) => {
-  if (!Number.isFinite(userId.value) || userId.value <= 0) return
+  if (!canViewOrders.value || !Number.isFinite(userId.value) || userId.value <= 0) return
   ordersLoading.value = true
   try {
     const response = await adminAPI.getOrders({
@@ -152,13 +201,15 @@ const fetchOrders = async (page = 1) => {
     })
     orders.value = response.data.data || []
     ordersPagination.value = response.data.pagination || ordersPagination.value
+  } catch {
+    orders.value = []
   } finally {
     ordersLoading.value = false
   }
 }
 
 const fetchPayments = async (page = 1) => {
-  if (!Number.isFinite(userId.value) || userId.value <= 0) return
+  if (!canViewPayments.value || !Number.isFinite(userId.value) || userId.value <= 0) return
   paymentsLoading.value = true
   try {
     const response = await adminAPI.getPayments({
@@ -168,13 +219,15 @@ const fetchPayments = async (page = 1) => {
     })
     payments.value = response.data.data || []
     paymentsPagination.value = response.data.pagination || paymentsPagination.value
+  } catch {
+    payments.value = []
   } finally {
     paymentsLoading.value = false
   }
 }
 
 const fetchCoupons = async (page = 1) => {
-  if (!Number.isFinite(userId.value) || userId.value <= 0) return
+  if (!canViewCoupons.value || !Number.isFinite(userId.value) || userId.value <= 0) return
   couponsLoading.value = true
   try {
     const response = await adminAPI.getUserCouponUsages(userId.value, {
@@ -183,19 +236,21 @@ const fetchCoupons = async (page = 1) => {
     })
     couponUsages.value = (response.data.data as UserDetailCouponUsage[]) || []
     couponsPagination.value = response.data.pagination || couponsPagination.value
+  } catch {
+    couponUsages.value = []
   } finally {
     couponsLoading.value = false
   }
 }
 
 const fetchWalletAccount = async () => {
-  if (!Number.isFinite(userId.value) || userId.value <= 0) return
+  if (!canViewWallet.value || !Number.isFinite(userId.value) || userId.value <= 0) return
   const response = await adminAPI.getUserWallet(userId.value)
   walletAccount.value = response.data.data?.account || null
 }
 
 const fetchWalletTransactions = async (page = 1) => {
-  if (!Number.isFinite(userId.value) || userId.value <= 0) return
+  if (!canViewWalletTransactions.value || !Number.isFinite(userId.value) || userId.value <= 0) return
   walletLoading.value = true
   try {
     const response = await adminAPI.getUserWalletTransactions(userId.value, {
@@ -204,18 +259,22 @@ const fetchWalletTransactions = async (page = 1) => {
     })
     walletTransactions.value = response.data.data || []
     walletPagination.value = response.data.pagination || walletPagination.value
+  } catch (err: any) {
+    walletTransactions.value = []
+    walletError.value = err?.message || t('admin.userDetail.wallet.errors.loadFailed')
   } finally {
     walletLoading.value = false
   }
 }
 
 const loadWalletData = async (page = walletPagination.value.page) => {
+  if (!canViewWallet.value && !canViewWalletTransactions.value) return
   walletError.value = ''
   try {
-    await Promise.all([
-      fetchWalletAccount(),
-      fetchWalletTransactions(page),
-    ])
+    const tasks: Array<Promise<void>> = []
+    if (canViewWallet.value) tasks.push(fetchWalletAccount())
+    if (canViewWalletTransactions.value) tasks.push(fetchWalletTransactions(page))
+    await Promise.all(tasks)
   } catch (err: any) {
     walletError.value = err?.message || t('admin.userDetail.wallet.errors.loadFailed')
   }
@@ -274,19 +333,23 @@ const changeWalletPageSize = (size: number) => {
   fetchWalletTransactions(1)
 }
 
-const changeTab = (tab: 'orders' | 'payments' | 'coupons' | 'wallet') => {
-  activeTab.value = tab
+const loadTabData = (tab: UserDetailTab | null, page?: number) => {
   if (tab === 'orders') {
-    fetchOrders(ordersPagination.value.page)
+    void fetchOrders(page ?? ordersPagination.value.page)
   } else if (tab === 'payments') {
-    fetchPayments(paymentsPagination.value.page)
+    void fetchPayments(page ?? paymentsPagination.value.page)
   } else if (tab === 'coupons') {
-    fetchCoupons(couponsPagination.value.page)
-  } else {
+    void fetchCoupons(page ?? couponsPagination.value.page)
+  } else if (tab === 'wallet') {
     walletError.value = ''
     walletSuccess.value = ''
-    void loadWalletData(walletPagination.value.page)
+    void loadWalletData(page ?? walletPagination.value.page)
   }
+}
+
+const changeTab = (tab: UserDetailTab) => {
+  activeTab.value = tab
+  loadTabData(tab)
 }
 
 // 本页链接全部通过 router-link 的 :to 消费，base 前缀由 vue-router 自己带上，这里不能再拼
@@ -328,7 +391,7 @@ const walletTypeLabel = (type?: string) => {
 const walletBalanceDisplay = computed(() => formatMoney(walletAccount.value?.balance, siteCurrency.value))
 
 const submitWalletAdjust = async () => {
-  if (!Number.isFinite(userId.value) || userId.value <= 0) return
+  if (!canAdjustWallet.value || !Number.isFinite(userId.value) || userId.value <= 0) return
   walletError.value = ''
   walletSuccess.value = ''
   const amount = walletAdjustForm.amount.trim()
@@ -406,7 +469,7 @@ const twofaError = ref('')
 const twofaSuccess = ref('')
 
 const handleResetUser2FA = async () => {
-  if (!Number.isFinite(userId.value) || userId.value <= 0) return
+  if (!canResetUser2FA.value || !Number.isFinite(userId.value) || userId.value <= 0) return
   if (!twofaEnabled.value) return
   const email = user.value?.email || `#${userId.value}`
   if (!confirm(t('admin.userDetail.twofa.confirmReset', { email }))) return
@@ -426,7 +489,7 @@ const handleResetUser2FA = async () => {
 
 const handleUnbindOAuthIdentity = async (identity: AdminUserOAuthIdentity) => {
   const provider = managedOAuthProvider(identity)
-  if (!Number.isFinite(userId.value) || userId.value <= 0 || !provider) return
+  if (!canUnbindOAuth(identity) || !Number.isFinite(userId.value) || userId.value <= 0 || !provider) return
   const isGoogle = provider === 'google'
   const account = formatOAuthIdentityAccount(identity)
   const confirmed = await confirmAction({
@@ -461,20 +524,19 @@ const handleUnbindOAuthIdentity = async (identity: AdminUserOAuthIdentity) => {
 }
 
 onMounted(() => {
-  fetchSiteCurrency()
-  fetchUser()
-  fetchOrders()
-  fetchMemberLevels()
+  syncActiveTab()
+  void fetchSiteCurrency()
+  void fetchUser()
+  void fetchMemberLevels()
+  loadTabData(activeTab.value, 1)
 })
 
 watch(
   () => route.params.id,
   () => {
-    fetchUser()
-    fetchOrders(1)
-    fetchPayments(1)
-    fetchCoupons(1)
-    void loadWalletData(1)
+    syncActiveTab()
+    void fetchUser()
+    loadTabData(activeTab.value, 1)
   }
 )
 </script>
@@ -483,18 +545,18 @@ watch(
   <div class="space-y-6">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div class="flex items-center gap-3">
-        <router-link to="/users" class="text-muted-foreground hover:text-foreground transition-colors">
+        <router-link v-if="canViewUsersList" to="/users" class="text-muted-foreground hover:text-foreground transition-colors">
           <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
           </svg>
         </router-link>
         <h1 class="text-2xl font-semibold">{{ t('admin.userDetail.title') }}</h1>
       </div>
-      <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <Button as-child size="sm" variant="outline" class="w-full sm:w-auto">
+      <div v-if="canViewOrders || canViewPayments" class="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <Button v-if="canViewOrders" as-child size="sm" variant="outline" class="w-full sm:w-auto">
           <router-link :to="orderListLink">{{ t('admin.userDetail.actions.orders') }}</router-link>
         </Button>
-        <Button as-child size="sm" variant="outline" class="w-full sm:w-auto">
+        <Button v-if="canViewPayments" as-child size="sm" variant="outline" class="w-full sm:w-auto">
           <router-link :to="paymentListLink">{{ t('admin.userDetail.actions.payments') }}</router-link>
         </Button>
       </div>
@@ -571,6 +633,7 @@ watch(
           <div class="text-xs text-muted-foreground">{{ t('admin.userDetail.fields.memberLevel') }}</div>
           <div class="mt-1">
             <Select
+              v-if="canSetMemberLevel && canViewMemberLevels"
               :model-value="String(user?.member_level_id || 0)"
               :disabled="memberLevelUpdating"
               @update:model-value="handleMemberLevelChange"
@@ -590,6 +653,7 @@ watch(
                 </SelectItem>
               </SelectContent>
             </Select>
+            <div v-else class="text-sm text-foreground">{{ currentMemberLevelName }}</div>
           </div>
         </CardContent>
       </Card>
@@ -613,7 +677,7 @@ watch(
               {{ t('admin.userDetail.twofa.enabledAt') }}: {{ formatDate(twofaEnabledAt) }}
             </span>
             <Button
-              v-if="twofaEnabled"
+              v-if="twofaEnabled && canResetUser2FA"
               size="sm"
               variant="destructive"
               :disabled="twofaResetting"
@@ -662,7 +726,7 @@ watch(
                 </div>
               </div>
               <Button
-                v-if="managedOAuthProvider(identity)"
+                v-if="canUnbindOAuth(identity)"
                 size="sm"
                 variant="destructive"
                 class="shrink-0 cursor-pointer"
@@ -703,7 +767,7 @@ watch(
       </CardContent>
     </Card>
 
-    <div class="flex w-full gap-2 overflow-x-auto rounded-xl border border-border bg-card p-1 sm:w-fit">
+    <div v-if="tabs.length > 0" class="flex w-full gap-2 overflow-x-auto rounded-xl border border-border bg-card p-1 sm:w-fit">
       <button
         v-for="tab in tabs"
         :key="tab.key"
@@ -715,7 +779,7 @@ watch(
       </button>
     </div>
 
-    <div v-if="activeTab === 'orders'" class="rounded-xl border border-border bg-card overflow-x-auto">
+    <div v-if="activeTab === 'orders' && canViewOrders" class="rounded-xl border border-border bg-card overflow-x-auto">
       <Table class="min-w-[720px]">
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
           <TableRow>
@@ -776,7 +840,7 @@ watch(
       />
     </div>
 
-    <div v-if="activeTab === 'payments'" class="rounded-xl border border-border bg-card overflow-x-auto">
+    <div v-if="activeTab === 'payments' && canViewPayments" class="rounded-xl border border-border bg-card overflow-x-auto">
       <Table class="min-w-[760px]">
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
           <TableRow>
@@ -800,12 +864,15 @@ watch(
             </TableCell>
             <TableCell class="min-w-[220px] px-6 py-4 text-foreground font-mono">
               <router-link
-                v-if="payment.order_id"
+                v-if="payment.order_id && canViewOrders"
                 :to="orderLink(payment.order_id)"
                 class="break-all text-primary underline-offset-4 hover:underline"
               >
                 {{ payment.order_no }}
               </router-link>
+              <span v-else-if="payment.order_id" class="break-all">
+                {{ payment.order_no }}
+              </span>
               <button
                 v-if="payment.order_id"
                 type="button"
@@ -859,7 +926,7 @@ watch(
       />
     </div>
 
-    <div v-if="activeTab === 'coupons'" class="rounded-xl border border-border bg-card overflow-x-auto">
+    <div v-if="activeTab === 'coupons' && canViewCoupons" class="rounded-xl border border-border bg-card overflow-x-auto">
       <Table class="min-w-[900px]">
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
           <TableRow>
@@ -891,12 +958,13 @@ watch(
             <TableCell class="min-w-[220px] px-6 py-4 text-xs text-muted-foreground break-words">{{ formatScopeProducts(usage.scope_products) }}</TableCell>
             <TableCell class="px-6 py-4 text-foreground font-mono">
               <router-link
-                v-if="usage.order_id"
+                v-if="usage.order_id && canViewOrders"
                 :to="orderLink(usage.order_id)"
                 class="text-primary underline-offset-4 hover:underline"
               >
                 #{{ usage.order_id }}
               </router-link>
+              <span v-else-if="usage.order_id">#{{ usage.order_id }}</span>
               <span v-else>-</span>
             </TableCell>
             <TableCell class="px-6 py-4 text-foreground font-mono">{{ formatMoney(usage.discount_amount) }}</TableCell>
@@ -915,8 +983,8 @@ watch(
       />
     </div>
 
-    <div v-if="activeTab === 'wallet'" class="space-y-4">
-      <Card class="rounded-lg border-border bg-background shadow-none">
+    <div v-if="activeTab === 'wallet' && (canViewWallet || canViewWalletTransactions)" class="space-y-4">
+      <Card v-if="canViewWallet" class="rounded-lg border-border bg-background shadow-none">
         <CardContent class="grid grid-cols-1 gap-4 p-4 md:grid-cols-2">
           <div>
             <div class="text-xs text-muted-foreground">{{ t('admin.userDetail.wallet.balanceLabel') }}</div>
@@ -929,7 +997,11 @@ watch(
         </CardContent>
       </Card>
 
-      <div class="rounded-xl border border-border bg-card p-4">
+      <div v-if="!canAdjustWallet && walletError" class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+        {{ walletError }}
+      </div>
+
+      <div v-if="canAdjustWallet" class="rounded-xl border border-border bg-card p-4">
         <div class="mb-4 text-sm font-semibold text-foreground">{{ t('admin.userDetail.wallet.adjustTitle') }}</div>
         <form class="grid grid-cols-1 gap-3 md:grid-cols-[180px_1fr_2fr_auto]" @submit.prevent="submitWalletAdjust">
           <div>
@@ -968,7 +1040,7 @@ watch(
         </div>
       </div>
 
-      <div class="rounded-xl border border-border bg-card overflow-x-auto">
+      <div v-if="canViewWalletTransactions" class="rounded-xl border border-border bg-card overflow-x-auto">
         <Table class="min-w-[920px]">
           <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
             <TableRow>

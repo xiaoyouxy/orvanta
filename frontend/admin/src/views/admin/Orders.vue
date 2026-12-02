@@ -34,6 +34,9 @@ import { adminUrl } from '@/utils/adminBase'
 
 const loading = ref(true)
 const authStore = useAdminAuthStore()
+const canUpdateOrderStatus = computed(() => authStore.hasPermission('PATCH:/admin/orders/:id'))
+const canCreateFulfillment = computed(() => authStore.hasPermission('POST:/admin/fulfillments'))
+const canViewUserDetail = computed(() => authStore.hasPermission('GET:/admin/users/:id'))
 const { refreshing, refreshList } = useListRefresh()
 const orders = ref<AdminOrder[]>([])
 const pagination = ref({
@@ -165,7 +168,7 @@ const changePageSize = (size: number) => {
 }
 
 const canUpdateStatus = (order: AdminOrder) => {
-  if (!order) return false
+  if (!canUpdateOrderStatus.value || !order) return false
   return order.status !== 'completed' && order.status !== 'canceled' && order.status !== 'partially_refunded' && order.status !== 'refunded'
 }
 
@@ -178,7 +181,7 @@ const updateStatus = async (order: AdminOrder) => {
 }
 
 const markCompleted = async (order: AdminOrder) => {
-  if (!order || order.status !== 'delivered') return
+  if (!canUpdateOrderStatus.value || !order || order.status !== 'delivered') return
   await adminAPI.updateOrderStatus(order.id, { status: 'completed' })
   fetchOrders(pagination.value.page)
 }
@@ -217,6 +220,7 @@ const openDetailById = (orderId: number) => {
 }
 
 const openFulfillment = (order: AdminOrder, parentId?: number) => {
+  if (!canCreateFulfillment.value) return
   showDetail.value = false
   fulfillmentParentId.value = parentId || null
   selectedOrder.value = order
@@ -442,9 +446,10 @@ watch(
                 <div class="break-words text-foreground">{{ order.user_display_name || '-' }}</div>
                 <div class="break-all text-muted-foreground">{{ order.user_email || '-' }}</div>
                 <div class="mt-0.5">
-                  <a :href="userDetailLink(order.user_id)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline">
+                  <a v-if="canViewUserDetail" :href="userDetailLink(order.user_id)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline">
                     #{{ order.user_id }}
                   </a>
+                  <span v-else>#{{ order.user_id }}</span>
                 </div>
               </div>
               <div v-else class="break-all">{{ t('admin.orders.guestLabel') }}: {{ order.guest_email || '-' }}</div>
@@ -501,7 +506,7 @@ watch(
                 </div>
                 <div class="flex items-center justify-end gap-1.5">
                   <Button
-                    v-if="fulfillmentAction.kind === 'direct'"
+                    v-if="canCreateFulfillment && fulfillmentAction.kind === 'direct'"
                     type="button"
                     size="xs"
                     class="whitespace-nowrap"
@@ -511,7 +516,7 @@ watch(
                     {{ fulfillmentActionLabel(fulfillmentAction) }}
                   </Button>
                   <Button
-                    v-else-if="fulfillmentAction.kind === 'detail'"
+                    v-else-if="canCreateFulfillment && fulfillmentAction.kind === 'detail'"
                     type="button"
                     size="xs"
                     class="whitespace-nowrap"
@@ -520,7 +525,7 @@ watch(
                   >
                     {{ fulfillmentActionLabel(fulfillmentAction) }}
                   </Button>
-                  <Button v-if="order.status === 'delivered'" type="button" size="xs" variant="outline" class="whitespace-nowrap" @click="markCompleted(order)">
+                  <Button v-if="canUpdateOrderStatus && order.status === 'delivered'" type="button" size="xs" variant="outline" class="whitespace-nowrap" @click="markCompleted(order)">
                     {{ t('admin.orders.markCompleted') }}
                   </Button>
                   <Button type="button" size="xs" variant="outline" class="whitespace-nowrap" @click="openDetail(order)">

@@ -1147,37 +1147,70 @@ func TestPublicCatalogNon81CityAndCountryFallbackNames(t *testing.T) {
 		t.Fatalf("SyncOffers: %v", err)
 	}
 
-	legacySKU := &productdomain.ProductSKU{
+	legacyUSCitySKU := &productdomain.ProductSKU{
 		ProductID: line.LocalProductID,
-		SKUCode:   staticipsupplydomain.BuildSKUCode("US", "DEN", 10, 30),
+		SKUCode:   staticipsupplydomain.BuildSKUCode("US", "SLC", 10, 30),
 		SpecValuesJSON: jsonmap.JSON{
 			"country_code":   "US",
-			"city_code":      "DEN",
+			"city_code":      "SLC",
 			"bandwidth_mbps": 10,
 			"duration_days":  30,
-			"renew_spec_key": staticipsupplydomain.BuildRenewSpecKey(line.Code, "US", "DEN", 10),
+			"renew_spec_key": staticipsupplydomain.BuildRenewSpecKey(line.Code, "US", "SLC", 10),
 		},
 		PriceAmount:      money.FromDecimal(decimal.RequireFromString("45.00")),
 		CostPriceAmount:  money.FromDecimal(decimal.RequireFromString("35.00")),
 		ManualStockTotal: constants.ManualStockUnlimited,
 		IsActive:         true,
 	}
-	if err := f.db.Create(legacySKU).Error; err != nil {
-		t.Fatalf("seed legacy sku: %v", err)
+	if err := f.db.Create(legacyUSCitySKU).Error; err != nil {
+		t.Fatalf("seed legacy US/SLC sku: %v", err)
 	}
 	if err := f.db.Create(&staticipsupplydomain.SKURoute{
-		LocalSKUID:       legacySKU.ID,
+		LocalSKUID:       legacyUSCitySKU.ID,
 		ConnectionID:     connID,
-		ProviderOfferKey: "legacy:us:den:30",
-		RenewSpecKey:     staticipsupplydomain.BuildRenewSpecKey(line.Code, "US", "DEN", 10),
-		ProviderSpecJSON: jsonmap.JSON{"country_code": "US", "city_code": "DEN", "city_name": "丹佛"},
+		ProviderOfferKey: "legacy:us:slc:30",
+		RenewSpecKey:     staticipsupplydomain.BuildRenewSpecKey(line.Code, "US", "SLC", 10),
+		ProviderSpecJSON: jsonmap.JSON{"country_code": "US", "city_code": "SLC", "city_name": "盐湖城"},
 		UpstreamPrice:    money.FromDecimal(decimal.RequireFromString("5.00")),
 		UpstreamCurrency: "USD",
 		StockStatus:      staticipsupplydomain.StockStatusInStock,
 		Priority:         100,
 		RouteStatus:      staticipsupplydomain.RouteStatusActive,
 	}).Error; err != nil {
-		t.Fatalf("seed legacy route: %v", err)
+		t.Fatalf("seed legacy US/SLC route: %v", err)
+	}
+
+	legacyPTCountrySKU := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   staticipsupplydomain.BuildSKUCode("PT", "OPO", 10, 30),
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code":   "PT",
+			"city_code":      "OPO",
+			"bandwidth_mbps": 10,
+			"duration_days":  30,
+			"renew_spec_key": staticipsupplydomain.BuildRenewSpecKey(line.Code, "PT", "OPO", 10),
+		},
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("50.00")),
+		CostPriceAmount:  money.FromDecimal(decimal.RequireFromString("38.00")),
+		ManualStockTotal: constants.ManualStockUnlimited,
+		IsActive:         true,
+	}
+	if err := f.db.Create(legacyPTCountrySKU).Error; err != nil {
+		t.Fatalf("seed legacy PT/OPO sku: %v", err)
+	}
+	if err := f.db.Create(&staticipsupplydomain.SKURoute{
+		LocalSKUID:       legacyPTCountrySKU.ID,
+		ConnectionID:     connID,
+		ProviderOfferKey: "legacy:pt:opo:30",
+		RenewSpecKey:     staticipsupplydomain.BuildRenewSpecKey(line.Code, "PT", "OPO", 10),
+		ProviderSpecJSON: jsonmap.JSON{"country_code": "PT", "country_name": "葡萄牙", "city_code": "OPO", "city_name": "波尔图"},
+		UpstreamPrice:    money.FromDecimal(decimal.RequireFromString("5.50")),
+		UpstreamCurrency: "USD",
+		StockStatus:      staticipsupplydomain.StockStatusInStock,
+		Priority:         100,
+		RouteStatus:      staticipsupplydomain.RouteStatusActive,
+	}).Error; err != nil {
+		t.Fatalf("seed legacy PT/OPO route: %v", err)
 	}
 
 	catalog, err := f.svc.GetPublicCatalog(context.Background(), staticipsupplycontract.CatalogQueryOptions{Now: f.now})
@@ -1189,7 +1222,7 @@ func TestPublicCatalogNon81CityAndCountryFallbackNames(t *testing.T) {
 		t.Fatalf("marshal catalog: %v", err)
 	}
 	payload := string(rawJSON)
-	for _, forbidden := range []string{"connection_id", "secret-ipdeep-provider", "ipdeep", "upstream_price"} {
+	for _, forbidden := range []string{"connection_id", "secret-ipdeep-provider", "ipdeep", "upstream_price", "provider_spec"} {
 		if strings.Contains(strings.ToLower(payload), strings.ToLower(forbidden)) {
 			t.Fatalf("public catalog leaked %q: %s", forbidden, payload)
 		}
@@ -1220,8 +1253,8 @@ func TestPublicCatalogNon81CityAndCountryFallbackNames(t *testing.T) {
 	if got := citiesByCode["AUS"].Name["zh-CN"]; got != "奥斯汀" {
 		t.Fatalf("non-81 AUS zh-CN = %v, want 奥斯汀", got)
 	}
-	if got := citiesByCode["DEN"].Name["zh-CN"]; got != "丹佛" {
-		t.Fatalf("legacy route fallback DEN zh-CN = %v, want 丹佛", got)
+	if got := citiesByCode["SLC"].Name["zh-CN"]; got != "盐湖城" {
+		t.Fatalf("legacy route fallback SLC zh-CN = %v, want 盐湖城", got)
 	}
 	if got := citiesByCode["ZZZ"].Name["zh-CN"]; got != "ZZZ" {
 		t.Fatalf("empty fallback ZZZ zh-CN = %v, want ZZZ", got)
@@ -1236,5 +1269,16 @@ func TestPublicCatalogNon81CityAndCountryFallbackNames(t *testing.T) {
 	}
 	if len(isCountry.Cities) != 1 || isCountry.Cities[0].Name["zh-CN"] != "雷克雅未克" {
 		t.Fatalf("non-81 city REK unexpected: %+v", isCountry.Cities)
+	}
+
+	ptCountry, ok := countriesByCode["PT"]
+	if !ok {
+		t.Fatalf("missing PT country in catalog")
+	}
+	if got := ptCountry.Name["zh-CN"]; got != "葡萄牙" {
+		t.Fatalf("legacy route fallback PT zh-CN = %v, want 葡萄牙", got)
+	}
+	if len(ptCountry.Cities) != 1 || ptCountry.Cities[0].Code != "OPO" || ptCountry.Cities[0].Name["zh-CN"] != "波尔图" {
+		t.Fatalf("legacy route fallback PT/OPO unexpected: %+v", ptCountry.Cities)
 	}
 }

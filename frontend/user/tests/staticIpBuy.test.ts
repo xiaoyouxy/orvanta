@@ -957,6 +957,26 @@ test('StaticIPPanel disables sync, password reset, bandwidth upgrade, and renew 
   assert.equal(activeActions.canRenew, true)
   assert.equal(activeActions.canChangePassword, true)
   assert.equal(activeActions.canChangeBandwidth, true)
+
+  const staticIpUtils = await import('../src/utils/staticIp.ts')
+  const provisioningRenewable = {
+    id: 13,
+    status: 'provisioning',
+    host: '',
+    exit_ip: '',
+    can_renew: true,
+    expire_at: '2026-06-10T12:00:00Z',
+    renew_plans: [{ id: 1 }],
+    capabilities: { supports_renew: true },
+  }
+  assert.equal(staticIpUtils.hasStaticIPCredentials(provisioningRenewable), false)
+  assert.equal(panel.resolveInstanceActions(provisioningRenewable, nowMs).canRenew, true)
+
+  const panelSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPPanel.vue'), 'utf8')
+  assert.ok(
+    panelSrc.includes('hasStaticIPCredentials(inst) || canRenewPanelInstance(inst)'),
+    'StaticIPPanel.vue must allow selecting credential-less renewable instances',
+  )
 })
 
 test('StaticIPBuy renders purchase notice card with localized renewal cutoff and billing rules', () => {

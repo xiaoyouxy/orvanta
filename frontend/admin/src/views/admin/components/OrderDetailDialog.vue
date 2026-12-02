@@ -54,6 +54,16 @@ const authStore = useAdminAuthStore()
 const canQueryProcurementOrders = computed(() =>
   canQueryOrderProcurement((permission) => authStore.hasPermission(permission)),
 )
+const canDownloadFulfillment = computed(() => authStore.hasPermission('GET:/admin/orders/:id/fulfillment/download'))
+const canCreateFulfillment = computed(() => authStore.hasPermission('POST:/admin/fulfillments'))
+const canRefundToWalletPerm = computed(() => authStore.hasPermission('POST:/admin/orders/:id/refund-to-wallet'))
+const canManualRefundPerm = computed(() => authStore.hasPermission('POST:/admin/orders/:id/manual-refund'))
+const canManualConfirmPaymentPerm = computed(() => authStore.hasPermission('POST:/admin/orders/:id/manual-confirm-payment'))
+const canViewUserDetail = computed(() => authStore.hasPermission('GET:/admin/users/:id'))
+const canViewProducts = computed(() => authStore.hasPermission('GET:/admin/products'))
+const canViewCoupons = computed(() => authStore.hasPermission('GET:/admin/coupons'))
+const canViewPromotions = computed(() => authStore.hasPermission('GET:/admin/promotions'))
+const canViewPayments = computed(() => authStore.hasPermission('GET:/admin/payments'))
 
 const detailLoading = ref(false)
 const detailError = ref('')
@@ -344,7 +354,7 @@ const isFulfillmentTruncated = (fulfillment: any) => {
 }
 
 const handleDownloadFulfillment = async (orderId: number, orderNo: string) => {
-  if (fulfillmentDownloading.value) return
+  if (!canDownloadFulfillment.value || fulfillmentDownloading.value) return
   fulfillmentDownloading.value = true
   try {
     const res = await adminAPI.downloadFulfillment(orderId)
@@ -400,6 +410,7 @@ const refundableAmountValue = (order: AdminOrder | null) => {
 const refundableAmountDisplay = (order: AdminOrder | null) => formatMoney(refundableAmountValue(order).toFixed(2), order?.currency)
 
 const canRefundToWallet = (order: AdminOrder | null) => {
+  if (!canRefundToWalletPerm.value) return false
   if (!order) return false
   if (!order.user_id) return false
   if (!isPaidOrder(order)) return false
@@ -408,6 +419,7 @@ const canRefundToWallet = (order: AdminOrder | null) => {
 }
 
 const canManualRefund = (order: AdminOrder | null) => {
+  if (!canManualRefundPerm.value) return false
   if (!order) return false
   if (!isPaidOrder(order)) return false
   if (isOrderRefundWindowExpired(order)) return false
@@ -415,6 +427,7 @@ const canManualRefund = (order: AdminOrder | null) => {
 }
 
 const shouldShowRefundCard = (order: AdminOrder | null) => {
+  if (!canSelectWalletRefundTab(order) && !canManualRefundPerm.value) return false
   if (!order) return false
   if (!isPaidOrder(order)) return false
   if (order.status === 'canceled') return false
@@ -422,7 +435,8 @@ const shouldShowRefundCard = (order: AdminOrder | null) => {
   return true
 }
 
-const canSelectWalletRefundTab = (order: AdminOrder | null) => Boolean(order?.user_id)
+const canSelectWalletRefundTab = (order: AdminOrder | null) =>
+  Boolean(order?.user_id) && canRefundToWalletPerm.value
 
 const defaultRefundTab = (order: AdminOrder | null): 'manual' | 'wallet' => (canSelectWalletRefundTab(order) ? 'wallet' : 'manual')
 
@@ -461,6 +475,7 @@ const isManualConfirmSelectable = (payment: AdminPayment) =>
 
 // 仅未支付的父订单（待支付，或已被超时取消）才允许人工确认支付。
 const canManualConfirmPayment = (order: AdminOrder | null) => {
+  if (!canManualConfirmPaymentPerm.value) return false
   if (!order || order.parent_id) return false
   if (order.paid_at) return false
   return order.status === 'pending_payment' || order.status === 'canceled'
@@ -615,6 +630,7 @@ const handleClose = () => {
 }
 
 const handleOpenFulfillment = (order: AdminOrder, parentId?: number) => {
+  if (!canCreateFulfillment.value) return
   handleClose()
   emit('openFulfillment', order, parentId)
 }
@@ -683,9 +699,10 @@ watch(
                 <div class="text-sm text-foreground break-words">
                   <span v-if="selectedOrder.user_id">
                     {{ t('admin.orders.userLabel') }}:
-                    <a :href="userDetailLink(selectedOrder.user_id)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline">
+                    <a v-if="canViewUserDetail" :href="userDetailLink(selectedOrder.user_id)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline">
                       #{{ selectedOrder.user_id }}
                     </a>
+                    <span v-else>#{{ selectedOrder.user_id }}</span>
                   </span>
                   <span v-else class="break-all">{{ t('admin.orders.guestLabel') }}: {{ selectedOrder.guest_email || '-' }}</span>
                 </div>
@@ -699,7 +716,7 @@ watch(
                     {{ statusLabel(selectedOrder.status) }}
                   </span>
                   <Button
-                    v-if="isOrderDirectlyFulfillable(selectedOrder) && !showStandaloneProcurementCallout(selectedOrder)"
+                    v-if="canCreateFulfillment && isOrderDirectlyFulfillable(selectedOrder) && !showStandaloneProcurementCallout(selectedOrder)"
                     type="button"
                     size="xs"
                     variant="secondary"
@@ -743,7 +760,7 @@ watch(
               </div>
             </div>
             <Button
-              v-if="isOrderDirectlyFulfillable(selectedOrder)"
+              v-if="canCreateFulfillment && isOrderDirectlyFulfillable(selectedOrder)"
               type="button"
               size="sm"
               variant="default"
@@ -853,9 +870,12 @@ watch(
               <div v-for="item in selectedOrder.items" :key="item.id" class="flex flex-col gap-3 border-b border-border/60 pb-3 text-sm text-muted-foreground">
                 <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                   <div class="min-w-0">
-                    <a :href="productLink(item.product_id)" target="_blank" rel="noopener" class="break-words font-medium text-primary underline-offset-4 hover:underline">
+                    <a v-if="canViewProducts" :href="productLink(item.product_id)" target="_blank" rel="noopener" class="break-words font-medium text-primary underline-offset-4 hover:underline">
                       {{ getLocalizedText(item.title) }}
                     </a>
+                    <span v-else class="break-words font-medium text-foreground">
+                      {{ getLocalizedText(item.title) }}
+                    </span>
                     <div class="text-xs text-muted-foreground mt-1">#{{ item.product_id }}</div>
                     <div class="text-xs text-muted-foreground">{{ t('orderDetail.quantityLabel') }}：{{ item.quantity }}</div>
                     <div class="mt-2 rounded-lg border border-border/70 bg-background/90 px-3 py-2">
@@ -870,16 +890,18 @@ watch(
                     </div>
                     <div class="text-xs text-muted-foreground mt-1">
                       {{ t('admin.orders.itemCouponCode') }}：
-                      <a v-if="selectedOrder.coupon_code" :href="couponCodeLink(selectedOrder.coupon_code)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline">
+                      <a v-if="selectedOrder.coupon_code && canViewCoupons" :href="couponCodeLink(selectedOrder.coupon_code)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline">
                           <span class="break-all">{{ selectedOrder.coupon_code }}</span>
                         </a>
+                      <span v-else-if="selectedOrder.coupon_code" class="break-all">{{ selectedOrder.coupon_code }}</span>
                       <span v-else>-</span>
                     </div>
                     <div class="text-xs text-muted-foreground mt-1">
                       {{ t('admin.orders.itemPromotionName') }}：
-                      <a v-if="item.promotion_id" :href="promotionLink(item.promotion_id)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline">
+                      <a v-if="item.promotion_id && canViewPromotions" :href="promotionLink(item.promotion_id)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline">
                         <span class="break-words">{{ item.promotion_name || `#${item.promotion_id}` }}</span>
                       </a>
+                      <span v-else-if="item.promotion_id" class="break-words">{{ item.promotion_name || `#${item.promotion_id}` }}</span>
                       <span v-else>-</span>
                     </div>
                     <div v-if="item.tags && item.tags.length" class="mt-2 flex flex-wrap gap-2">
@@ -960,7 +982,7 @@ watch(
                       {{ statusLabel(child.status) }}
                     </span>
                     <Button
-                      v-if="isOrderDirectlyFulfillable(child)"
+                      v-if="canCreateFulfillment && isOrderDirectlyFulfillable(child)"
                       type="button"
                       size="sm"
                       :variant="child.procurement?.can_manual_fulfill ? 'default' : 'secondary'"
@@ -994,9 +1016,12 @@ watch(
                   <div v-if="child.items && child.items.length" class="space-y-3">
                     <div v-for="item in child.items" :key="item.id" class="flex flex-col gap-3 border-b border-border/60 pb-3 text-sm text-muted-foreground md:flex-row md:items-center md:justify-between">
                       <div class="min-w-0">
-                        <a :href="productLink(item.product_id)" target="_blank" rel="noopener" class="break-words font-medium text-primary underline-offset-4 hover:underline">
+                        <a v-if="canViewProducts" :href="productLink(item.product_id)" target="_blank" rel="noopener" class="break-words font-medium text-primary underline-offset-4 hover:underline">
                           {{ getLocalizedText(item.title) }}
                         </a>
+                        <span v-else class="break-words font-medium text-foreground">
+                          {{ getLocalizedText(item.title) }}
+                        </span>
                         <div class="text-xs text-muted-foreground mt-1">#{{ item.product_id }}</div>
                         <div class="text-xs text-muted-foreground">{{ t('orderDetail.quantityLabel') }}：{{ item.quantity }}</div>
                         <div class="mt-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
@@ -1056,7 +1081,7 @@ watch(
                     <div v-if="isFulfillmentTruncated(child.fulfillment)" class="mt-3">
                       <div class="flex items-center justify-between mb-2">
                         <span class="text-xs text-muted-foreground">{{ t('admin.orders.fulfillmentTotalLines', { count: child.fulfillment.payload_line_count }) }}</span>
-                        <Button size="xs" variant="outline" :disabled="fulfillmentDownloading" @click="handleDownloadFulfillment(child.id, child.order_no || selectedOrder?.order_no || '')">
+                        <Button v-if="canDownloadFulfillment" size="xs" variant="outline" :disabled="fulfillmentDownloading" @click="handleDownloadFulfillment(child.id, child.order_no || selectedOrder?.order_no || '')">
                           {{ fulfillmentDownloading ? t('admin.orders.fulfillmentDownloading') : t('admin.orders.fulfillmentDownload') }}
                         </Button>
                       </div>
@@ -1081,7 +1106,7 @@ watch(
           <div v-if="selectedOrder.fulfillment" class="rounded-xl border border-border bg-muted/20 p-4">
             <div class="flex items-center justify-between mb-3">
               <h3 class="text-sm font-semibold text-foreground">{{ t('admin.orders.detailFulfillmentTitle') }}</h3>
-              <Button v-if="isFulfillmentTruncated(selectedOrder.fulfillment)" size="xs" variant="outline" :disabled="fulfillmentDownloading" @click="handleDownloadFulfillment(selectedOrder.id, selectedOrder.order_no)">
+              <Button v-if="canDownloadFulfillment && isFulfillmentTruncated(selectedOrder.fulfillment)" size="xs" variant="outline" :disabled="fulfillmentDownloading" @click="handleDownloadFulfillment(selectedOrder.id, selectedOrder.order_no)">
                 {{ fulfillmentDownloading ? t('admin.orders.fulfillmentDownloading') : t('admin.orders.fulfillmentDownload') }}
               </Button>
             </div>
@@ -1170,7 +1195,7 @@ watch(
                     <TableCell class="px-4 py-3">
                       <div class="flex items-center gap-2">
                         <IdCell :value="payment.id" />
-                        <a :href="paymentLink(payment.id)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline text-xs">
+                        <a v-if="canViewPayments" :href="paymentLink(payment.id)" target="_blank" rel="noopener" class="text-primary underline-offset-4 hover:underline text-xs">
                           {{ t('admin.payments.view') }}
                         </a>
                       </div>
@@ -1293,6 +1318,7 @@ watch(
                 {{ t('admin.orders.refundTabWallet') }}
               </button>
               <button
+                v-if="canManualRefundPerm"
                 type="button"
                 class="rounded-md px-3 py-1.5 text-xs transition-colors"
                 :class="refundTab === 'manual' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'"
@@ -1328,7 +1354,7 @@ watch(
               </Button>
             </form>
             <form
-              v-else
+              v-else-if="canManualRefundPerm"
               class="space-y-3"
               @submit.prevent="submitManualRefund"
             >
@@ -1372,7 +1398,7 @@ watch(
               {{ t('admin.orders.refundNoRemaining') }}
             </div>
             <div
-              v-if="(refundTab !== 'wallet' || !canSelectWalletRefundTab(selectedOrder)) && !canManualRefund(selectedOrder)"
+              v-if="canManualRefundPerm && (refundTab !== 'wallet' || !canSelectWalletRefundTab(selectedOrder)) && !canManualRefund(selectedOrder)"
               class="mt-3 text-xs text-muted-foreground"
             >
               {{ t('admin.orders.refundNoRemaining') }}
@@ -1390,13 +1416,13 @@ watch(
               {{ refundSuccess }}
             </div>
             <div
-              v-if="(refundTab !== 'wallet' || !canSelectWalletRefundTab(selectedOrder)) && manualRefundError"
+              v-if="canManualRefundPerm && (refundTab !== 'wallet' || !canSelectWalletRefundTab(selectedOrder)) && manualRefundError"
               class="mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
             >
               {{ manualRefundError }}
             </div>
             <div
-              v-if="(refundTab !== 'wallet' || !canSelectWalletRefundTab(selectedOrder)) && manualRefundSuccess"
+              v-if="canManualRefundPerm && (refundTab !== 'wallet' || !canSelectWalletRefundTab(selectedOrder)) && manualRefundSuccess"
               class="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700"
             >
               {{ manualRefundSuccess }}
