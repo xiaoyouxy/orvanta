@@ -1,7 +1,7 @@
 <template>
   <div
-    class="min-h-screen bg-background text-foreground pb-16 overflow-x-clip"
-    :class="pageTopPaddingClass"
+    class="min-h-screen bg-background text-foreground overflow-x-clip"
+    :class="[pageTopPaddingClass, pageBottomPaddingClass]"
     data-testid="static-ip-buy-page"
   >
     <div class="container mx-auto px-4">
@@ -1060,6 +1060,11 @@ export function resolveStaticIPBuyStickyTopClass(template?: string | null): stri
   return 'lg:top-24'
 }
 
+export function resolveStaticIPBuyBottomPaddingClass(template?: string | null): string {
+  if (template === 'vault') return 'pb-[calc(2.5rem+env(safe-area-inset-bottom,0px))] lg:pb-16'
+  return 'pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-16'
+}
+
 export function formatCurrencyCompact(amount: string | number | null | undefined, currency: string): string {
   const cents = toCents(amount)
   if (cents === null) return '-'
@@ -1152,6 +1157,7 @@ const selection = ref<StaticIPBuySelection>({
 const catalogCurrency = computed(() => catalog.value?.currency || siteCurrency.value || 'CNY')
 const activeTemplate = computed(() => getActiveTemplate())
 const pageTopPaddingClass = computed(() => resolveStaticIPBuyTopPaddingClass(activeTemplate.value))
+const pageBottomPaddingClass = computed(() => resolveStaticIPBuyBottomPaddingClass(activeTemplate.value))
 const summaryStickyTopClass = computed(() => resolveStaticIPBuyStickyTopClass(activeTemplate.value))
 
 const showProductLineSwitcher = computed(() => shouldShowProductLineSwitcher(catalog.value))

@@ -993,3 +993,47 @@ test('StaticIPBuy renders purchase notice card with localized renewal cutoff and
   assert.ok(zhCN.staticIpBuy.purchaseNotice.renewRuleDesc.includes('12 小时'))
   assert.ok(zhCN.staticIpBuy.purchaseNotice.renewRuleDesc.includes('北京时间'))
 })
+
+test('StaticIPBuy and StaticIPPanel compute template-aware mobile bottom bar clearance classes', async () => {
+  const buy = await loadSfcModuleExports('../src/views/StaticIPBuy.vue')
+  const panel = await loadSfcModuleExports('../src/components/StaticIPPanel.vue')
+
+  assert.equal(
+    buy.resolveStaticIPBuyBottomPaddingClass('classic'),
+    'pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-16',
+  )
+  assert.equal(
+    buy.resolveStaticIPBuyBottomPaddingClass('atelier'),
+    'pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-16',
+  )
+  assert.equal(
+    buy.resolveStaticIPBuyBottomPaddingClass('vault'),
+    'pb-[calc(2.5rem+env(safe-area-inset-bottom,0px))] lg:pb-16',
+  )
+
+  assert.equal(
+    panel.resolveStaticIPBatchBarClass('classic'),
+    'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+0.75rem)] z-[45] lg:bottom-4 lg:z-40',
+  )
+  assert.equal(
+    panel.resolveStaticIPBatchBarClass('atelier'),
+    'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+0.75rem)] z-[45] lg:bottom-4 lg:z-40',
+  )
+  assert.equal(
+    panel.resolveStaticIPBatchBarClass('vault'),
+    'bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] z-[45] lg:bottom-4',
+  )
+
+  assert.equal(
+    panel.resolveStaticIPPanelBottomPaddingClass('classic', true),
+    'pb-[calc(9.5rem+env(safe-area-inset-bottom,0px))] lg:pb-24',
+  )
+  assert.equal(
+    panel.resolveStaticIPPanelBottomPaddingClass('atelier', true),
+    'pb-[calc(9.5rem+env(safe-area-inset-bottom,0px))] lg:pb-24',
+  )
+  assert.equal(
+    panel.resolveStaticIPPanelBottomPaddingClass('vault', true),
+    'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-24',
+  )
+})

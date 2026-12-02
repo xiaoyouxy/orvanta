@@ -1,5 +1,5 @@
 <template>
-  <div class="space-y-4" :class="selectedIds.length > 0 ? 'pb-24' : ''">
+  <div class="space-y-4" :class="panelBottomPaddingClass">
     <PanelHeading
       :title="t('staticIp.title')"
       :description="t('staticIp.subtitle')"
@@ -605,7 +605,9 @@
     <Transition name="fade">
       <div
         v-if="selectedIds.length > 0"
-        class="fixed inset-x-3 bottom-4 z-40 mx-auto max-w-3xl rounded-2xl border bg-card/95 p-3 shadow-2xl backdrop-blur-md space-y-2"
+        data-testid="static-ip-batch-bar"
+        class="fixed inset-x-3 mx-auto max-w-3xl rounded-2xl border bg-card/95 p-3 shadow-2xl backdrop-blur-md space-y-2"
+        :class="batchBarPositionClass"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
@@ -1293,6 +1295,20 @@ export function resolveBandwidthTargetOptions(
   const step = rawStep > 0 ? rawStep : 5
   return [currentMbps + step, currentMbps + step * 2, currentMbps + step * 3, currentMbps + step * 4]
 }
+
+export function resolveStaticIPBatchBarClass(template?: string | null): string {
+  if (template === 'vault') return 'bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] z-[45] lg:bottom-4'
+  return 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+0.75rem)] z-[45] lg:bottom-4 lg:z-40'
+}
+
+export function resolveStaticIPPanelBottomPaddingClass(template?: string | null, hasSelection = false): string {
+  if (!hasSelection) {
+    if (template === 'vault') return ''
+    return 'pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0'
+  }
+  if (template === 'vault') return 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-24'
+  return 'pb-[calc(9.5rem+env(safe-area-inset-bottom,0px))] lg:pb-24'
+}
 </script>
 
 <script setup lang="ts">
@@ -1323,6 +1339,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { staticIPAPI, updateUserStaticIPNote, type StaticIPRenewPlanData } from '../api'
+import { getActiveTemplate } from '../templates/registry'
 import type { StaticIPBandwidthChangeQuoteData, StaticIPInstanceViewData } from '../api/staticIp'
 import { pageAlertToneClass, pageAlertVariant, type PageAlert } from '../utils/alerts'
 import { copyText } from '../utils/clipboard'
@@ -1379,6 +1396,11 @@ const PRIMARY_STATUS_TABS: readonly StatusTabDescriptor[] = [
 
 const router = useRouter()
 const { t } = useI18n()
+const activeTemplate = computed(() => getActiveTemplate())
+const batchBarPositionClass = computed(() => resolveStaticIPBatchBarClass(activeTemplate.value))
+const panelBottomPaddingClass = computed(() =>
+  resolveStaticIPPanelBottomPaddingClass(activeTemplate.value, selectedIds.value.length > 0),
+)
 
 const loading = ref(true)
 const instances = ref<StaticIPInstanceViewData[]>([])
