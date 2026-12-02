@@ -705,10 +705,30 @@ func (s *Service) buildAdminInstanceViews(instances []domain.Instance) ([]domain
 		return nil, err
 	}
 
+	userIDSet := make(map[uint]struct{}, len(instances))
+	userIDs := make([]uint, 0, len(instances))
+	for _, inst := range instances {
+		if inst.UserID == 0 {
+			continue
+		}
+		if _, exists := userIDSet[inst.UserID]; !exists {
+			userIDSet[inst.UserID] = struct{}{}
+			userIDs = append(userIDs, inst.UserID)
+		}
+	}
+	var userMap map[uint]staticipcontract.UserBrief
+	if len(userIDs) > 0 {
+		userMap, err = s.instances.ListUserBriefsByIDs(userIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	now := time.Now().UTC()
 	views := make([]domain.AdminInstanceView, 0, len(instances))
 	for _, inst := range instances {
 		conn := idx.connections[inst.ConnectionID]
+		userBrief := userMap[inst.UserID]
 		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
 		matched := idx.matchRenewPlans(inst)
 		canRenew := canRenewInstance(caps, conn, len(matched), inst, now)
@@ -716,12 +736,14 @@ func (s *Service) buildAdminInstanceViews(instances []domain.Instance) ([]domain
 		copy(plansCopy, matched)
 
 		views = append(views, domain.AdminInstanceView{
-			Instance:       inst,
-			ConnectionName: conn.Name,
-			AllowRenew:     conn.AllowRenew,
-			Capabilities:   caps,
-			CanRenew:       canRenew,
-			RenewPlans:     plansCopy,
+			Instance:        inst,
+			UserEmail:       userBrief.Email,
+			UserDisplayName: userBrief.DisplayName,
+			ConnectionName:  conn.Name,
+			AllowRenew:      conn.AllowRenew,
+			Capabilities:    caps,
+			CanRenew:        canRenew,
+			RenewPlans:      plansCopy,
 		})
 	}
 	return views, nil

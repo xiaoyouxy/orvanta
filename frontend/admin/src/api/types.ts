@@ -822,12 +822,31 @@ export interface AdminStaticIPSaveRenewPlansPayload {
   renew_plans: AdminStaticIPRenewPlanInput[]
 }
 
+export interface AdminStaticIPListParams {
+  page?: number
+  page_size?: number
+  status?: string
+  connection_id?: number
+  user_id?: number
+  user_email?: string
+  order_id?: number
+  order_no?: string
+  procurement_order_id?: number
+  upstream_order_no?: string
+  country_code?: string
+  exit_ip?: string
+  keyword?: string
+}
+
 export interface AdminStaticIPInstance {
   id: number
   user_id: number
+  user_email?: string
+  user_display_name?: string
   order_id: number
   order_no: string
   procurement_order_id: number
+  upstream_order_no?: string
   connection_id: number
   connection_name: string
   provider_protocol: string

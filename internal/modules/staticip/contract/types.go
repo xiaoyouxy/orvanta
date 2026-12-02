@@ -64,15 +64,26 @@ type SKUMappingMeta struct {
 
 // InstanceListFilter 静态 IP 实例分页筛选条件。
 type InstanceListFilter struct {
-	UserID       uint
-	ConnectionID uint
-	OrderID      uint
-	OrderNo      string
-	Status       string
-	ExitIP       string
-	Keyword      string
-	Page         int
-	PageSize     int
+	UserID             uint
+	UserEmail          string
+	ConnectionID       uint
+	OrderID            uint
+	OrderNo            string
+	ProcurementOrderID uint
+	UpstreamOrderNo    string
+	CountryCode        string
+	Status             string
+	ExitIP             string
+	Keyword            string
+	Page               int
+	PageSize           int
+}
+
+// UserBrief 是后台实例视图批量补全所需的最小用户摘要。
+type UserBrief struct {
+	ID          uint
+	Email       string
+	DisplayName string
 }
 
 // UserInstanceSummary 表示会员名下静态 IP 实例的全量状态汇总计数。

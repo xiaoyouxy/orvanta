@@ -15,6 +15,7 @@ import type {
   AdminUser,
   AdminSiteConnection,
   AdminStaticIPBindSKUPayload,
+  AdminStaticIPListParams,
   AdminStaticIPSaveRenewPlansPayload,
   AdminResellerProfileApprovePayload,
   AdminResellerProfileUpdatePayload,
@@ -673,7 +674,8 @@ export const adminAPI = {
   ) => api.get('/admin/static-ips/renew-plans', { params, silentStatuses }),
   saveStaticIPRenewPlans: (data: AdminStaticIPSaveRenewPlansPayload) =>
     api.put('/admin/static-ips/renew-plans', data),
-  getStaticIPInstances: (params?: Record<string, unknown>) => api.get('/admin/static-ips', { params }),
+  getStaticIPInstances: (params?: AdminStaticIPListParams | Record<string, unknown>) =>
+    api.get('/admin/static-ips', { params }),
   getStaticIPInstance: (id: number) => api.get(`/admin/static-ips/${id}`),
   syncStaticIPInstance: (id: number) => api.post(`/admin/static-ips/${id}/sync`, {}),
   resetStaticIPPassword: (id: number) => api.post(`/admin/static-ips/${id}/reset-password`, {}),

@@ -255,12 +255,15 @@ func (h *AdminHandler) SaveRenewPlans(c *gin.Context) {
 func (h *AdminHandler) ListInstances(c *gin.Context) {
 	page, pageSize := ginutil.ParsePagination(c)
 	filter := staticipcontract.InstanceListFilter{
-		OrderNo:  strings.TrimSpace(c.Query("order_no")),
-		Status:   strings.TrimSpace(c.Query("status")),
-		ExitIP:   strings.TrimSpace(c.Query("exit_ip")),
-		Keyword:  strings.TrimSpace(c.Query("keyword")),
-		Page:     page,
-		PageSize: pageSize,
+		UserEmail:       strings.TrimSpace(c.Query("user_email")),
+		OrderNo:         strings.TrimSpace(c.Query("order_no")),
+		UpstreamOrderNo: strings.TrimSpace(c.Query("upstream_order_no")),
+		CountryCode:     strings.TrimSpace(c.Query("country_code")),
+		Status:          strings.TrimSpace(c.Query("status")),
+		ExitIP:          strings.TrimSpace(c.Query("exit_ip")),
+		Keyword:         strings.TrimSpace(c.Query("keyword")),
+		Page:            page,
+		PageSize:        pageSize,
 	}
 	if raw := strings.TrimSpace(c.Query("user_id")); raw != "" {
 		id, err := ginutil.ParseQueryUint(raw, true)
@@ -285,6 +288,14 @@ func (h *AdminHandler) ListInstances(c *gin.Context) {
 			return
 		}
 		filter.OrderID = id
+	}
+	if raw := strings.TrimSpace(c.Query("procurement_order_id")); raw != "" {
+		id, err := ginutil.ParseQueryUint(raw, true)
+		if err != nil {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+			return
+		}
+		filter.ProcurementOrderID = id
 	}
 
 	items, total, err := h.service.ListAdminInstances(filter)

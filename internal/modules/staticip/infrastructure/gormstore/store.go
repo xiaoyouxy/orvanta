@@ -255,6 +255,21 @@ func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Insta
 	if orderNo := strings.TrimSpace(filter.OrderNo); orderNo != "" {
 		query = query.Where("order_no = ?", orderNo)
 	}
+	if filter.ProcurementOrderID > 0 {
+		query = query.Where("procurement_order_id = ?", filter.ProcurementOrderID)
+	}
+	if upstreamOrderNo := strings.TrimSpace(filter.UpstreamOrderNo); upstreamOrderNo != "" {
+		query = query.Where("LOWER(upstream_order_no) LIKE ?", "%"+strings.ToLower(upstreamOrderNo)+"%")
+	}
+	if countryCode := strings.TrimSpace(filter.CountryCode); countryCode != "" {
+		query = query.Where("UPPER(country_code) = ?", strings.ToUpper(countryCode))
+	}
+	if userEmail := strings.TrimSpace(filter.UserEmail); userEmail != "" {
+		query = query.Where(
+			"user_id IN (SELECT users.id FROM users WHERE users.deleted_at IS NULL AND LOWER(users.email) LIKE ?)",
+			"%"+strings.ToLower(userEmail)+"%",
+		)
+	}
 	if status := strings.TrimSpace(filter.Status); status != "" {
 		query = query.Where("status = ?", status)
 	}
@@ -264,8 +279,8 @@ func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Insta
 	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
 		pattern := "%" + strings.ToLower(keyword) + "%"
 		query = query.Where(
-			"LOWER(exit_ip) LIKE ? OR LOWER(host) LIKE ? OR LOWER(order_no) LIKE ? OR LOWER(external_instance_id) LIKE ? OR LOWER(country_name) LIKE ? OR LOWER(city_name) LIKE ? OR LOWER(user_note) LIKE ?",
-			pattern, pattern, pattern, pattern, pattern, pattern, pattern,
+			"LOWER(exit_ip) LIKE ? OR LOWER(host) LIKE ? OR LOWER(order_no) LIKE ? OR LOWER(upstream_order_no) LIKE ? OR LOWER(external_instance_id) LIKE ? OR LOWER(country_code) LIKE ? OR LOWER(country_name) LIKE ? OR LOWER(city_name) LIKE ? OR LOWER(user_note) LIKE ?",
+			pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
 		)
 	}
 
@@ -291,6 +306,33 @@ func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Insta
 		return nil, 0, err
 	}
 	return items, total, nil
+}
+
+func (s *Store) ListUserBriefsByIDs(userIDs []uint) (map[uint]staticipcontract.UserBrief, error) {
+	uniqueIDs := dedupeUintSlice(userIDs)
+	result := make(map[uint]staticipcontract.UserBrief, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return result, nil
+	}
+	var rows []struct {
+		ID          uint
+		Email       string
+		DisplayName string
+	}
+	if err := s.db.Table("users").
+		Select("id, email, display_name").
+		Where("deleted_at IS NULL AND id IN ?", uniqueIDs).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.ID] = staticipcontract.UserBrief{
+			ID:          row.ID,
+			Email:       row.Email,
+			DisplayName: row.DisplayName,
+		}
+	}
+	return result, nil
 }
 
 func (s *Store) SummarizeByUser(userID uint) (staticipcontract.UserInstanceSummary, error) {

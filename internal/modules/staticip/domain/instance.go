@@ -366,11 +366,13 @@ type UserInstanceView struct {
 // AdminInstanceView 是后台管理返回的静态 IP 实例视图。
 type AdminInstanceView struct {
 	Instance
-	ConnectionName string       `json:"connection_name"`
-	AllowRenew     bool         `json:"allow_renew"`
-	Capabilities   Capabilities `json:"capabilities"`
-	CanRenew       bool         `json:"can_renew"`
-	RenewPlans     []RenewPlan  `json:"renew_plans"`
+	UserEmail       string       `json:"user_email"`
+	UserDisplayName string       `json:"user_display_name"`
+	ConnectionName  string       `json:"connection_name"`
+	AllowRenew      bool         `json:"allow_renew"`
+	Capabilities    Capabilities `json:"capabilities"`
+	CanRenew        bool         `json:"can_renew"`
+	RenewPlans      []RenewPlan  `json:"renew_plans"`
 }
 
 // BindingView 是后台查询/保存 SKU 静态 IP 绑定后返回的完整视图。

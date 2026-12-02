@@ -26,6 +26,7 @@ import (
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
+	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
@@ -192,6 +193,7 @@ func setupStaticIPTestDB(t *testing.T) (*gorm.DB, *sqlCounterLogger) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	if err := db.AutoMigrate(
+		&userdomain.User{},
 		&categorydomain.Category{},
 		&siteconnectiondomain.Connection{},
 		&productdomain.Product{},
@@ -983,8 +985,8 @@ func TestListInstancesConstantSQLQueryCountAndAllowRenewVisibility(t *testing.T)
 	if queriesUser1 != queriesUser10 || queriesUser10 != 4 {
 		t.Fatalf("N+1 detected on ListUserInstances: 1 instance=%d SQLs, 10 instances=%d SQLs (want constant 4)", queriesUser1, queriesUser10)
 	}
-	if queriesAdmin1 != queriesAdmin10 || queriesAdmin10 != 4 {
-		t.Fatalf("N+1 detected on ListAdminInstances: 1 instance=%d SQLs, 10 instances=%d SQLs (want constant 4)", queriesAdmin1, queriesAdmin10)
+	if queriesAdmin1 != queriesAdmin10 || queriesAdmin10 != 5 {
+		t.Fatalf("N+1 detected on ListAdminInstances: 1 instance=%d SQLs, 10 instances=%d SQLs (want constant 5)", queriesAdmin1, queriesAdmin10)
 	}
 
 	var foundBlocked, foundSpecFallback bool
@@ -1886,6 +1888,7 @@ func TestResetPasswordConcurrentSQLiteWriteAndLatency(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	if err := db.AutoMigrate(
+		&userdomain.User{},
 		&categorydomain.Category{},
 		&siteconnectiondomain.Connection{},
 		&productdomain.Product{},
@@ -2325,5 +2328,338 @@ func TestStaticIPUserNote(t *testing.T) {
 	reloadedAfterClear, err := store.GetByID(inst1.ID)
 	if err != nil || reloadedAfterClear == nil || reloadedAfterClear.UserNote != "" {
 		t.Fatalf("DB user_note not cleared: %+v err=%v", reloadedAfterClear, err)
+	}
+}
+
+func TestAdminStaticIPFiltersUserEmailEnrichmentAndQueryBudget(t *testing.T) {
+	db, sqlCounter := setupStaticIPTestDB(t)
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key")
+
+	conn := seedConnection(t, db, "ipdeep-admin-filter", constants.ConnectionProtocolIPDeep, 7.2, 10, "none", true)
+	prod, sku := seedProductAndSKU(t, db, "admin-filter-ip", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	gw := &fakeProviderGateway{
+		connections: map[uint]*staticipcontract.ConnectionSummary{
+			conn.ID: {
+				ID:                 conn.ID,
+				Name:               conn.Name,
+				Protocol:           conn.Protocol,
+				Status:             constants.ConnectionStatusActive,
+				ExchangeRate:       conn.ExchangeRate,
+				PriceMarkupPercent: conn.PriceMarkupPercent,
+				AllowNewPurchase:   true,
+				AllowRenew:         true,
+			},
+		},
+	}
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  gw,
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+	})
+
+	deletedAt := time.Now().UTC().Add(-time.Hour)
+	userAlice := &userdomain.User{
+		Email:        "Alice.Proxy@Example.COM",
+		PasswordHash: "hash",
+		DisplayName:  "Alice Ops",
+		Status:       "active",
+	}
+	userBob := &userdomain.User{
+		Email:        "bob.buyer@example.org",
+		PasswordHash: "hash",
+		DisplayName:  "Bob Buyer",
+		Status:       "active",
+	}
+	userDeleted := &userdomain.User{
+		Email:        "ghost.deleted@example.com",
+		PasswordHash: "hash",
+		DisplayName:  "Deleted User",
+		Status:       "active",
+		DeletedAt:    &deletedAt,
+	}
+	for _, u := range []*userdomain.User{userAlice, userBob, userDeleted} {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatalf("create user %s: %v", u.Email, err)
+		}
+	}
+
+	instAliceUS := &staticipdomain.Instance{
+		UserID:             userAlice.ID,
+		OrderID:            7101,
+		OrderNo:            "DJ-AF-001",
+		ProcurementOrderID: 8101,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		UpstreamOrderNo:    "IPD-UP-ALPHA-01",
+		ExternalInstanceID: "ext-af-1",
+		CountryCode:        "US",
+		CountryName:        "United States",
+		Host:               "us1.example.net",
+		ExitIP:             "198.51.100.11",
+		Port:               "1080",
+		Status:             constants.StaticIPStatusActive,
+	}
+	instBobJP := &staticipdomain.Instance{
+		UserID:             userBob.ID,
+		OrderID:            7102,
+		OrderNo:            "DJ-AF-002",
+		ProcurementOrderID: 8102,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		UpstreamOrderNo:    "IPD-UP-BETA-02",
+		ExternalInstanceID: "ext-af-2",
+		CountryCode:        "jp",
+		CountryName:        "Japan",
+		Host:               "jp1.example.net",
+		ExitIP:             "198.51.100.12",
+		Port:               "1080",
+		Status:             constants.StaticIPStatusActive,
+	}
+	instDeletedSG := &staticipdomain.Instance{
+		UserID:             userDeleted.ID,
+		OrderID:            7103,
+		OrderNo:            "DJ-AF-003",
+		ProcurementOrderID: 8103,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		UpstreamOrderNo:    "IPD-UP-GAMMA-03",
+		ExternalInstanceID: "ext-af-3",
+		CountryCode:        "SG",
+		CountryName:        "Singapore",
+		Host:               "sg1.example.net",
+		ExitIP:             "198.51.100.13",
+		Port:               "1080",
+		Status:             constants.StaticIPStatusActive,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{instAliceUS, instBobJP, instDeletedSG}); err != nil {
+		t.Fatalf("seed instances: %v", err)
+	}
+
+	byEmail, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{UserEmail: "alice.proxy"})
+	if err != nil {
+		t.Fatalf("ListAdminInstances by user_email: %v", err)
+	}
+	if total != 1 || len(byEmail) != 1 || byEmail[0].ID != instAliceUS.ID ||
+		byEmail[0].UserEmail != userAlice.Email || byEmail[0].UserDisplayName != userAlice.DisplayName {
+		t.Fatalf("unexpected user_email filter result: total=%d items=%+v", total, byEmail)
+	}
+
+	byUpstreamOrder, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{UpstreamOrderNo: "beta-02"})
+	if err != nil {
+		t.Fatalf("ListAdminInstances by upstream_order_no: %v", err)
+	}
+	if total != 1 || len(byUpstreamOrder) != 1 || byUpstreamOrder[0].ID != instBobJP.ID {
+		t.Fatalf("unexpected upstream_order_no filter result: total=%d items=%+v", total, byUpstreamOrder)
+	}
+
+	byCountry, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{CountryCode: "JP"})
+	if err != nil {
+		t.Fatalf("ListAdminInstances by country_code: %v", err)
+	}
+	if total != 1 || len(byCountry) != 1 || byCountry[0].ID != instBobJP.ID {
+		t.Fatalf("unexpected country_code filter result: total=%d items=%+v", total, byCountry)
+	}
+
+	byProcurement, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{ProcurementOrderID: 8101})
+	if err != nil {
+		t.Fatalf("ListAdminInstances by procurement_order_id: %v", err)
+	}
+	if total != 1 || len(byProcurement) != 1 || byProcurement[0].ID != instAliceUS.ID {
+		t.Fatalf("unexpected procurement_order_id filter result: total=%d items=%+v", total, byProcurement)
+	}
+
+	byKeywordUpstream, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{Keyword: "alpha-01"})
+	if err != nil {
+		t.Fatalf("ListAdminInstances keyword upstream_order_no: %v", err)
+	}
+	if total != 1 || len(byKeywordUpstream) != 1 || byKeywordUpstream[0].ID != instAliceUS.ID {
+		t.Fatalf("unexpected keyword upstream_order_no result: total=%d items=%+v", total, byKeywordUpstream)
+	}
+
+	byKeywordCountry, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{Keyword: "sg"})
+	if err != nil {
+		t.Fatalf("ListAdminInstances keyword country_code: %v", err)
+	}
+	if total != 1 || len(byKeywordCountry) != 1 || byKeywordCountry[0].ID != instDeletedSG.ID {
+		t.Fatalf("unexpected keyword country_code result: total=%d items=%+v", total, byKeywordCountry)
+	}
+
+	combined, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{
+		UserEmail:          "EXAMPLE.COM",
+		UpstreamOrderNo:    "alpha",
+		CountryCode:        "us",
+		ProcurementOrderID: 8101,
+	})
+	if err != nil {
+		t.Fatalf("ListAdminInstances combined filters: %v", err)
+	}
+	if total != 1 || len(combined) != 1 || combined[0].ID != instAliceUS.ID {
+		t.Fatalf("unexpected combined filter result: total=%d items=%+v", total, combined)
+	}
+
+	deletedByEmail, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{UserEmail: "ghost.deleted"})
+	if err != nil {
+		t.Fatalf("ListAdminInstances soft-deleted user_email: %v", err)
+	}
+	if total != 0 || len(deletedByEmail) != 0 {
+		t.Fatalf("soft-deleted user must not match user_email filter: total=%d items=%+v", total, deletedByEmail)
+	}
+
+	unfiltered, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("ListAdminInstances unfiltered: %v", err)
+	}
+	if total != 3 || len(unfiltered) != 3 {
+		t.Fatalf("expected all 3 instances in unfiltered list, got total=%d len=%d", total, len(unfiltered))
+	}
+	var foundDeletedInst bool
+	for _, item := range unfiltered {
+		if item.ID == instDeletedSG.ID {
+			foundDeletedInst = true
+			if item.UserEmail != "" || item.UserDisplayName != "" {
+				t.Fatalf("soft-deleted user email/display_name should remain empty, got %+v", item)
+			}
+		}
+	}
+	if !foundDeletedInst {
+		t.Fatalf("existing instance of soft-deleted user missing from unfiltered list")
+	}
+
+	detailAlice, err := svc.GetAdminInstance(instAliceUS.ID)
+	if err != nil {
+		t.Fatalf("GetAdminInstance: %v", err)
+	}
+	if detailAlice.UserEmail != userAlice.Email || detailAlice.UserDisplayName != userAlice.DisplayName {
+		t.Fatalf("GetAdminInstance missing user enrichment: %+v", detailAlice)
+	}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	adminGroup := r.Group("/api/v1/admin")
+	staticiphttp.RegisterAdminRoutes(adminGroup, staticiphttp.NewAdminHandler(svc))
+
+	doAdminGet := func(target string) (int, int, json.RawMessage, string) {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var env struct {
+			StatusCode int             `json:"status_code"`
+			Data       json.RawMessage `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &env)
+		return w.Code, env.StatusCode, env.Data, w.Body.String()
+	}
+
+	httpStatus, appCode, rawData, body := doAdminGet("/api/v1/admin/static-ips?user_email=alice.proxy&upstream_order_no=ALPHA&country_code=us&procurement_order_id=8101")
+	if httpStatus != http.StatusOK || appCode != 0 {
+		t.Fatalf("GET /api/v1/admin/static-ips combined failed: http=%d code=%d body=%s", httpStatus, appCode, body)
+	}
+	var httpList []staticipdomain.AdminInstanceView
+	if err := json.Unmarshal(rawData, &httpList); err != nil {
+		t.Fatalf("unmarshal http list: %v body=%s", err, body)
+	}
+	if len(httpList) != 1 || httpList[0].ID != instAliceUS.ID ||
+		httpList[0].UserEmail != userAlice.Email || httpList[0].UserDisplayName != userAlice.DisplayName {
+		t.Fatalf("unexpected http list response: %+v", httpList)
+	}
+
+	_, appCode, rawDetail, body := doAdminGet(fmt.Sprintf("/api/v1/admin/static-ips/%d", instBobJP.ID))
+	if appCode != 0 {
+		t.Fatalf("GET /api/v1/admin/static-ips/:id failed: code=%d body=%s", appCode, body)
+	}
+	var httpDetail staticipdomain.AdminInstanceView
+	if err := json.Unmarshal(rawDetail, &httpDetail); err != nil {
+		t.Fatalf("unmarshal http detail: %v body=%s", err, body)
+	}
+	if httpDetail.UserEmail != userBob.Email || httpDetail.UserDisplayName != userBob.DisplayName {
+		t.Fatalf("unexpected http detail user enrichment: %+v", httpDetail)
+	}
+
+	_, badCode, _, badBody := doAdminGet("/api/v1/admin/static-ips?procurement_order_id=not-a-number")
+	if badCode != 400 {
+		t.Fatalf("expected status_code=400 for invalid procurement_order_id, got %d body=%s", badCode, badBody)
+	}
+	_, zeroCode, _, zeroBody := doAdminGet("/api/v1/admin/static-ips?procurement_order_id=0")
+	if zeroCode != 400 {
+		t.Fatalf("expected status_code=400 for zero procurement_order_id, got %d body=%s", zeroCode, zeroBody)
+	}
+
+	batchUsers := make([]*userdomain.User, 0, 20)
+	for i := 0; i < 20; i++ {
+		u := &userdomain.User{
+			Email:        fmt.Sprintf("batch-user-%02d@example.com", i),
+			PasswordHash: "hash",
+			DisplayName:  fmt.Sprintf("Batch User %02d", i),
+			Status:       "active",
+		}
+		if err := db.Create(u).Error; err != nil {
+			t.Fatalf("create batch user %d: %v", i, err)
+		}
+		batchUsers = append(batchUsers, u)
+	}
+	batchInstances := make([]*staticipdomain.Instance, 0, 50)
+	for i := 0; i < 50; i++ {
+		owner := batchUsers[i%len(batchUsers)]
+		batchInstances = append(batchInstances, &staticipdomain.Instance{
+			UserID:             owner.ID,
+			OrderID:            uint(9000 + i),
+			OrderNo:            fmt.Sprintf("DJ-BATCH-%03d", i),
+			ProcurementOrderID: uint(9500 + i),
+			ConnectionID:       conn.ID,
+			ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+			LocalProductID:     prod.ID,
+			LocalSKUID:         sku.ID,
+			UpstreamOrderNo:    fmt.Sprintf("UP-BATCH-%03d", i),
+			ExternalInstanceID: fmt.Sprintf("ext-batch-%03d", i),
+			CountryCode:        "DE",
+			CountryName:        "Germany",
+			Host:               fmt.Sprintf("de-%03d.example.net", i),
+			ExitIP:             fmt.Sprintf("203.0.113.%d", i+1),
+			Port:               "1080",
+			Status:             constants.StaticIPStatusActive,
+		})
+	}
+	if err := store.UpsertBatch(batchInstances); err != nil {
+		t.Fatalf("seed 50 batch instances: %v", err)
+	}
+
+	sqlCounter.Reset()
+	batchViews, batchTotal, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{
+		CountryCode: "DE",
+		Page:        1,
+		PageSize:    50,
+	})
+	if err != nil {
+		t.Fatalf("ListAdminInstances 50-row batch: %v", err)
+	}
+	batchSQLCount := sqlCounter.Count()
+	t.Logf("ListAdminInstances 50 instances / 20 distinct users executed %d SQL queries: %v", batchSQLCount, sqlCounter.SQLs())
+	if batchTotal != 50 || len(batchViews) != 50 {
+		t.Fatalf("expected 50 batch views, got total=%d len=%d", batchTotal, len(batchViews))
+	}
+	if batchSQLCount > 6 {
+		t.Fatalf("N+1 detected on 50-instance admin list: executed %d SQL queries (want <= 6): %v", batchSQLCount, sqlCounter.SQLs())
+	}
+	expectedEmailByUserID := make(map[uint]string, len(batchUsers))
+	expectedNameByUserID := make(map[uint]string, len(batchUsers))
+	for _, u := range batchUsers {
+		expectedEmailByUserID[u.ID] = u.Email
+		expectedNameByUserID[u.ID] = u.DisplayName
+	}
+	for _, v := range batchViews {
+		if v.UserEmail != expectedEmailByUserID[v.UserID] || v.UserDisplayName != expectedNameByUserID[v.UserID] {
+			t.Fatalf("batch enrichment mismatch on instance %d (user %d): got email=%q name=%q", v.ID, v.UserID, v.UserEmail, v.UserDisplayName)
+		}
 	}
 }

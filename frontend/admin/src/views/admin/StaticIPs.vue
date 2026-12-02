@@ -11,6 +11,7 @@ import type {
   AdminStaticIPBindingView,
   AdminStaticIPExpiryScanResult,
   AdminStaticIPInstance,
+  AdminStaticIPListParams,
   AdminStaticIPRenewPlan,
   AdminStaticProxyAreaNode,
   AdminStaticProxyPackage,
@@ -50,6 +51,7 @@ import {
 
 const ALL_VALUE = '__all__'
 const pageSizeOptions = [10, 20, 50, 100]
+const COUNTRY_CODE_OPTIONS = ['US', 'JP', 'SG', 'GB', 'DE', 'HK', 'TW', 'KR', 'CA', 'AU', 'FR', 'NL'] as const
 
 const DETAIL_BOOLEAN_CAPABILITY_ITEMS = [
   ...STATIC_IP_CAPABILITY_ITEMS,
@@ -100,6 +102,9 @@ const filters = reactive({
   status: ALL_VALUE,
   connection_id: ALL_VALUE,
   order_no: '',
+  user_email: '',
+  upstream_order_no: '',
+  country_code: '',
   exit_ip: '',
   keyword: '',
 })
@@ -134,13 +139,16 @@ const fetchConnections = async () => {
 const fetchInstances = async (page = 1) => {
   loading.value = true
   try {
-    const params: Record<string, unknown> = {
+    const params: AdminStaticIPListParams = {
       page,
       page_size: pagination.page_size,
     }
     if (filters.status !== ALL_VALUE) params.status = filters.status
     if (filters.connection_id !== ALL_VALUE) params.connection_id = Number(filters.connection_id)
     if (filters.order_no.trim()) params.order_no = filters.order_no.trim()
+    if (filters.user_email.trim()) params.user_email = filters.user_email.trim()
+    if (filters.upstream_order_no.trim()) params.upstream_order_no = filters.upstream_order_no.trim()
+    if (filters.country_code.trim()) params.country_code = filters.country_code.trim().toUpperCase()
     if (filters.exit_ip.trim()) params.exit_ip = filters.exit_ip.trim()
     if (filters.keyword.trim()) params.keyword = filters.keyword.trim()
 
@@ -168,6 +176,9 @@ const handleResetFilters = () => {
   filters.status = ALL_VALUE
   filters.connection_id = ALL_VALUE
   filters.order_no = ''
+  filters.user_email = ''
+  filters.upstream_order_no = ''
+  filters.country_code = ''
   filters.exit_ip = ''
   filters.keyword = ''
   fetchInstances(1)
@@ -955,8 +966,11 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="rounded-xl border border-border bg-card p-4">
-      <div class="grid grid-cols-1 gap-3 md:grid-cols-2" :class="canViewConnections ? 'lg:grid-cols-6' : 'lg:grid-cols-5'">
+    <search class="block rounded-xl border border-border bg-card p-4">
+      <form
+        class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5"
+        @submit.prevent="handleSearch"
+      >
         <div>
           <Select v-model="filters.status">
             <SelectTrigger class="h-9 w-full">
@@ -986,40 +1000,100 @@ onMounted(async () => {
         </div>
 
         <Input
-          v-model="filters.order_no"
+          v-model="filters.user_email"
+          type="search"
+          name="user_email"
           class="h-9"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="search"
+          data-testid="static-ip-filter-user-email"
+          :aria-label="t('staticIps.filters.userEmail')"
+          :placeholder="t('staticIps.filters.userEmail')"
+        />
+
+        <Input
+          v-model="filters.order_no"
+          name="order_no"
+          class="h-9"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="search"
+          :aria-label="t('staticIps.filters.orderNo')"
           :placeholder="t('staticIps.filters.orderNo')"
-          @keyup.enter="handleSearch"
+        />
+
+        <Input
+          v-model="filters.upstream_order_no"
+          name="upstream_order_no"
+          class="h-9"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="search"
+          data-testid="static-ip-filter-upstream-order-no"
+          :aria-label="t('staticIps.filters.upstreamOrderNo')"
+          :placeholder="t('staticIps.filters.upstreamOrderNo')"
+        />
+
+        <Input
+          v-model="filters.country_code"
+          name="country_code"
+          list="static-ip-country-code-options"
+          class="h-9"
+          autocorrect="off"
+          autocapitalize="characters"
+          spellcheck="false"
+          enterkeyhint="search"
+          data-testid="static-ip-filter-country-code"
+          :aria-label="t('staticIps.filters.countryCode')"
+          :placeholder="t('staticIps.filters.countryCode')"
         />
 
         <Input
           v-model="filters.exit_ip"
+          name="exit_ip"
           class="h-9"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="search"
+          :aria-label="t('staticIps.filters.exitIp')"
           :placeholder="t('staticIps.filters.exitIp')"
-          @keyup.enter="handleSearch"
         />
 
         <Input
           v-model="filters.keyword"
+          type="search"
+          name="keyword"
           class="h-9"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="search"
+          :aria-label="t('staticIps.filters.keyword')"
           :placeholder="t('staticIps.filters.keyword')"
-          @keyup.enter="handleSearch"
         />
 
         <div class="flex items-center gap-2">
-          <Button class="h-9 flex-1" @click="handleSearch">{{ t('staticIps.filters.search') }}</Button>
-          <Button class="h-9" variant="outline" @click="handleResetFilters">{{ t('staticIps.filters.reset') }}</Button>
+          <Button type="submit" class="h-9 flex-1">{{ t('staticIps.filters.search') }}</Button>
+          <Button type="button" class="h-9" variant="outline" @click="handleResetFilters">{{ t('staticIps.filters.reset') }}</Button>
         </div>
-      </div>
-    </div>
+      </form>
+      <datalist id="static-ip-country-code-options">
+        <option v-for="code in COUNTRY_CODE_OPTIONS" :key="code" :value="code" />
+      </datalist>
+    </search>
 
     <div class="overflow-x-auto rounded-xl border border-border bg-card">
       <Table class="min-w-[1160px]">
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
           <TableRow>
             <TableHead class="px-4 py-3">{{ t('staticIps.columns.id') }}</TableHead>
-            <TableHead class="min-w-[140px] px-4 py-3">{{ t('staticIps.columns.orderNo') }}</TableHead>
-            <TableHead class="px-4 py-3">{{ t('staticIps.columns.userId') }}</TableHead>
+            <TableHead class="min-w-[160px] px-4 py-3">{{ t('staticIps.columns.orderNo') }}</TableHead>
+            <TableHead class="min-w-[160px] px-4 py-3">{{ t('staticIps.columns.user') }}</TableHead>
             <TableHead class="min-w-[140px] px-4 py-3">{{ t('staticIps.columns.connection') }}</TableHead>
             <TableHead class="min-w-[130px] px-4 py-3">{{ t('staticIps.columns.region') }}</TableHead>
             <TableHead class="min-w-[170px] px-4 py-3">{{ t('staticIps.columns.endpoint') }}</TableHead>
@@ -1045,25 +1119,42 @@ onMounted(async () => {
               <IdCell :value="item.id" />
             </TableCell>
             <TableCell class="px-4 py-3 text-xs font-mono">
-              <RouterLink
-                v-if="item.order_no && canViewOrders"
-                :to="{ path: '/orders', query: { order_no: item.order_no } }"
-                class="text-primary hover:underline"
+              <div>
+                <RouterLink
+                  v-if="item.order_no && canViewOrders"
+                  :to="{ path: '/orders', query: { order_no: item.order_no } }"
+                  class="text-primary hover:underline"
+                >
+                  {{ item.order_no }}
+                </RouterLink>
+                <span v-else-if="item.order_no" class="text-foreground">{{ item.order_no }}</span>
+                <span v-else class="text-muted-foreground">-</span>
+              </div>
+              <div
+                v-if="item.upstream_order_no"
+                class="mt-0.5 text-[11px] text-muted-foreground"
+                data-testid="admin-static-ip-upstream-order-no"
               >
-                {{ item.order_no }}
-              </RouterLink>
-              <span v-else-if="item.order_no" class="text-foreground">{{ item.order_no }}</span>
-              <span v-else class="text-muted-foreground">-</span>
+                {{ item.upstream_order_no }}
+              </div>
             </TableCell>
-            <TableCell class="px-4 py-3 text-xs font-mono">
-              <RouterLink
-                v-if="item.user_id && canViewUsers"
-                :to="`/users/${item.user_id}`"
-                class="text-primary hover:underline"
-              >
-                #{{ item.user_id }}
-              </RouterLink>
-              <span v-else-if="item.user_id" class="text-foreground">#{{ item.user_id }}</span>
+            <TableCell class="px-4 py-3 text-xs">
+              <div v-if="item.user_id" class="space-y-0.5">
+                <RouterLink
+                  v-if="item.user_id && canViewUsers"
+                  :to="`/users/${item.user_id}`"
+                  class="block break-all font-medium text-primary hover:underline"
+                  data-testid="admin-static-ip-user-link"
+                >
+                  {{ item.user_email || `#${item.user_id}` }}
+                </RouterLink>
+                <div v-else class="break-all font-medium text-foreground" data-testid="admin-static-ip-user-text">
+                  {{ item.user_email || `#${item.user_id}` }}
+                </div>
+                <div v-if="item.user_email" class="font-mono text-[11px] text-muted-foreground">
+                  #{{ item.user_id }}<span v-if="item.user_display_name"> · {{ item.user_display_name }}</span>
+                </div>
+              </div>
               <span v-else class="text-muted-foreground">-</span>
             </TableCell>
             <TableCell class="px-4 py-3">
@@ -1266,6 +1357,10 @@ onMounted(async () => {
                 <span v-else-if="detailInstance.order_no" class="text-foreground">{{ detailInstance.order_no }}</span>
                 <span v-else>-</span>
               </div>
+              <div class="mt-1.5 text-xs text-muted-foreground" data-testid="admin-detail-upstream-order-no">
+                {{ t('staticIps.detailDialog.upstreamOrderNo') }}:
+                <span class="font-mono text-foreground">{{ detailInstance.upstream_order_no || '-' }}</span>
+              </div>
             </div>
             <div class="rounded-lg border border-border p-3">
               <div class="text-xs text-muted-foreground">{{ t('staticIps.detailDialog.connection') }}</div>
@@ -1275,9 +1370,30 @@ onMounted(async () => {
               </div>
             </div>
             <div class="rounded-lg border border-border p-3">
-              <div class="text-xs text-muted-foreground">{{ t('staticIps.detailDialog.userId') }}</div>
-              <div class="mt-1 font-mono text-xs text-foreground">
-                #{{ detailInstance.user_id }} · {{ t('staticIps.detailDialog.procurementOrderId') }}: #{{ detailInstance.procurement_order_id }}
+              <div class="text-xs text-muted-foreground">{{ t('staticIps.detailDialog.user') }}</div>
+              <div class="mt-1 space-y-0.5 text-xs" data-testid="admin-detail-user">
+                <div v-if="detailInstance.user_id">
+                  <RouterLink
+                    v-if="detailInstance.user_id && canViewUsers"
+                    :to="`/users/${detailInstance.user_id}`"
+                    class="break-all font-medium text-primary hover:underline"
+                  >
+                    {{ detailInstance.user_email || `#${detailInstance.user_id}` }}
+                  </RouterLink>
+                  <span v-else class="break-all font-medium text-foreground">
+                    {{ detailInstance.user_email || `#${detailInstance.user_id}` }}
+                  </span>
+                  <span v-if="detailInstance.user_email" class="ml-1.5 font-mono text-muted-foreground">
+                    #{{ detailInstance.user_id }}
+                  </span>
+                  <span v-if="detailInstance.user_display_name" class="ml-1.5 text-muted-foreground">
+                    ({{ detailInstance.user_display_name }})
+                  </span>
+                </div>
+                <div v-else class="text-muted-foreground">-</div>
+                <div class="font-mono text-muted-foreground">
+                  {{ t('staticIps.detailDialog.procurementOrderId') }}: #{{ detailInstance.procurement_order_id }}
+                </div>
               </div>
             </div>
             <div class="rounded-lg border border-border p-3">
