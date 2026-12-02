@@ -42,6 +42,7 @@ export interface ProxyEndpointLike {
     port?: string | number | null
     username?: string | null
     password?: string | null
+    status?: string | null
 }
 
 export type BatchRenewIneligibleReason =
@@ -125,8 +126,25 @@ export function isProxyFormatProtocolMismatch(mode: ProxyCopyFormatMode, protoco
     return (mode === 'http' && detected === 'socks5') || (mode === 'socks5' && detected === 'http')
 }
 
+export function isStaticIPReleased(status?: string | null): boolean {
+    return cleanStr(status) === 'released'
+}
+
+export function formatStaticIPHostPort(item: {
+    host?: string | null
+    exit_ip?: string | null
+    port?: string | number | null
+    status?: string | null
+} | null | undefined): string {
+    if (!item || isStaticIPReleased(item.status)) return ''
+    const host = cleanStr(item.host) || cleanStr(item.exit_ip)
+    if (!host) return ''
+    const port = cleanStr(item.port)
+    return port ? `${host}:${port}` : host
+}
+
 export function formatProxyString(item: ProxyEndpointLike | null | undefined, format: ProxyFormat): string {
-    if (!item) return ''
+    if (!item || isStaticIPReleased(item.status)) return ''
     const host = cleanStr(item.host) || cleanStr(item.exit_ip)
     if (!host) return ''
     const port = cleanStr(item.port)
@@ -155,7 +173,7 @@ export function formatProxyString(item: ProxyEndpointLike | null | undefined, fo
 }
 
 export function maskProxyString(item: ProxyEndpointLike | null | undefined, format: ProxyFormat): string {
-    if (!item) return ''
+    if (!item || isStaticIPReleased(item.status)) return ''
     const password = cleanStr(item.password)
     if (!password) {
         return formatProxyString(item, format)
@@ -183,11 +201,12 @@ function normalizeDeliveryItem(raw: unknown): ParsedStaticIPDeliveryItem | null 
     const externalId = cleanStr(obj.external_instance_id)
     const host = cleanStr(obj.host)
     const exitIp = cleanStr(obj.exit_ip)
-    if (!externalId && !host && !exitIp) return null
-
+    const status = cleanStr(obj.status)
     const instanceId = typeof obj.instance_id === 'number' && Number.isFinite(obj.instance_id)
         ? obj.instance_id
         : undefined
+    if (!externalId && !host && !exitIp && !instanceId && status !== 'released') return null
+
     const mbps = typeof obj.mbps === 'number' && Number.isFinite(obj.mbps)
         ? obj.mbps
         : Number(obj.mbps) || 0
@@ -210,7 +229,7 @@ function normalizeDeliveryItem(raw: unknown): ParsedStaticIPDeliveryItem | null 
         username: cleanStr(obj.username) || undefined,
         password: cleanStr(obj.password) || undefined,
         protocol: cleanStr(obj.protocol) || undefined,
-        status: cleanStr(obj.status) || undefined,
+        status: status || undefined,
         mbps,
         previous_mbps: rawPrevMbps > 0 ? rawPrevMbps : undefined,
         activated_at: cleanStr(obj.activated_at) || null,

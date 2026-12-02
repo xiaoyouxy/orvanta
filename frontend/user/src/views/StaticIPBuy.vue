@@ -1328,7 +1328,9 @@ const buildCartItemPayload = (): CartItem | null => {
     skuCode: sku.sku_code,
     skuSpecValues: {
       country_code: country.code,
+      country_name: country.name,
       city_code: city.code,
+      city_name: city.name,
       bandwidth_mbps: sku.bandwidth_mbps,
       duration_days: sku.duration_days,
     },

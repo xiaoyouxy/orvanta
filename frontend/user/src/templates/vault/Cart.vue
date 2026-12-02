@@ -36,7 +36,11 @@
                 <p v-if="itemStockHint(item)" class="mt-1 text-[13px] text-muted-foreground">{{ itemStockHint(item) }}</p>
                 <div class="mt-2 flex flex-wrap gap-1.5">
                   <Badge :variant="item.purchaseType === 'guest' ? 'warning' : 'info'" size="sm" class="rounded-full">{{ item.purchaseType === 'guest' ? t('productPurchase.guest') : t('productPurchase.member') }}</Badge>
-                  <Badge variant="success" size="sm" class="rounded-full">{{ item.fulfillmentType === 'auto' ? t('products.fulfillmentType.auto') : t('products.fulfillmentType.manual') }}</Badge>
+                  <Badge :variant="isAutoFulfillmentType(item.fulfillmentType) ? 'success' : 'neutral'" size="sm" class="rounded-full">
+                    <Zap v-if="isAutoFulfillmentType(item.fulfillmentType)" class="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <Clock v-else class="h-3 w-3 shrink-0" aria-hidden="true" />
+                    {{ isAutoFulfillmentType(item.fulfillmentType) ? t('products.fulfillmentType.auto') : t('products.fulfillmentType.manual') }}
+                  </Badge>
                 </div>
               </div>
               <button type="button" class="inline-flex h-10 flex-none items-center gap-1.5 rounded-full border-2 border-hairline-strong px-3 text-muted-foreground transition-colors hover:border-destructive hover:bg-destructive/10 hover:text-destructive" @click="removeWithUndo(item)">
@@ -91,12 +95,13 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { ArrowRight, ChevronRight, Minus, Package, Plus, ShoppingCart, Trash2 } from 'lucide-vue-next'
+import { ArrowRight, ChevronRight, Clock, Minus, Package, Plus, ShoppingCart, Trash2, Zap } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import VaultCheckoutSteps from './components/VaultCheckoutSteps.vue'
 import { useCart } from '../../composables/useCart'
 import { resolveCartItemRoute } from '../../stores/cart'
+import { isAutoFulfillmentType } from '../../utils/fulfillment'
 
 const { t } = useI18n()
 

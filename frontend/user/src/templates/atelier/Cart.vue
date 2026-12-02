@@ -57,10 +57,11 @@
                     <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px]">
                       <span
                         class="inline-flex h-5 items-center gap-1 rounded-[5px] px-1.5 font-semibold"
-                        :class="item.fulfillmentType === 'auto' ? 'bg-success-soft text-success' : 'bg-secondary text-foreground/75'"
+                        :class="isAutoFulfillmentType(item.fulfillmentType) ? 'bg-success-soft text-success' : 'bg-secondary text-foreground/75'"
                       >
-                        <Zap v-if="item.fulfillmentType === 'auto'" class="h-3 w-3 fill-current" aria-hidden="true" />
-                        {{ item.fulfillmentType === 'auto' ? t('products.fulfillmentType.auto') : t('products.fulfillmentType.manual') }}
+                        <Zap v-if="isAutoFulfillmentType(item.fulfillmentType)" class="h-3 w-3 fill-current" aria-hidden="true" />
+                        <Clock v-else class="h-3 w-3" aria-hidden="true" />
+                        {{ isAutoFulfillmentType(item.fulfillmentType) ? t('products.fulfillmentType.auto') : t('products.fulfillmentType.manual') }}
                       </span>
                       <span class="inline-flex h-5 items-center rounded-[5px] bg-secondary px-1.5 font-medium text-muted-foreground">
                         {{ item.purchaseType === 'guest' ? t('productPurchase.guest') : t('productPurchase.member') }}
@@ -171,7 +172,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowRight, Minus, Plus, Trash2, Zap } from 'lucide-vue-next'
+import { ArrowRight, Clock, Minus, Plus, Trash2, Zap } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import EmptyState from '../../components/EmptyState.vue'
 import SmartImage from '../../components/SmartImage.vue'
@@ -179,6 +180,7 @@ import AtelierCheckoutSteps from './components/AtelierCheckoutSteps.vue'
 import { splitPrice } from './utils/price'
 import { useCart } from '../../composables/useCart'
 import { resolveCartItemRoute } from '../../stores/cart'
+import { isAutoFulfillmentType } from '../../utils/fulfillment'
 
 const { t } = useI18n()
 

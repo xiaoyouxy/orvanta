@@ -8,6 +8,7 @@ import {
   calculateRenewTotalAmount,
   formatExpiryCountdown,
   formatProxyString,
+  formatStaticIPHostPort,
   formatStaticIPRegion,
   getStaticIPStatusVariant,
   getSupportedOperations,
@@ -17,6 +18,7 @@ import {
   isStaticIPFulfillmentContext,
   isStaticIPOrderItem,
   isStaticIPOrderRecord,
+  isStaticIPReleased,
   maskProxyString,
   parseStaticIPDelivery,
   resolveBatchRenewEligibility,
@@ -415,4 +417,43 @@ test('isStaticIPFulfillmentContext and isStaticIPOrderRecord inspect parent, chi
     true,
   )
   assert.equal(isStaticIPOrderRecord({ items: [{ sku_snapshot: { spec_values: { color: 'blue' } } }] }), false)
+})
+
+test('released static IP instances redact credentials, suppress broken host:port strings, and preserve redacted delivery rows', () => {
+  assert.equal(isStaticIPReleased('released'), true)
+  assert.equal(isStaticIPReleased('active'), false)
+
+  const releasedWithLegacyFields = makeInstance({ status: 'released' })
+  assert.equal(formatProxyString(releasedWithLegacyFields, 'colon'), '')
+  assert.equal(maskProxyString(releasedWithLegacyFields, 'socks5'), '')
+  assert.equal(formatStaticIPHostPort(releasedWithLegacyFields), '')
+
+  assert.equal(formatStaticIPHostPort({ host: '', exit_ip: '', port: '1080', status: 'active' }), '')
+  assert.equal(formatStaticIPHostPort({ host: '', exit_ip: '', port: '', status: 'released' }), '')
+  assert.equal(formatStaticIPHostPort({ host: 'proxy.example.com', port: '1080', status: 'active' }), 'proxy.example.com:1080')
+
+  const parsedRedacted = parseStaticIPDelivery({
+    delivery_data: {
+      schema: 'static_ip_v1',
+      action: 'purchase',
+      items: [
+        {
+          instance_id: 99,
+          country_code: 'US',
+          city_code: 'LAX',
+          host: '',
+          exit_ip: '',
+          port: '',
+          username: '',
+          password: '',
+          status: 'released',
+        },
+      ],
+    },
+  })
+  assert.ok(parsedRedacted)
+  assert.equal(parsedRedacted.items.length, 1)
+  assert.equal(parsedRedacted.items[0]?.status, 'released')
+  assert.equal(formatProxyString(parsedRedacted.items[0], 'colon'), '')
+  assert.equal(formatStaticIPHostPort(parsedRedacted.items[0]), '')
 })

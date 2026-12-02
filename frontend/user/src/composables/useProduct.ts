@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../stores/app'
 import { amountToCents, centsToAmount } from '../utils/money'
 import { resolveCardDisplayPrice, resolveMemberPriceAmount } from '../utils/productPricing'
+import { isAutoFulfillmentType } from '../utils/fulfillment'
 import { useUserAuthStore } from '../stores/userAuth'
 import { useUserProfileStore } from '../stores/userProfile'
 
@@ -52,7 +53,7 @@ export function useProductLabels() {
   }
 
   const getFulfillmentTypeLabel = (fulfillmentType: string) => {
-    return fulfillmentType === 'auto' ? t('products.fulfillmentType.auto') : t('products.fulfillmentType.manual')
+    return isAutoFulfillmentType(fulfillmentType) ? t('products.fulfillmentType.auto') : t('products.fulfillmentType.manual')
   }
 
   const getStockBadgeVariant = (status: string): 'info' | 'warning' | 'destructive' | 'success' => {

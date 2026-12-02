@@ -1,8 +1,9 @@
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { userOrderAPI } from '../api'
 import { debounceAsync } from '../utils/debounce'
+import { createOrderFulfillmentPoller, shouldPollOrderFulfillment } from '../utils/orderPolling'
 import { useConfirmDialog } from './useConfirmDialog'
 import { toast } from './useToast'
 import { useOrderDisplayHelpers } from './useOrderDisplayHelpers'
@@ -19,8 +20,34 @@ export function useOrderDetail() {
   const loading = ref(true)
   const order = ref<any>(null)
   const fulfillmentDownloading = ref(false)
+  const isPollingFulfillment = ref(false)
+  const isRefreshing = ref(false)
 
   const helpers = useOrderDisplayHelpers(order)
+  const isFulfillingOrder = computed(() => shouldPollOrderFulfillment(order.value))
+
+  const fetchOrderDetail = async () => {
+    const response = await userOrderAPI.detail(String(route.params.order_no || '').trim())
+    return response.data.data
+  }
+
+  const poller = createOrderFulfillmentPoller({
+    fetchOrder: fetchOrderDetail,
+    onOrder: (nextOrder) => {
+      order.value = nextOrder
+    },
+    onPollingChange: (polling) => {
+      isPollingFulfillment.value = polling
+    },
+    onRefreshingChange: (refreshing) => {
+      isRefreshing.value = refreshing
+    },
+    onError: (_err, isManual) => {
+      if (isManual) {
+        toast.error(t('orderDetail.refreshFailed'))
+      }
+    },
+  })
 
   const handleDownloadFulfillment = async (orderNo: string) => {
     if (fulfillmentDownloading.value) return
@@ -41,17 +68,25 @@ export function useOrderDetail() {
 
   const loadOrder = async () => {
     loading.value = true
+    poller.stop()
     try {
-      const response = await userOrderAPI.detail(String(route.params.order_no || '').trim())
-      order.value = response.data.data
+      const data = await fetchOrderDetail()
+      order.value = data
+      poller.sync(data)
     } catch (error) {
       order.value = null
+      poller.stop()
     } finally {
       loading.value = false
     }
   }
 
   const debouncedLoadOrder = debounceAsync(loadOrder, 300)
+
+  const refreshOrder = async () => {
+    if (!route.params.order_no) return
+    await poller.refreshNow()
+  }
 
   const cancelOrder = async () => {
     if (!order.value) return
@@ -64,6 +99,7 @@ export function useOrderDetail() {
     })
     if (!confirmed) return
     try {
+      poller.stop()
       await userOrderAPI.cancel(order.value.order_no)
       await debouncedLoadOrder()
     } catch {
@@ -81,12 +117,17 @@ export function useOrderDetail() {
 
   onUnmounted(() => {
     debouncedLoadOrder.cancel()
+    poller.dispose()
   })
 
   return {
     loading,
     order,
     debouncedLoadOrder,
+    refreshOrder,
+    isPollingFulfillment,
+    isRefreshing,
+    isFulfillingOrder,
     cancelOrder,
     fulfillmentDownloading,
     handleDownloadFulfillment,

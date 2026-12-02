@@ -917,3 +917,44 @@ test('change_bandwidth orders are detected consistently across all 3 storefront 
     }
   }
 })
+
+test('StaticIPPanel disables sync, password reset, bandwidth upgrade, and renew actions for released instances', async () => {
+  const panel = await loadSfcModuleExports('../src/components/StaticIPPanel.vue')
+  const nowMs = Date.parse('2026-05-10T12:00:00Z')
+  const actions = panel.resolveInstanceActions({
+    id: 11,
+    status: 'released',
+    can_renew: true,
+    can_change_bandwidth: true,
+    expire_at: '2026-06-10T12:00:00Z',
+    renew_plans: [{ id: 1 }],
+    capabilities: {
+      supports_renew: true,
+      supports_change_password: true,
+      supports_change_bandwidth: true,
+    },
+  }, nowMs)
+
+  assert.equal(actions.canSync, false)
+  assert.equal(actions.canRenew, false)
+  assert.equal(actions.canChangePassword, false)
+  assert.equal(actions.canChangeBandwidth, false)
+
+  const activeActions = panel.resolveInstanceActions({
+    id: 12,
+    status: 'active',
+    can_renew: true,
+    can_change_bandwidth: true,
+    expire_at: '2026-06-10T12:00:00Z',
+    renew_plans: [{ id: 1 }],
+    capabilities: {
+      supports_renew: true,
+      supports_change_password: true,
+      supports_change_bandwidth: true,
+    },
+  }, nowMs)
+  assert.equal(activeActions.canSync, true)
+  assert.equal(activeActions.canRenew, true)
+  assert.equal(activeActions.canChangePassword, true)
+  assert.equal(activeActions.canChangeBandwidth, true)
+})

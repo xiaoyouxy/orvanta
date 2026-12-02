@@ -78,6 +78,34 @@
               </Button>
             </div>
           </div>
+
+          <div
+            v-if="isFulfillingOrder"
+            role="status"
+            aria-live="polite"
+            class="mt-4 flex flex-col gap-3 rounded-[12px] border border-info/30 bg-info/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+            data-testid="order-detail-fulfilling-banner"
+          >
+            <div class="flex items-start gap-2.5 text-xs text-foreground">
+              <Loader2 class="mt-0.5 h-4 w-4 shrink-0 text-info motion-safe:animate-spin" aria-hidden="true" />
+              <div class="space-y-0.5">
+                <div class="font-semibold text-foreground">{{ t('orderDetail.fulfillingBannerTitle') }}</div>
+                <p class="text-muted-foreground">
+                  {{ isPollingFulfillment ? t('orderDetail.fulfillingBannerDesc') : t('orderDetail.fulfillingBannerStoppedDesc') }}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              :disabled="isRefreshing"
+              data-testid="order-detail-refresh-btn"
+              class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 self-start rounded-[9px] border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+              @click="refreshOrder"
+            >
+              <RefreshCw class="h-3.5 w-3.5" :class="isRefreshing ? 'motion-safe:animate-spin' : ''" aria-hidden="true" />
+              <span>{{ isRefreshing ? t('orderDetail.refreshingStatus') : t('orderDetail.refreshStatus') }}</span>
+            </button>
+          </div>
         </section>
 
         <AtelierOrderBody
@@ -119,6 +147,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { Loader2, RefreshCw } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import EmptyState from '../../components/EmptyState.vue'
@@ -129,7 +158,7 @@ import { useOrderDetail } from '../../composables/useOrderDetail'
 const { t } = useI18n()
 
 const {
-  loading, order, debouncedLoadOrder, cancelOrder,
+  loading, order, debouncedLoadOrder, refreshOrder, isPollingFulfillment, isRefreshing, isFulfillingOrder, cancelOrder,
   statusLabel, statusVariant, fulfillmentTypeLabelText, fulfillmentStatusLabelText,
   formatDate, getLocalizedText, formatMoney, formatDiscountMoney, hasDiscountAmount, hasAmount,
   refundReasonText, showRefundRecordsCard, refundRecords, showTimeCard,

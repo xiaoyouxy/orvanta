@@ -126,12 +126,22 @@ export const refreshCartStockSnapshots = async (cartStore: CartStoreLike) => {
     const stockRangeMin = normalizeStockNumber(matchedSku?.stock_range_min)
     const stockRangeMax = normalizeStockNumber(matchedSku?.stock_range_max)
 
+    const mergedSpecValues = (matchedSku?.spec_values && typeof matchedSku.spec_values === 'object')
+      ? {
+          ...(item.skuSpecValues?.country_name && matchedSku.spec_values.country_code === item.skuSpecValues.country_code
+            ? { country_name: item.skuSpecValues.country_name }
+            : {}),
+          ...(item.skuSpecValues?.city_name && matchedSku.spec_values.city_code === item.skuSpecValues.city_code
+            ? { city_name: item.skuSpecValues.city_name }
+            : {}),
+          ...matchedSku.spec_values,
+        }
+      : item.skuSpecValues
+
     cartStore.patchItem(item.productId, item.skuId, {
       ...resolveCartPricingSnapshot(product, matchedSku),
       skuCode: String(matchedSku?.sku_code || item.skuCode || ''),
-      skuSpecValues: (matchedSku?.spec_values && typeof matchedSku.spec_values === 'object')
-        ? matchedSku.spec_values
-        : item.skuSpecValues,
+      skuSpecValues: mergedSpecValues,
       skuManualStockTotal: manualStockTotal,
       skuManualStockLocked: manualStockLocked,
       skuManualStockSold: manualStockSold,

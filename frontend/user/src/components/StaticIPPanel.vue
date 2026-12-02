@@ -197,7 +197,7 @@
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-mono text-base font-bold text-foreground break-all">
-                  {{ inst.exit_ip || inst.host || inst.external_instance_id }}
+                  {{ inst.exit_ip || inst.host || inst.external_instance_id || `#${inst.id}` }}
                 </span>
                 <Badge :variant="getStaticIPStatusVariant(inst.status)" size="sm">
                   {{ statusLabel(inst.status) }}
@@ -229,7 +229,7 @@
             v-if="inst.expire_at"
             class="flex flex-row flex-wrap items-center gap-2 sm:flex-col sm:items-end sm:gap-1 sm:text-right shrink-0"
           >
-            <Badge :variant="countdownVariant(inst.expire_at)" size="sm">
+            <Badge v-if="!isStaticIPReleased(inst.status)" :variant="countdownVariant(inst.expire_at)" size="sm">
               <Clock class="h-3 w-3" />
               {{ countdownLabel(inst.expire_at) }}
             </Badge>
@@ -342,6 +342,7 @@
 
           <div class="flex flex-wrap items-center gap-2">
             <Button
+              v-if="canSyncPanelInstance(inst)"
               type="button"
               variant="ghost"
               size="sm"
@@ -406,7 +407,7 @@
               </Button>
             </template>
 
-            <span v-else class="text-xs text-muted-foreground" data-testid="static-ip-non-renewable">
+            <span v-else-if="!isStaticIPReleased(inst.status)" class="text-xs text-muted-foreground" data-testid="static-ip-non-renewable">
               {{ renewCutoffStatus(inst).state === 'closed' ? t('staticIp.renewCutoff.closedBadge') : t('staticIp.batch.nonRenewable') }}
             </span>
           </div>
@@ -417,7 +418,7 @@
           class="mt-2.5 rounded-xl bg-secondary/45 px-3 py-2.5 text-xs space-y-2"
         >
           <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-muted-foreground">
-            <span>
+            <span v-if="hostPortText(inst)">
               {{ t('staticIp.fields.hostPort') }}:
               <span class="font-mono text-foreground">{{ hostPortText(inst) }}</span>
             </span>
@@ -957,6 +958,7 @@ export function normalizeStaticIPSummaryCounts(
 }
 
 export interface StaticIPInstanceActions {
+  canSync: boolean
   canRenew: boolean
   canChangePassword: boolean
   canCustomPassword: boolean
@@ -1019,6 +1021,7 @@ export function resolveInstanceActions(
 ): StaticIPInstanceActions {
   if (!inst) {
     return {
+      canSync: false,
       canRenew: false,
       canChangePassword: false,
       canCustomPassword: false,
@@ -1032,14 +1035,16 @@ export function resolveInstanceActions(
   const caps = inst.capabilities ?? {}
   const cutoff = resolveRenewCutoffStatus(inst, nowMs)
   const status = String(inst.status ?? '').trim()
+  const isReleased = status === 'released'
   const statusRenewable = status !== 'failed'
-    && status !== 'released'
+    && !isReleased
     && !(status === 'expired' && caps.supports_expired_renew === false)
   const statusPasswordResettable = status === 'active' || status === 'expiring_soon'
   const expireRaw = String(inst.expire_at ?? '').trim()
   const expireMs = expireRaw ? Date.parse(expireRaw) : Number.NaN
   const notExpiredByClock = Number.isNaN(expireMs) || expireMs > nowMs
 
+  const canSync = !isReleased
   const canRenew = Boolean(
     inst.can_renew
     && caps.supports_renew
@@ -1072,6 +1077,7 @@ export function resolveInstanceActions(
   if (canManageWhitelist) visibleCapabilityKeys.push('supports_per_ip_whitelist')
 
   return {
+    canSync,
     canRenew,
     canChangePassword,
     canCustomPassword,
@@ -1135,9 +1141,11 @@ import {
   calculateRenewTotalAmount,
   formatExpiryCountdown,
   formatProxyString,
+  formatStaticIPHostPort,
   formatStaticIPRegion,
   getStaticIPStatusVariant,
   isProxyFormatProtocolMismatch,
+  isStaticIPReleased,
   maskProxyString,
   resolveBatchRenewEligibility,
   resolveInstanceProxyFormat,
@@ -1413,10 +1421,7 @@ const statusLabel = (status?: string) => {
   return translated === key ? status : translated
 }
 
-const hostPortText = (inst: StaticIPInstanceViewData) => {
-  const host = inst.host || inst.exit_ip || '-'
-  return inst.port ? `${host}:${inst.port}` : host
-}
+const hostPortText = (inst: StaticIPInstanceViewData) => formatStaticIPHostPort(inst)
 
 const formatDate = (raw?: string | null) => {
   if (!raw) return '-'
@@ -1478,7 +1483,7 @@ const resolvedFormatFor = (inst: StaticIPInstanceViewData) =>
   resolveInstanceProxyFormat(selectedFormatMode.value, inst.protocol)
 
 const hasProxyString = (inst: StaticIPInstanceViewData) =>
-  Boolean(formatProxyString(inst, resolvedFormatFor(inst)))
+  !isStaticIPReleased(inst.status) && Boolean(formatProxyString(inst, resolvedFormatFor(inst)))
 
 const displayProxyString = (inst: StaticIPInstanceViewData) => {
   const format = resolvedFormatFor(inst)
@@ -1490,6 +1495,9 @@ const displayProxyString = (inst: StaticIPInstanceViewData) => {
 
 const renewCutoffStatus = (inst: StaticIPInstanceViewData) =>
   resolveRenewCutoffStatus(inst, nowMs.value)
+
+const canSyncPanelInstance = (inst: StaticIPInstanceViewData) =>
+  resolveInstanceActions(inst, nowMs.value).canSync
 
 const canRenewPanelInstance = (inst: StaticIPInstanceViewData) =>
   resolveInstanceActions(inst, nowMs.value).canRenew
@@ -1517,6 +1525,7 @@ const visibleCapabilities = (inst: StaticIPInstanceViewData): string[] =>
   resolveInstanceActions(inst, nowMs.value).visibleCapabilityKeys
 
 const handleCopyProxy = async (inst: StaticIPInstanceViewData) => {
+  if (isStaticIPReleased(inst.status)) return
   const value = formatProxyString(inst, resolvedFormatFor(inst))
   if (!value) return
   try {
@@ -1535,6 +1544,7 @@ const handleCopyProxy = async (inst: StaticIPInstanceViewData) => {
 }
 
 const handleSyncInstance = async (inst: StaticIPInstanceViewData) => {
+  if (isStaticIPReleased(inst.status)) return
   syncingIds.value = { ...syncingIds.value, [inst.id]: true }
   panelAlert.value = null
   try {

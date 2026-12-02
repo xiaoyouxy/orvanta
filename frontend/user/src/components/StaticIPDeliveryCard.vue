@@ -59,6 +59,7 @@
     </div>
 
     <div
+      v-if="hasActiveItems"
       class="mt-3 flex flex-col gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
       data-testid="static-ip-delivery-password-notice"
     >
@@ -74,7 +75,7 @@
       </Button>
     </div>
 
-    <div v-if="delivery.items.length > 0" class="mt-3 flex flex-wrap items-center justify-between gap-2">
+    <div v-if="copyableItems.length > 0" class="mt-3 flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-1.5">
         <span class="text-xs font-medium text-muted-foreground">{{ t('staticIp.formats.label') }}:</span>
         <div class="inline-flex rounded-lg border bg-card p-0.5">
@@ -143,7 +144,7 @@
             </Badge>
           </div>
 
-          <div v-if="item.expire_at" class="flex flex-wrap items-center gap-1.5 text-xs">
+          <div v-if="item.expire_at && !isStaticIPReleased(item.status)" class="flex flex-wrap items-center gap-1.5 text-xs">
             <Badge :variant="countdownVariant(item.expire_at)" size="xs">
               <Clock class="h-3 w-3" />
               {{ countdownLabel(item.expire_at) }}
@@ -152,11 +153,11 @@
         </div>
 
         <div class="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-2">
-          <div v-if="item.exit_ip" class="truncate">
+          <div v-if="item.exit_ip && !isStaticIPReleased(item.status)" class="truncate">
             <span>{{ t('staticIp.fields.exitIp') }}: </span>
             <span class="font-mono text-foreground">{{ item.exit_ip }}</span>
           </div>
-          <div v-if="item.host || item.port" class="truncate">
+          <div v-if="hostPortText(item)" class="truncate">
             <span>{{ t('staticIp.fields.hostPort') }}: </span>
             <span class="font-mono text-foreground">{{ hostPortText(item) }}</span>
           </div>
@@ -170,7 +171,7 @@
           </div>
         </div>
 
-        <div v-if="formatProxyString(item, selectedFormat)" class="mt-2.5 flex flex-wrap items-center gap-1.5">
+        <div v-if="!isStaticIPReleased(item.status) && formatProxyString(item, selectedFormat)" class="mt-2.5 flex flex-wrap items-center gap-1.5">
           <code class="min-w-0 flex-1 break-all rounded-lg border bg-secondary/50 px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
             {{ displayProxyString(item, idx) }}
           </code>
@@ -215,8 +216,10 @@ import { copyText } from '../utils/clipboard'
 import {
   formatExpiryCountdown,
   formatProxyString,
+  formatStaticIPHostPort,
   formatStaticIPRegion,
   getStaticIPStatusVariant,
+  isStaticIPReleased,
   maskProxyString,
   parseStaticIPDelivery,
   type ProxyFormat,
@@ -242,6 +245,16 @@ let copiedItemTimer: ReturnType<typeof setTimeout> | null = null
 let copiedAllTimer: ReturnType<typeof setTimeout> | null = null
 
 const delivery = computed(() => parseStaticIPDelivery(props.fulfillment))
+
+const hasActiveItems = computed(() =>
+  Boolean(delivery.value?.items.some((item) => !isStaticIPReleased(item.status))),
+)
+
+const copyableItems = computed(() =>
+  (delivery.value?.items ?? []).filter(
+    (item) => !isStaticIPReleased(item.status) && Boolean(formatProxyString(item, selectedFormat.value)),
+  ),
+)
 
 const bandwidthReceiptSummary = computed<{ from: number; to: number } | null>(() => {
   const current = delivery.value
@@ -297,10 +310,7 @@ const actionButtonClass = computed(() => {
 const itemKey = (item: StaticIPDeliveryItem, idx: number) =>
   `${item.instance_id ?? item.external_instance_id ?? item.exit_ip ?? 'ip'}-${idx}`
 
-const hostPortText = (item: StaticIPDeliveryItem) => {
-  const host = item.host || item.exit_ip || '-'
-  return item.port ? `${host}:${item.port}` : host
-}
+const hostPortText = (item: StaticIPDeliveryItem) => formatStaticIPHostPort(item)
 
 const isPasswordVisible = (item: StaticIPDeliveryItem, idx: number) =>
   Boolean(revealedPasswords.value[itemKey(item, idx)])
@@ -352,6 +362,7 @@ const countdownLabel = (expireAt?: string | null) => {
 }
 
 const handleCopyItem = async (item: StaticIPDeliveryItem, idx: number) => {
+  if (isStaticIPReleased(item.status)) return
   const value = formatProxyString(item, selectedFormat.value)
   if (!value) return
   copyError.value = ''
@@ -370,7 +381,7 @@ const handleCopyItem = async (item: StaticIPDeliveryItem, idx: number) => {
 
 const handleCopyAll = async () => {
   if (!delivery.value) return
-  const lines = delivery.value.items
+  const lines = copyableItems.value
     .map((item) => formatProxyString(item, selectedFormat.value))
     .filter(Boolean)
   if (lines.length === 0) return

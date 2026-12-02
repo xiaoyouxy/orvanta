@@ -1734,7 +1734,8 @@
     "instructionsTitle": "使用說明",
     "fulfillmentTypes": {
       "manual": "人工交付",
-      "auto": "自動交付"
+      "auto": "自動交付",
+      "upstream": "自動交付"
     },
     "fulfillmentStatuses": {
       "pending": "待交付",
@@ -1745,7 +1746,13 @@
     "fulfillmentDownload": "下載交付內容",
     "fulfillmentTotalLines": "共 {count} 條交付內容",
     "fulfillmentDownloading": "下載中...",
-    "fulfillmentTruncatedHint": "當前僅顯示前 100 條預覽，請下載獲取完整交付內容"
+    "fulfillmentTruncatedHint": "當前僅顯示前 100 條預覽，請下載獲取完整交付內容",
+    "fulfillingBannerTitle": "正在為您自動交付",
+    "fulfillingBannerDesc": "訂單已支付，系統正在自動處理並自動重新整理交付狀態，您也可以隨時手動重新整理。",
+    "fulfillingBannerStoppedDesc": "交付處理耗時較長，已暫停自動重新整理，請點擊按鈕手動重新整理最新狀態。",
+    "refreshStatus": "重新整理狀態",
+    "refreshingStatus": "重新整理中...",
+    "refreshFailed": "重新整理訂單狀態失敗，請稍後重試"
   },
   "guestOrders": {
     "title": "遊客訂單查詢",

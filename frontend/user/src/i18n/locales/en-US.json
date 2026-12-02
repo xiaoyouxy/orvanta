@@ -1734,7 +1734,8 @@
     "instructionsTitle": "Usage instructions",
     "fulfillmentTypes": {
       "manual": "Manual",
-      "auto": "Auto"
+      "auto": "Auto",
+      "upstream": "Instant Delivery"
     },
     "fulfillmentStatuses": {
       "pending": "Pending",
@@ -1745,7 +1746,13 @@
     "fulfillmentDownload": "Download",
     "fulfillmentTotalLines": "{count} items in total",
     "fulfillmentDownloading": "Downloading...",
-    "fulfillmentTruncatedHint": "Showing first 100 items only. Please download for full content."
+    "fulfillmentTruncatedHint": "Showing first 100 items only. Please download for full content.",
+    "fulfillingBannerTitle": "Automated delivery in progress",
+    "fulfillingBannerDesc": "Payment received. Automated provisioning is underway and this page refreshes automatically.",
+    "fulfillingBannerStoppedDesc": "Provisioning is taking longer than expected. Auto-refresh has paused. Click refresh to check the latest status.",
+    "refreshStatus": "Refresh status",
+    "refreshingStatus": "Refreshing...",
+    "refreshFailed": "Failed to refresh order status. Please try again."
   },
   "guestOrders": {
     "title": "Guest Order Lookup",
