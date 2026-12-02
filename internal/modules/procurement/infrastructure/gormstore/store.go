@@ -2,6 +2,7 @@ package gormstore
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
@@ -9,6 +10,7 @@ import (
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	"github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
+	"github.com/dujiao-next/internal/upstream"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -33,6 +35,7 @@ func (s *Store) GetByID(id uint) (*procurementdomain.Order, error) {
 	if err := s.attachLocalOrder(&order); err != nil {
 		return nil, err
 	}
+	attachSupportsCancelOrder(&order)
 	return &order, nil
 }
 
@@ -69,6 +72,7 @@ func (s *Store) first(query string, argument any) (*procurementdomain.Order, err
 	if err := s.attachLocalOrder(&order); err != nil {
 		return nil, err
 	}
+	attachSupportsCancelOrder(&order)
 	return &order, nil
 }
 
@@ -104,6 +108,7 @@ func (s *Store) List(filter procurementcontract.ListFilter) ([]procurementdomain
 	if err := s.attachLocalOrders(orders); err != nil {
 		return nil, 0, err
 	}
+	attachSupportsCancelOrderSlice(orders)
 	return orders, total, nil
 }
 
@@ -137,6 +142,7 @@ func (s *Store) ListByConnectionAndTimeRange(connectionID uint, start, end time.
 	if err := s.attachLocalOrders(orders); err != nil {
 		return nil, err
 	}
+	attachSupportsCancelOrderSlice(orders)
 	return orders, nil
 }
 
@@ -148,18 +154,35 @@ func preloadProcurement(query *gorm.DB) *gorm.DB {
 	return query.Preload("Connection", "deleted_at IS NULL")
 }
 
+func attachSupportsCancelOrder(order *procurementdomain.Order) {
+	if order == nil || order.Connection == nil {
+		return
+	}
+	supported := upstream.ProtocolCapabilities(order.Connection.Protocol).SupportsCancelOrder
+	order.SupportsCancelOrder = &supported
+}
+
+func attachSupportsCancelOrderSlice(orders []procurementdomain.Order) {
+	for i := range orders {
+		attachSupportsCancelOrder(&orders[i])
+	}
+}
+
 func applyFilter(query *gorm.DB, filter procurementcontract.ListFilter) *gorm.DB {
+	if filter.ID > 0 {
+		query = query.Where("procurement_orders.id = ?", filter.ID)
+	}
 	if filter.ConnectionID > 0 {
 		query = query.Where("connection_id = ?", filter.ConnectionID)
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
 	}
-	if filter.LocalOrderNo != "" {
-		query = query.Where("local_order_no = ?", filter.LocalOrderNo)
+	if localOrderNo := strings.TrimSpace(filter.LocalOrderNo); localOrderNo != "" {
+		query = query.Where("local_order_no = ?", localOrderNo)
 	}
-	if filter.UpstreamOrderNo != "" {
-		query = query.Where("upstream_order_no = ?", filter.UpstreamOrderNo)
+	if upstreamOrderNo := strings.TrimSpace(filter.UpstreamOrderNo); upstreamOrderNo != "" {
+		query = query.Where("LOWER(upstream_order_no) LIKE ?", "%"+strings.ToLower(upstreamOrderNo)+"%")
 	}
 	if filter.CreatedFrom != nil {
 		query = query.Where("created_at >= ?", *filter.CreatedFrom)

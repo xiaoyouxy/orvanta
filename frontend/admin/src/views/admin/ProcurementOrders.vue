@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useDebounceFn } from '@vueuse/core'
 import { adminAPI } from '@/api/admin'
-import type { AdminProcurementOrder, AdminSiteConnection } from '@/api/types'
+import type { AdminProcurementListParams, AdminProcurementOrder, AdminSiteConnection } from '@/api/types'
 import { getLocalizedText, formatMoney, hasPositiveAmount, toRFC3339 } from '@/utils/format'
 import { orderStatusLabel } from '@/utils/status'
 import TableSkeleton from '@/components/TableSkeleton.vue'
@@ -17,7 +17,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { confirmAction } from '@/utils/confirm'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import { useAdminAuthStore } from '@/stores/auth'
-import { resolveProcurementOrdersViewPermissions } from '@/utils/staticIp'
+import {
+  buildStaticIPsRouteLocation,
+  canCancelProcurementOrder,
+  isStaticIPProcurementOrder,
+  parseProcurementOrdersRouteQuery,
+  resolveProcurementOrdersViewPermissions,
+} from '@/utils/staticIp'
 
 interface LocalOrderItem {
   title: Record<string, string>
@@ -45,7 +51,7 @@ interface UpstreamRefundRecordRow {
 
 type ProcurementOrderWithRelations = AdminProcurementOrder & {
   action_type?: string
-  connection?: { name?: string; id?: number; exchange_rate?: number }
+  connection?: { name?: string; id?: number; protocol?: string; exchange_rate?: number }
   local_order?: LocalOrder
   parent_order_no?: string
   currency?: string
@@ -53,10 +59,13 @@ type ProcurementOrderWithRelations = AdminProcurementOrder & {
 }
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const authStore = useAdminAuthStore()
 const permissions = computed(() =>
   resolveProcurementOrdersViewPermissions((permission) => authStore.hasPermission(permission)),
 )
+const canCancelProcurement = computed(() => permissions.value.canCancel)
 const loading = ref(true)
 const { refreshing, refreshList } = useListRefresh()
 const orders = ref<ProcurementOrderWithRelations[]>([])
@@ -68,6 +77,7 @@ const pagination = reactive({
   total_page: 1,
 })
 const filters = reactive({
+  id: '',
   status: '__all__',
   connection_id: '__all__',
   order_no: '',
@@ -103,12 +113,14 @@ const handleDownloadUpstreamPayload = async (orderId: number) => {
 const statusOptions = [
   { value: '__all__', key: 'procurement.filters.allStatus' },
   { value: 'pending', key: 'procurement.status.pending' },
+  { value: 'submitted', key: 'procurement.status.submitted' },
   { value: 'accepted', key: 'procurement.status.accepted' },
   { value: 'rejected', key: 'procurement.status.rejected' },
   { value: 'failed', key: 'procurement.status.failed' },
   { value: 'failed_definitive', key: 'procurement.status.failed_definitive' },
   { value: 'partially_refunded', key: 'procurement.status.partially_refunded' },
   { value: 'fulfilled', key: 'procurement.status.fulfilled' },
+  { value: 'completed', key: 'procurement.status.completed' },
   { value: 'refunded', key: 'procurement.status.refunded' },
   { value: 'canceled', key: 'procurement.status.canceled' },
 ]
@@ -123,8 +135,9 @@ const stats = reactive({
   other: 0,
 })
 
-const buildStatsParams = () => {
-  const params: Record<string, unknown> = {}
+const buildStatsParams = (): AdminProcurementListParams => {
+  const params: AdminProcurementListParams = {}
+  if (filters.id) params.id = Number(filters.id)
   if (filters.connection_id && filters.connection_id !== '__all__') params.connection_id = filters.connection_id
   if (filters.order_no) params.order_no = filters.order_no
   if (filters.upstream_order_no) params.upstream_order_no = filters.upstream_order_no
@@ -175,10 +188,11 @@ const fetchConnections = async () => {
 const fetchOrders = async (page = 1, options: ListFetchOptions = {}) => {
   if (!options.preserveRows) loading.value = true
   try {
-    const params: Record<string, unknown> = {
+    const params: AdminProcurementListParams = {
       page,
       page_size: pagination.page_size,
     }
+    if (filters.id) params.id = Number(filters.id)
     if (filters.status && filters.status !== '__all__') params.status = filters.status
     if (filters.connection_id && filters.connection_id !== '__all__') params.connection_id = filters.connection_id
     if (filters.order_no) params.order_no = filters.order_no
@@ -454,9 +468,64 @@ const profitClass = (order: ProcurementOrderWithRelations) => {
 }
 
 const canRetry = (status: string) => permissions.value.canRetry && ['failed', 'rejected'].includes(status)
-const canCancel = (status: string) => permissions.value.canCancel && ['pending', 'submitted', 'accepted', 'failed'].includes(status)
+
+const applyRouteQuery = (query: Record<string, unknown>): boolean => {
+  const normalized = parseProcurementOrdersRouteQuery(query)
+  const changed = (
+    filters.id !== normalized.id
+    || filters.order_no !== normalized.order_no
+    || filters.upstream_order_no !== normalized.upstream_order_no
+    || filters.connection_id !== normalized.connection_id
+    || filters.status !== normalized.status
+  )
+  filters.id = normalized.id
+  filters.order_no = normalized.order_no
+  filters.upstream_order_no = normalized.upstream_order_no
+  filters.connection_id = normalized.connection_id
+  filters.status = normalized.status
+  return changed
+}
+
+const clearIdFilter = async () => {
+  filters.id = ''
+  if (route.query.id !== undefined) {
+    const nextQuery = { ...route.query }
+    delete nextQuery.id
+    await router.replace({ query: nextQuery })
+  }
+  handleSearch()
+}
+
+const handleResetFilters = async () => {
+  filters.id = ''
+  filters.status = '__all__'
+  filters.connection_id = '__all__'
+  filters.order_no = ''
+  filters.upstream_order_no = ''
+  filters.created_from = ''
+  filters.created_to = ''
+  if (Object.keys(route.query).length > 0) {
+    await router.replace({ query: {} })
+  }
+  fetchOrders(1)
+  if (permissions.value.canViewStats) {
+    fetchStats()
+  }
+}
+
+watch(
+  () => route.query,
+  (nextQuery) => {
+    if (!applyRouteQuery(nextQuery as Record<string, unknown>)) return
+    fetchOrders(1)
+    if (permissions.value.canViewStats) {
+      fetchStats()
+    }
+  },
+)
 
 onMounted(() => {
+  applyRouteQuery(route.query as Record<string, unknown>)
   if (permissions.value.canViewConnections) {
     fetchConnections()
   }
@@ -592,7 +661,27 @@ onMounted(() => {
           <Input v-model="filters.created_to" type="datetime-local" class="h-9 w-full sm:w-44" @change="handleSearch" />
         </div>
       </div>
-      <Button size="sm" class="h-9 w-full sm:w-auto" @click="handleSearch">{{ t('procurement.filters.search') }}</Button>
+      <div class="flex w-full items-center gap-2 sm:w-auto">
+        <Button size="sm" class="h-9 flex-1 sm:flex-none" @click="handleSearch">{{ t('procurement.filters.search') }}</Button>
+        <Button type="button" size="sm" variant="outline" class="h-9" @click="handleResetFilters">{{ t('procurement.filters.reset') }}</Button>
+      </div>
+    </div>
+
+    <div v-if="filters.id" class="flex flex-wrap items-center gap-2">
+      <span
+        class="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-medium text-primary"
+        data-testid="procurement-active-id-filter"
+      >
+        <span>{{ t('procurement.filters.activeId', { id: filters.id }) }}</span>
+        <button
+          type="button"
+          class="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :aria-label="t('procurement.filters.clearFilter')"
+          @click="clearIdFilter"
+        >
+          ×
+        </button>
+      </span>
     </div>
 
     <!-- Order Cards -->
@@ -651,6 +740,15 @@ onMounted(() => {
               </div>
             </div>
             <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end" @click.stop>
+              <RouterLink
+                v-if="permissions.canViewStaticIPs && isStaticIPProcurementOrder(order)"
+                :to="buildStaticIPsRouteLocation({ procurement_order_id: order.id })"
+                class="inline-flex h-7 items-center rounded-md border border-input bg-background px-2.5 text-xs font-medium text-primary transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                data-testid="procurement-view-static-ips-link"
+                @click.stop
+              >
+                {{ t('procurement.actions.viewStaticIps') }}
+              </RouterLink>
               <Button
                 v-if="canRetry(order.status)"
                 size="sm"
@@ -662,11 +760,12 @@ onMounted(() => {
                 {{ t('procurement.actions.retry') }}
               </Button>
               <Button
-                v-if="canCancel(order.status)"
+                v-if="canCancelProcurement && canCancelProcurementOrder(order)"
                 size="sm"
                 variant="ghost"
                 class="h-7 text-xs text-muted-foreground hover:text-red-600"
                 :disabled="cancelingId === order.id"
+                data-testid="procurement-cancel-btn"
                 @click="handleCancel(order)"
               >
                 {{ t('procurement.actions.cancel') }}
@@ -1006,8 +1105,24 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- Actions -->
+          <div
+            v-if="detailOrder.status === 'accepted' && !canCancelProcurementOrder(detailOrder)"
+            class="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+            data-testid="procurement-ipdeep-no-cancel-notice"
+          >
+            {{ t('procurement.detail.upstreamNoCancelNotice') }}
+          </div>
+
           <div class="flex flex-col-reverse gap-3 border-t border-border pt-4 sm:flex-row sm:justify-end">
+            <RouterLink
+              v-if="permissions.canViewStaticIPs && isStaticIPProcurementOrder(detailOrder)"
+              :to="buildStaticIPsRouteLocation({ procurement_order_id: detailOrder.id })"
+              class="inline-flex h-9 w-full items-center justify-center rounded-md border border-input bg-background px-4 text-sm font-medium text-primary transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-auto"
+              data-testid="procurement-view-static-ips-link"
+              @click="closeDetail"
+            >
+              {{ t('procurement.actions.viewStaticIps') }}
+            </RouterLink>
             <Button
               v-if="canRetry(detailOrder.status)"
               variant="outline"
@@ -1018,10 +1133,11 @@ onMounted(() => {
               {{ t('procurement.actions.retry') }}
             </Button>
             <Button
-              v-if="canCancel(detailOrder.status)"
+              v-if="canCancelProcurement && canCancelProcurementOrder(detailOrder)"
               variant="destructive"
               class="w-full sm:w-auto"
               :disabled="cancelingId === detailOrder.id"
+              data-testid="procurement-cancel-btn"
               @click="handleCancel(detailOrder)"
             >
               {{ t('procurement.actions.cancelOrder') }}

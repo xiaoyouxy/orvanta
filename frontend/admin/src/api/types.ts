@@ -920,11 +920,24 @@ export interface AdminProductMapping {
 }
 
 // --- ProcurementOrder ---
+export interface AdminProcurementListParams {
+  page?: number
+  page_size?: number
+  id?: number | string
+  connection_id?: number | string
+  status?: string
+  order_no?: string
+  upstream_order_no?: string
+  created_from?: string
+  created_to?: string
+}
+
 export interface AdminProcurementOrder {
   id: number
   connection_id: number
   local_order_id: number
   local_order_no: string
+  action_type?: string
   upstream_order_no?: string
   status: string
   upstream_amount: number
@@ -935,12 +948,14 @@ export interface AdminProcurementOrder {
   retry_count: number
   next_retry_at?: string
   trace_id: string
+  upstream_spec?: Record<string, unknown>
   upstream_payload?: string
   upstream_payload_line_count?: number
+  supports_cancel_order?: boolean
   created_at: string
   updated_at: string
   connection_name?: string
-  connection?: { id: number; name: string; type?: string; base_url?: string }
+  connection?: { id: number; name: string; protocol?: string; type?: string; base_url?: string; exchange_rate?: number }
   upstream_refund_records?: Array<Record<string, unknown>>
   upstream_refunded_amount?: string
   [key: string]: unknown

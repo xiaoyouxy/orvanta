@@ -13,8 +13,11 @@ import {
   STATIC_IP_STATUSES,
   STATIC_IP_STATUS_META,
   buildBindSKUPayload,
+  buildProcurementOrdersRouteLocation,
   buildSaveRenewPlansPayload,
+  buildStaticIPsRouteLocation,
   calculateLocalPricePreview,
+  canCancelProcurementOrder,
   canQueryOrderProcurement,
   flattenStaticProxyAreas,
   formatExpiryRemaining,
@@ -23,10 +26,15 @@ import {
   formatStaticIPRegion,
   getStaticIPStatusMeta,
   getStaticIPCountryName,
+  isAdminStaticIPOrder,
   isConnectionLowBalance,
   isIpdeepProtocol,
+  isStaticIPProcurementOrder,
   isStaticProxyProtocol,
   parseLowBalanceThreshold,
+  parseProcurementOrdersRouteQuery,
+  parseStaticIPsRouteQuery,
+  resolveAdminOrderStaticIPOrderNo,
   resolveConnectionBalance,
   resolveProcurementOrdersViewPermissions,
   resolveStaticIPViewPermissions,
@@ -494,6 +502,7 @@ describe('static IP and procurement RBAC permission gating', () => {
       canViewConnections: true,
       canViewOrders: true,
       canViewUsers: true,
+      canViewProcurementOrders: true,
       canBindSKU: false,
       canSyncInstance: true,
       canResetPassword: true,
@@ -504,6 +513,7 @@ describe('static IP and procurement RBAC permission gating', () => {
     expect(supportProcurement).toEqual({
       canViewConnections: true,
       canViewOrders: true,
+      canViewStaticIPs: true,
       canViewStats: true,
       canRetry: false,
       canCancel: false,
@@ -524,6 +534,7 @@ describe('static IP and procurement RBAC permission gating', () => {
       'GET:/admin/procurement-orders/:id/upstream-payload/download',
       'POST:/admin/procurement-orders/:id/retry',
       'POST:/admin/procurement-orders/:id/cancel',
+      'GET:/admin/static-ips',
       'POST:/admin/static-ips/bindings',
       'PUT:/admin/static-ips/renew-plans',
       'POST:/admin/static-ips/expiry-scan',
@@ -534,6 +545,7 @@ describe('static IP and procurement RBAC permission gating', () => {
       canViewProducts: true,
       canViewOrders: true,
       canViewUsers: true,
+      canViewProcurementOrders: true,
       canBindSKU: true,
       canSaveRenewPlans: true,
       canRunExpiryScan: true,
@@ -542,6 +554,7 @@ describe('static IP and procurement RBAC permission gating', () => {
     expect(integrationProcurement).toEqual({
       canViewConnections: true,
       canViewOrders: true,
+      canViewStaticIPs: true,
       canViewStats: true,
       canRetry: true,
       canCancel: true,
@@ -561,6 +574,7 @@ describe('static IP and procurement RBAC permission gating', () => {
       canViewProducts: true,
       canViewOrders: false,
       canViewUsers: false,
+      canViewProcurementOrders: false,
       canBindSKU: false,
       canReleaseInstance: true,
     })
@@ -573,6 +587,7 @@ describe('static IP and procurement RBAC permission gating', () => {
     ])
     expect(canQueryOrderProcurement((p) => financeStore.hasPermission(p))).toBe(false)
     expect(STATIC_IP_PERMISSIONS.viewProcurementOrders).toBe('GET:/admin/procurement-orders')
+    expect(STATIC_IP_PERMISSIONS.viewStaticIPs).toBe('GET:/admin/static-ips')
   })
 
   it('wires permission guards into StaticIPs, OrderDetailDialog, ProcurementOrders, and StaticIPSupply views', () => {
@@ -647,5 +662,239 @@ describe('static IP and procurement RBAC permission gating', () => {
     expect(supplySource).toContain("authStore.hasPermission('GET:/admin/site-connections')")
     expect(supplySource).toContain('v-if="canViewConnections" v-model="routeFilters.connection_id"')
     expect(supplySource).toContain('v-if="canViewConnections" v-model="syncForm.connection_id"')
+
+    expect(procurementSource).toContain('canCancelProcurement && canCancelProcurementOrder(order)')
+    expect(procurementSource).toContain('canCancelProcurement && canCancelProcurementOrder(detailOrder)')
+    expect(procurementSource).toContain('data-testid="procurement-cancel-btn"')
+    expect(procurementSource).toContain('data-testid="procurement-ipdeep-no-cancel-notice"')
+    expect(procurementSource).toContain('data-testid="procurement-view-static-ips-link"')
+    expect(procurementSource).toContain('permissions.canViewStaticIPs && isStaticIPProcurementOrder(')
+    expect(procurementSource).toContain('parseProcurementOrdersRouteQuery')
+
+    expect(staticIpsSource).toContain('data-testid="static-ip-view-procurement-link"')
+    expect(staticIpsSource).toContain('data-testid="static-ip-active-procurement-filter"')
+    expect(staticIpsSource).toContain('canViewProcurementOrders')
+    expect(staticIpsSource).toContain('parseStaticIPsRouteQuery')
+
+    expect(orderDetailSource).toContain('data-testid="order-detail-view-procurement-link"')
+    expect(orderDetailSource).toContain('data-testid="order-detail-view-static-ips-link"')
+    expect(orderDetailSource).toContain('canViewStaticIPs && isSelectedOrderStaticIP')
+    expect(orderDetailSource).toContain('STATIC_IP_PERMISSIONS.viewStaticIPs')
+  })
+})
+
+describe('canCancelProcurementOrder matrix', () => {
+  const statuses = [
+    'pending',
+    'submitted',
+    'accepted',
+    'failed',
+    'rejected',
+    'fulfilled',
+    'completed',
+    'canceled',
+    'failed_definitive',
+    'partially_refunded',
+    'refunded',
+  ] as const
+
+  it('evaluates ipdeep vs dujiao-next across every procurement status', () => {
+    const expectedDujiao: Record<(typeof statuses)[number], boolean> = {
+      pending: true,
+      submitted: false,
+      accepted: true,
+      failed: true,
+      rejected: true,
+      fulfilled: false,
+      completed: false,
+      canceled: false,
+      failed_definitive: false,
+      partially_refunded: false,
+      refunded: false,
+    }
+    const expectedIPDeep: Record<(typeof statuses)[number], boolean> = {
+      pending: true,
+      submitted: false,
+      accepted: false,
+      failed: true,
+      rejected: true,
+      fulfilled: false,
+      completed: false,
+      canceled: false,
+      failed_definitive: false,
+      partially_refunded: false,
+      refunded: false,
+    }
+
+    for (const status of statuses) {
+      expect(
+        canCancelProcurementOrder({
+          status,
+          supports_cancel_order: true,
+          connection: { protocol: 'dujiao-next' },
+        }),
+        `dujiao-next:${status}`,
+      ).toBe(expectedDujiao[status])
+
+      expect(
+        canCancelProcurementOrder({
+          status,
+          supports_cancel_order: false,
+          connection: { protocol: 'ipdeep' },
+        }),
+        `ipdeep:${status}`,
+      ).toBe(expectedIPDeep[status])
+    }
+  })
+
+  it('handles missing capability flag, protocol fallback, and null inputs safely', () => {
+    expect(canCancelProcurementOrder(null)).toBe(false)
+    expect(canCancelProcurementOrder(undefined)).toBe(false)
+    expect(canCancelProcurementOrder({ status: 'accepted', connection: { protocol: 'IPDEEP' } })).toBe(false)
+    expect(canCancelProcurementOrder({ status: 'accepted', supports_cancel_order: false })).toBe(false)
+    expect(canCancelProcurementOrder({ status: 'accepted', connection: { protocol: 'dujiao-next' } })).toBe(true)
+    expect(canCancelProcurementOrder({ status: 'accepted', supports_cancel_order: true })).toBe(true)
+  })
+})
+
+describe('static IP order detection and cross-page deep-link helpers', () => {
+  it('identifies static IP procurement orders and local orders accurately', () => {
+    expect(isStaticIPProcurementOrder({ connection: { protocol: 'ipdeep' } })).toBe(true)
+    expect(isStaticIPProcurementOrder({ action_type: 'renew' })).toBe(true)
+    expect(isStaticIPProcurementOrder({ action_type: 'change_bandwidth' })).toBe(true)
+    expect(isStaticIPProcurementOrder({ upstream_spec: { setmeal_id: 'm30' } })).toBe(true)
+    expect(isStaticIPProcurementOrder({ connection: { protocol: 'dujiao-next' }, action_type: 'purchase' })).toBe(false)
+
+    expect(
+      isAdminStaticIPOrder(
+        { id: 1, order_no: 'ORD-1', fulfillment: { delivery_data: { schema: 'static_ip_v1' } } as any },
+        null,
+      ),
+    ).toBe(true)
+    expect(
+      isAdminStaticIPOrder(
+        {
+          id: 2,
+          order_no: 'ORD-2',
+          items: [{ sku_snapshot: { spec_values: { proxy_type: 'isp' } } } as any],
+        },
+        null,
+      ),
+    ).toBe(true)
+    expect(
+      isAdminStaticIPOrder(
+        {
+          id: 3,
+          order_no: 'ORD-PARENT',
+          children: [
+            { id: 4, order_no: 'ORD-CHILD-IP', items: [{ sku_snapshot: { action: 'renew' } } as any] } as any,
+          ],
+        },
+        null,
+      ),
+    ).toBe(true)
+    expect(
+      resolveAdminOrderStaticIPOrderNo(
+        {
+          id: 3,
+          order_no: 'ORD-PARENT',
+          children: [
+            { id: 4, order_no: 'ORD-CHILD-IP', items: [{ sku_snapshot: { action: 'renew' } } as any] } as any,
+          ],
+        },
+        null,
+      ),
+    ).toBe('ORD-CHILD-IP')
+    expect(isAdminStaticIPOrder({ id: 5, order_no: 'ORD-NORMAL', items: [] }, null)).toBe(false)
+  })
+
+  it('normalizes procurement orders and static IPs route queries cleanly', () => {
+    expect(
+      parseProcurementOrdersRouteQuery({
+        id: ' 42 ',
+        order_no: ' ORD-100 ',
+        upstream_order_no: ' UP-200 ',
+        connection_id: '7',
+        status: 'Accepted',
+      }),
+    ).toEqual({
+      id: '42',
+      order_no: 'ORD-100',
+      upstream_order_no: 'UP-200',
+      connection_id: '7',
+      status: 'accepted',
+    })
+
+    expect(
+      parseProcurementOrdersRouteQuery({
+        id: '0',
+        connection_id: 'abc',
+        status: 'not_a_status',
+      }),
+    ).toEqual({
+      id: '',
+      order_no: '',
+      upstream_order_no: '',
+      connection_id: '__all__',
+      status: '__all__',
+    })
+
+    expect(
+      parseStaticIPsRouteQuery({
+        order_no: ' ORD-9 ',
+        order_id: '15',
+        procurement_order_id: '88',
+        upstream_order_no: ' IPD-99 ',
+        user_id: '3',
+        user_email: ' buyer@example.com ',
+        country_code: ' jp ',
+        keyword: ' 1.2.3.4 ',
+        status: 'active',
+        connection_id: '4',
+      }),
+    ).toEqual({
+      status: 'active',
+      connection_id: '4',
+      order_no: 'ORD-9',
+      order_id: '15',
+      procurement_order_id: '88',
+      upstream_order_no: 'IPD-99',
+      user_id: '3',
+      user_email: 'buyer@example.com',
+      country_code: 'JP',
+      exit_ip: '',
+      keyword: '1.2.3.4',
+    })
+
+    expect(parseStaticIPsRouteQuery({ procurement_order_id: '-5', order_id: 'abc', user_id: '0' })).toMatchObject({
+      procurement_order_id: '',
+      order_id: '',
+      user_id: '',
+      status: '__all__',
+      connection_id: '__all__',
+    })
+  })
+
+  it('builds router locations without /admin prefix', () => {
+    expect(buildProcurementOrdersRouteLocation({ id: 99, upstream_order_no: 'UP-1', order_no: 'ORD-1' })).toEqual({
+      path: '/procurement-orders',
+      query: { id: '99' },
+    })
+    expect(buildProcurementOrdersRouteLocation({ id: 0, upstream_order_no: ' UP-1 ', order_no: 'ORD-1' })).toEqual({
+      path: '/procurement-orders',
+      query: { upstream_order_no: 'UP-1' },
+    })
+    expect(buildProcurementOrdersRouteLocation({ order_no: ' ORD-1 ' })).toEqual({
+      path: '/procurement-orders',
+      query: { order_no: 'ORD-1' },
+    })
+    expect(buildStaticIPsRouteLocation({ procurement_order_id: 77 })).toEqual({
+      path: '/static-ips',
+      query: { procurement_order_id: '77' },
+    })
+    expect(buildStaticIPsRouteLocation({ order_no: ' ORD-77 ' })).toEqual({
+      path: '/static-ips',
+      query: { order_no: 'ORD-77' },
+    })
   })
 })

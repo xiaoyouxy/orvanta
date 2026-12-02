@@ -25,6 +25,7 @@ func AllowsManualFulfillment(status string) bool {
 }
 
 type ListFilter struct {
+	ID              uint
 	ConnectionID    uint
 	Status          string
 	LocalOrderNo    string

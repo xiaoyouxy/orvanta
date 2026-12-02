@@ -38,6 +38,11 @@ func (h *AdminHandler) GetProcurementOrders(c *gin.Context) {
 	page, pageSize := ginutil.ParsePagination(c)
 
 	filter := procurementcontract.ListFilter{Page: page, PageSize: pageSize}
+	if rawID := strings.TrimSpace(c.Query("id")); rawID != "" {
+		if id, err := ginutil.ParseQueryUint(rawID, false); err == nil {
+			filter.ID = id
+		}
+	}
 	if connID := strings.TrimSpace(c.Query("connection_id")); connID != "" {
 		if id, err := ginutil.ParseQueryUint(connID, false); err == nil {
 			filter.ConnectionID = id
@@ -78,6 +83,11 @@ func (h *AdminHandler) GetProcurementOrderStats(c *gin.Context) {
 	}
 
 	filter := procurementcontract.ListFilter{}
+	if rawID := strings.TrimSpace(c.Query("id")); rawID != "" {
+		if id, err := ginutil.ParseQueryUint(rawID, false); err == nil {
+			filter.ID = id
+		}
+	}
 	if connID := strings.TrimSpace(c.Query("connection_id")); connID != "" {
 		if id, err := ginutil.ParseQueryUint(connID, false); err == nil {
 			filter.ConnectionID = id

@@ -1,4 +1,7 @@
 import type {
+  AdminOrder,
+  AdminOrderItem,
+  AdminProcurementOrder,
   AdminSiteConnection,
   AdminSiteConnectionPingResult,
   AdminStaticIPBindSKUPayload,
@@ -605,6 +608,7 @@ export const STATIC_IP_PERMISSIONS = {
   viewProducts: 'GET:/admin/products',
   viewOrders: 'GET:/admin/orders',
   viewUserDetail: 'GET:/admin/users/:id',
+  viewStaticIPs: 'GET:/admin/static-ips',
   viewProcurementOrders: 'GET:/admin/procurement-orders',
   viewProcurementStats: 'GET:/admin/procurement-orders/stats',
   retryProcurementOrder: 'POST:/admin/procurement-orders/:id/retry',
@@ -625,6 +629,7 @@ export interface StaticIPViewPermissions {
   canViewProducts: boolean
   canViewOrders: boolean
   canViewUsers: boolean
+  canViewProcurementOrders: boolean
   canBindSKU: boolean
   canSaveRenewPlans: boolean
   canSyncInstance: boolean
@@ -642,6 +647,7 @@ export const resolveStaticIPViewPermissions = (
     canViewProducts,
     canViewOrders: hasPermission(STATIC_IP_PERMISSIONS.viewOrders),
     canViewUsers: hasPermission(STATIC_IP_PERMISSIONS.viewUserDetail),
+    canViewProcurementOrders: hasPermission(STATIC_IP_PERMISSIONS.viewProcurementOrders),
     canBindSKU: hasPermission(STATIC_IP_PERMISSIONS.bindSKU) && canViewProducts,
     canSaveRenewPlans: hasPermission(STATIC_IP_PERMISSIONS.saveRenewPlans),
     canSyncInstance: hasPermission(STATIC_IP_PERMISSIONS.syncInstance),
@@ -654,6 +660,7 @@ export const resolveStaticIPViewPermissions = (
 export interface ProcurementOrdersViewPermissions {
   canViewConnections: boolean
   canViewOrders: boolean
+  canViewStaticIPs: boolean
   canViewStats: boolean
   canRetry: boolean
   canCancel: boolean
@@ -665,6 +672,7 @@ export const resolveProcurementOrdersViewPermissions = (
 ): ProcurementOrdersViewPermissions => ({
   canViewConnections: hasPermission(STATIC_IP_PERMISSIONS.viewConnections),
   canViewOrders: hasPermission(STATIC_IP_PERMISSIONS.viewOrders),
+  canViewStaticIPs: hasPermission(STATIC_IP_PERMISSIONS.viewStaticIPs),
   canViewStats: hasPermission(STATIC_IP_PERMISSIONS.viewProcurementStats),
   canRetry: hasPermission(STATIC_IP_PERMISSIONS.retryProcurementOrder),
   canCancel: hasPermission(STATIC_IP_PERMISSIONS.cancelProcurementOrder),
@@ -673,3 +681,258 @@ export const resolveProcurementOrdersViewPermissions = (
 
 export const canQueryOrderProcurement = (hasPermission: PermissionChecker): boolean =>
   hasPermission(STATIC_IP_PERMISSIONS.viewProcurementOrders)
+
+export interface ProcurementOrderCancelSubject {
+  status?: string | null
+  supports_cancel_order?: boolean | null
+  connection?: { protocol?: string | null } | null
+}
+
+export const canCancelProcurementOrder = (
+  order: ProcurementOrderCancelSubject | null | undefined,
+): boolean => {
+  if (!order) return false
+  const status = String(order.status || '').trim().toLowerCase()
+  switch (status) {
+    case 'pending':
+    case 'failed':
+    case 'rejected':
+      return true
+    case 'accepted':
+      if (order.supports_cancel_order === false) return false
+      if (isIpdeepProtocol(order.connection?.protocol ?? undefined)) return false
+      return true
+    case 'submitted':
+    default:
+      return false
+  }
+}
+
+export interface ProcurementOrderStaticIPSubject {
+  action_type?: string | null
+  connection?: { protocol?: string | null } | null
+  upstream_spec?: Record<string, unknown> | null
+}
+
+export const isStaticIPProcurementOrder = (
+  order: ProcurementOrderStaticIPSubject | null | undefined,
+): boolean => {
+  if (!order) return false
+  if (isStaticProxyProtocol(order.connection?.protocol ?? undefined)) return true
+  const actionType = String(order.action_type || '').trim().toLowerCase()
+  if (actionType === 'renew' || actionType === 'change_bandwidth') return true
+  const spec = order.upstream_spec
+  if (spec && typeof spec === 'object') {
+    if (
+      spec.proxy_type
+      || spec.area_code
+      || spec.setmeal_id
+      || spec.external_instance_ids
+      || spec.target_mbps
+      || spec.provider_plan_id
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+const isStaticIPFulfillmentPayload = (fulfillment: { delivery_data?: Record<string, unknown> } | null | undefined): boolean => {
+  if (!fulfillment?.delivery_data || typeof fulfillment.delivery_data !== 'object') return false
+  return String(fulfillment.delivery_data.schema || '').trim() === 'static_ip_v1'
+}
+
+const isStaticIPAdminOrderItem = (item: Pick<AdminOrderItem, 'sku_snapshot'> | null | undefined): boolean => {
+  const snapshot = item?.sku_snapshot
+  if (!snapshot || typeof snapshot !== 'object') return false
+  const action = String(snapshot.action || '').trim().toLowerCase()
+  if (action === 'renew' || action === 'change_bandwidth') return true
+  if (snapshot.instance_id && snapshot.next_spec_key) return true
+  if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
+  const specValues = snapshot.spec_values
+  if (!specValues || typeof specValues !== 'object') return false
+  const specRecord = specValues as Record<string, unknown>
+  if (specRecord.renew_spec_key || specRecord.proxy_type || specRecord.area_code) return true
+  return Boolean(specRecord.country_code && specRecord.city_code && specRecord.duration_days)
+}
+
+const isSingleAdminOrderStaticIP = (order: Partial<AdminOrder> | null | undefined): boolean => {
+  if (!order) return false
+  if (isStaticIPFulfillmentPayload(order.fulfillment)) return true
+  const procAction = String(order.procurement?.action_type || '').trim().toLowerCase()
+  if (procAction === 'renew' || procAction === 'change_bandwidth') return true
+  if (Array.isArray(order.items) && order.items.some(isStaticIPAdminOrderItem)) return true
+  return false
+}
+
+export const isAdminStaticIPOrder = (
+  order: Partial<AdminOrder> | null | undefined,
+  procurementOrder?: Partial<AdminProcurementOrder> | null,
+): boolean => {
+  if (isStaticIPProcurementOrder(procurementOrder)) return true
+  if (!order) return false
+  if (isSingleAdminOrderStaticIP(order)) return true
+  if (Array.isArray(order.children) && order.children.some((child) => isSingleAdminOrderStaticIP(child))) {
+    return true
+  }
+  return false
+}
+
+export const resolveAdminOrderStaticIPOrderNo = (
+  order: Partial<AdminOrder> | null | undefined,
+  procurementOrder?: Partial<AdminProcurementOrder> | null,
+): string => {
+  if (!order) return ''
+  if (isStaticIPProcurementOrder(procurementOrder) || isSingleAdminOrderStaticIP(order)) {
+    return String(order.order_no || '').trim()
+  }
+  if (Array.isArray(order.children)) {
+    const matchedChild = order.children.find((child) => isSingleAdminOrderStaticIP(child) && String(child.order_no || '').trim())
+    if (matchedChild?.order_no) {
+      return String(matchedChild.order_no).trim()
+    }
+  }
+  return String(order.order_no || '').trim()
+}
+
+export const PROCUREMENT_ORDER_STATUSES = [
+  'pending',
+  'submitted',
+  'accepted',
+  'rejected',
+  'failed',
+  'failed_definitive',
+  'partially_refunded',
+  'fulfilled',
+  'completed',
+  'refunded',
+  'canceled',
+] as const
+
+const PROCUREMENT_STATUS_SET = new Set<string>(PROCUREMENT_ORDER_STATUSES)
+const STATIC_IP_STATUS_SET = new Set<string>(STATIC_IP_STATUSES)
+
+export type RouteQueryRecord = Record<string, unknown>
+
+const readQueryString = (value: unknown): string => {
+  if (Array.isArray(value)) {
+    return readQueryString(value[0])
+  }
+  if (value === null || value === undefined) return ''
+  return String(value).trim()
+}
+
+const readPositiveIntQueryString = (value: unknown): string => {
+  const raw = readQueryString(value)
+  if (!/^\d+$/.test(raw)) return ''
+  const num = Number(raw)
+  return Number.isSafeInteger(num) && num > 0 ? String(num) : ''
+}
+
+export interface NormalizedProcurementOrdersQuery {
+  id: string
+  order_no: string
+  upstream_order_no: string
+  connection_id: string
+  status: string
+}
+
+export const parseProcurementOrdersRouteQuery = (
+  query: RouteQueryRecord | null | undefined,
+): NormalizedProcurementOrdersQuery => {
+  const source = query || {}
+  const rawStatus = readQueryString(source.status).toLowerCase()
+  const connectionId = readPositiveIntQueryString(source.connection_id)
+  return {
+    id: readPositiveIntQueryString(source.id),
+    order_no: readQueryString(source.order_no),
+    upstream_order_no: readQueryString(source.upstream_order_no),
+    connection_id: connectionId || '__all__',
+    status: PROCUREMENT_STATUS_SET.has(rawStatus) ? rawStatus : '__all__',
+  }
+}
+
+export interface NormalizedStaticIPsQuery {
+  status: string
+  connection_id: string
+  order_no: string
+  order_id: string
+  procurement_order_id: string
+  upstream_order_no: string
+  user_id: string
+  user_email: string
+  country_code: string
+  exit_ip: string
+  keyword: string
+}
+
+export const parseStaticIPsRouteQuery = (
+  query: RouteQueryRecord | null | undefined,
+): NormalizedStaticIPsQuery => {
+  const source = query || {}
+  const rawStatus = readQueryString(source.status).toLowerCase()
+  const connectionId = readPositiveIntQueryString(source.connection_id)
+  return {
+    status: STATIC_IP_STATUS_SET.has(rawStatus) ? rawStatus : '__all__',
+    connection_id: connectionId || '__all__',
+    order_no: readQueryString(source.order_no),
+    order_id: readPositiveIntQueryString(source.order_id),
+    procurement_order_id: readPositiveIntQueryString(source.procurement_order_id),
+    upstream_order_no: readQueryString(source.upstream_order_no),
+    user_id: readPositiveIntQueryString(source.user_id),
+    user_email: readQueryString(source.user_email),
+    country_code: readQueryString(source.country_code).toUpperCase(),
+    exit_ip: readQueryString(source.exit_ip),
+    keyword: readQueryString(source.keyword),
+  }
+}
+
+export interface ProcurementOrderRouteTarget {
+  id?: number | string | null
+  order_no?: string | null
+  upstream_order_no?: string | null
+}
+
+export const buildProcurementOrdersRouteLocation = (
+  target: ProcurementOrderRouteTarget,
+): { path: '/procurement-orders'; query: Record<string, string> } => {
+  const query: Record<string, string> = {}
+  const id = readPositiveIntQueryString(target.id)
+  const upstreamOrderNo = readQueryString(target.upstream_order_no)
+  const orderNo = readQueryString(target.order_no)
+  if (id) {
+    query.id = id
+  } else if (upstreamOrderNo) {
+    query.upstream_order_no = upstreamOrderNo
+  } else if (orderNo) {
+    query.order_no = orderNo
+  }
+  return { path: '/procurement-orders', query }
+}
+
+export interface StaticIPsRouteTarget {
+  procurement_order_id?: number | string | null
+  order_no?: string | null
+  order_id?: number | string | null
+  upstream_order_no?: string | null
+}
+
+export const buildStaticIPsRouteLocation = (
+  target: StaticIPsRouteTarget,
+): { path: '/static-ips'; query: Record<string, string> } => {
+  const query: Record<string, string> = {}
+  const procurementOrderId = readPositiveIntQueryString(target.procurement_order_id)
+  const orderNo = readQueryString(target.order_no)
+  const orderId = readPositiveIntQueryString(target.order_id)
+  const upstreamOrderNo = readQueryString(target.upstream_order_no)
+  if (procurementOrderId) {
+    query.procurement_order_id = procurementOrderId
+  } else if (orderNo) {
+    query.order_no = orderNo
+  } else if (orderId) {
+    query.order_id = orderId
+  } else if (upstreamOrderNo) {
+    query.upstream_order_no = upstreamOrderNo
+  }
+  return { path: '/static-ips', query }
+}

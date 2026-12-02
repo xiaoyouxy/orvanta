@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, Ban, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
@@ -35,6 +35,7 @@ import {
   STATIC_IP_CAPABILITY_ITEMS,
   STATIC_IP_STATUSES,
   buildBindSKUPayload,
+  buildProcurementOrdersRouteLocation,
   buildSaveRenewPlansPayload,
   calculateLocalPricePreview,
   createEmptyRenewPlanDraft,
@@ -45,6 +46,7 @@ import {
   formatStaticIPRegion,
   getStaticIPStatusMeta,
   isStaticProxyProtocol,
+  parseStaticIPsRouteQuery,
   resolveStaticIPViewPermissions,
   type StaticIPRenewPlanDraft,
 } from '@/utils/staticIp'
@@ -62,6 +64,8 @@ const DETAIL_BOOLEAN_CAPABILITY_ITEMS = [
 ] as const
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const authStore = useAdminAuthStore()
 
 const viewPermissions = computed(() =>
@@ -71,6 +75,7 @@ const canViewConnections = computed(() => viewPermissions.value.canViewConnectio
 const canViewProducts = computed(() => viewPermissions.value.canViewProducts)
 const canViewOrders = computed(() => viewPermissions.value.canViewOrders)
 const canViewUsers = computed(() => viewPermissions.value.canViewUsers)
+const canViewProcurementOrders = computed(() => viewPermissions.value.canViewProcurementOrders)
 const canBindSKU = computed(() => viewPermissions.value.canBindSKU)
 const canSaveRenewPlans = computed(() => viewPermissions.value.canSaveRenewPlans)
 const canSyncInstance = computed(() => viewPermissions.value.canSyncInstance)
@@ -102,6 +107,9 @@ const filters = reactive({
   status: ALL_VALUE,
   connection_id: ALL_VALUE,
   order_no: '',
+  order_id: '',
+  procurement_order_id: '',
+  user_id: '',
   user_email: '',
   upstream_order_no: '',
   country_code: '',
@@ -146,6 +154,9 @@ const fetchInstances = async (page = 1) => {
     if (filters.status !== ALL_VALUE) params.status = filters.status
     if (filters.connection_id !== ALL_VALUE) params.connection_id = Number(filters.connection_id)
     if (filters.order_no.trim()) params.order_no = filters.order_no.trim()
+    if (filters.order_id) params.order_id = Number(filters.order_id)
+    if (filters.procurement_order_id) params.procurement_order_id = Number(filters.procurement_order_id)
+    if (filters.user_id) params.user_id = Number(filters.user_id)
     if (filters.user_email.trim()) params.user_email = filters.user_email.trim()
     if (filters.upstream_order_no.trim()) params.upstream_order_no = filters.upstream_order_no.trim()
     if (filters.country_code.trim()) params.country_code = filters.country_code.trim().toUpperCase()
@@ -168,19 +179,64 @@ const fetchInstances = async (page = 1) => {
   }
 }
 
+const applyRouteQuery = (query: Record<string, unknown>): boolean => {
+  const normalized = parseStaticIPsRouteQuery(query)
+  const changed = (
+    filters.status !== normalized.status
+    || filters.connection_id !== normalized.connection_id
+    || filters.order_no !== normalized.order_no
+    || filters.order_id !== normalized.order_id
+    || filters.procurement_order_id !== normalized.procurement_order_id
+    || filters.user_id !== normalized.user_id
+    || filters.user_email !== normalized.user_email
+    || filters.upstream_order_no !== normalized.upstream_order_no
+    || filters.country_code !== normalized.country_code
+    || filters.exit_ip !== normalized.exit_ip
+    || filters.keyword !== normalized.keyword
+  )
+  filters.status = normalized.status
+  filters.connection_id = normalized.connection_id
+  filters.order_no = normalized.order_no
+  filters.order_id = normalized.order_id
+  filters.procurement_order_id = normalized.procurement_order_id
+  filters.user_id = normalized.user_id
+  filters.user_email = normalized.user_email
+  filters.upstream_order_no = normalized.upstream_order_no
+  filters.country_code = normalized.country_code
+  filters.exit_ip = normalized.exit_ip
+  filters.keyword = normalized.keyword
+  return changed
+}
+
+const clearScopedFilter = async (field: 'procurement_order_id' | 'order_id' | 'user_id') => {
+  filters[field] = ''
+  if (route.query[field] !== undefined) {
+    const nextQuery = { ...route.query }
+    delete nextQuery[field]
+    await router.replace({ query: nextQuery })
+  }
+  fetchInstances(1)
+}
+
 const handleSearch = () => {
   fetchInstances(1)
 }
 
-const handleResetFilters = () => {
+const handleResetFilters = async () => {
   filters.status = ALL_VALUE
   filters.connection_id = ALL_VALUE
   filters.order_no = ''
+  filters.order_id = ''
+  filters.procurement_order_id = ''
+  filters.user_id = ''
   filters.user_email = ''
   filters.upstream_order_no = ''
   filters.country_code = ''
   filters.exit_ip = ''
   filters.keyword = ''
+  if (Object.keys(route.query).length > 0) {
+    await router.replace({ query: {} })
+  }
   fetchInstances(1)
 }
 
@@ -931,7 +987,16 @@ const formatSkuOptionLabel = (sku: AdminProductSKU) => {
   return specPairs ? `${code} (${specPairs}) · ${sku.price_amount}` : `${code} · ${sku.price_amount}`
 }
 
+watch(
+  () => route.query,
+  (nextQuery) => {
+    if (!applyRouteQuery(nextQuery as Record<string, unknown>)) return
+    fetchInstances(1)
+  },
+)
+
 onMounted(async () => {
+  applyRouteQuery(route.query as Record<string, unknown>)
   const tasks: Promise<unknown>[] = [fetchInstances(1)]
   if (canViewConnections.value) {
     tasks.unshift(fetchConnections())
@@ -1085,6 +1150,56 @@ onMounted(async () => {
       <datalist id="static-ip-country-code-options">
         <option v-for="code in COUNTRY_CODE_OPTIONS" :key="code" :value="code" />
       </datalist>
+      <div
+        v-if="filters.procurement_order_id || filters.order_id || filters.user_id"
+        class="mt-3 flex flex-wrap items-center gap-2 border-t border-border/60 pt-3"
+      >
+        <span
+          v-if="filters.procurement_order_id"
+          class="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-medium text-primary"
+          data-testid="static-ip-active-procurement-filter"
+        >
+          <span>{{ t('staticIps.filters.activeProcurementOrderId', { id: filters.procurement_order_id }) }}</span>
+          <button
+            type="button"
+            class="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :aria-label="t('staticIps.filters.clearFilter')"
+            @click="clearScopedFilter('procurement_order_id')"
+          >
+            ×
+          </button>
+        </span>
+        <span
+          v-if="filters.order_id"
+          class="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-medium text-primary"
+          data-testid="static-ip-active-order-id-filter"
+        >
+          <span>{{ t('staticIps.filters.activeOrderId', { id: filters.order_id }) }}</span>
+          <button
+            type="button"
+            class="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :aria-label="t('staticIps.filters.clearFilter')"
+            @click="clearScopedFilter('order_id')"
+          >
+            ×
+          </button>
+        </span>
+        <span
+          v-if="filters.user_id"
+          class="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-medium text-primary"
+          data-testid="static-ip-active-user-id-filter"
+        >
+          <span>{{ t('staticIps.filters.activeUserId', { id: filters.user_id }) }}</span>
+          <button
+            type="button"
+            class="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :aria-label="t('staticIps.filters.clearFilter')"
+            @click="clearScopedFilter('user_id')"
+          >
+            ×
+          </button>
+        </span>
+      </div>
     </search>
 
     <div class="overflow-x-auto rounded-xl border border-border bg-card">
@@ -1136,6 +1251,18 @@ onMounted(async () => {
                 data-testid="admin-static-ip-upstream-order-no"
               >
                 {{ item.upstream_order_no }}
+              </div>
+              <div
+                v-if="(item.procurement_order_id > 0 || item.upstream_order_no) && canViewProcurementOrders"
+                class="mt-0.5"
+              >
+                <RouterLink
+                  :to="buildProcurementOrdersRouteLocation({ id: item.procurement_order_id, upstream_order_no: item.upstream_order_no, order_no: item.order_no })"
+                  class="font-sans text-[11px] text-primary hover:underline"
+                  data-testid="static-ip-view-procurement-link"
+                >
+                  {{ item.procurement_order_id > 0 ? t('staticIps.viewProcurementWithId', { id: item.procurement_order_id }) : t('staticIps.viewProcurement') }}
+                </RouterLink>
               </div>
             </TableCell>
             <TableCell class="px-4 py-3 text-xs">
@@ -1392,7 +1519,17 @@ onMounted(async () => {
                 </div>
                 <div v-else class="text-muted-foreground">-</div>
                 <div class="font-mono text-muted-foreground">
-                  {{ t('staticIps.detailDialog.procurementOrderId') }}: #{{ detailInstance.procurement_order_id }}
+                  {{ t('staticIps.detailDialog.procurementOrderId') }}:
+                  <RouterLink
+                    v-if="(detailInstance.procurement_order_id > 0 || detailInstance.upstream_order_no) && canViewProcurementOrders"
+                    :to="buildProcurementOrdersRouteLocation({ id: detailInstance.procurement_order_id, upstream_order_no: detailInstance.upstream_order_no, order_no: detailInstance.order_no })"
+                    class="text-primary hover:underline"
+                    data-testid="static-ip-view-procurement-link"
+                    @click="showDetailDialog = false"
+                  >
+                    {{ detailInstance.procurement_order_id > 0 ? `#${detailInstance.procurement_order_id}` : detailInstance.upstream_order_no }}
+                  </RouterLink>
+                  <span v-else>{{ detailInstance.procurement_order_id > 0 ? `#${detailInstance.procurement_order_id}` : '-' }}</span>
                 </div>
               </div>
             </div>

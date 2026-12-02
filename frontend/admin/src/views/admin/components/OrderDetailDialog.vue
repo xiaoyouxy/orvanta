@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, Package } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
@@ -34,7 +35,14 @@ import {
   procurementStatusLabel,
 } from '@/utils/orderFulfillment'
 import { useAdminAuthStore } from '@/stores/auth'
-import { canQueryOrderProcurement } from '@/utils/staticIp'
+import {
+  STATIC_IP_PERMISSIONS,
+  buildProcurementOrdersRouteLocation,
+  buildStaticIPsRouteLocation,
+  canQueryOrderProcurement,
+  isAdminStaticIPOrder,
+  resolveAdminOrderStaticIPOrderNo,
+} from '@/utils/staticIp'
 
 const props = defineProps<{
   modelValue: boolean
@@ -64,11 +72,14 @@ const canViewProducts = computed(() => authStore.hasPermission('GET:/admin/produ
 const canViewCoupons = computed(() => authStore.hasPermission('GET:/admin/coupons'))
 const canViewPromotions = computed(() => authStore.hasPermission('GET:/admin/promotions'))
 const canViewPayments = computed(() => authStore.hasPermission('GET:/admin/payments'))
+const canViewStaticIPs = computed(() => authStore.hasPermission(STATIC_IP_PERMISSIONS.viewStaticIPs))
 
 const detailLoading = ref(false)
 const detailError = ref('')
 const selectedOrder = ref<AdminOrder | null>(null)
 const procurementOrder = ref<AdminProcurementOrder | null | undefined>(null)
+const isSelectedOrderStaticIP = computed(() => isAdminStaticIPOrder(selectedOrder.value, procurementOrder.value))
+const staticIPTargetOrderNo = computed(() => resolveAdminOrderStaticIPOrderNo(selectedOrder.value, procurementOrder.value))
 
 const refundSubmitting = ref(false)
 const refundError = ref('')
@@ -689,7 +700,18 @@ watch(
             </Card>
             <Card class="min-w-0 rounded-lg border-border bg-background shadow-none">
               <CardContent class="p-3">
-                <div class="text-xs text-muted-foreground">{{ t('admin.orders.detailOrderNo') }}</div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="text-xs text-muted-foreground">{{ t('admin.orders.detailOrderNo') }}</div>
+                  <RouterLink
+                    v-if="canViewStaticIPs && isSelectedOrderStaticIP && staticIPTargetOrderNo"
+                    :to="buildStaticIPsRouteLocation({ order_no: staticIPTargetOrderNo })"
+                    class="text-xs font-medium text-primary underline-offset-4 hover:underline"
+                    data-testid="order-detail-view-static-ips-link"
+                    @click="handleClose"
+                  >
+                    {{ t('orderDetail.viewStaticIps') }}
+                  </RouterLink>
+                </div>
                 <div class="mt-1 break-all font-mono text-foreground">{{ selectedOrder.order_no }}</div>
               </CardContent>
             </Card>
@@ -1132,7 +1154,16 @@ watch(
             <div class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
               <div>
                 <span class="text-xs text-muted-foreground">{{ t('procurement.columns.id') }}:</span>
-                <span class="ml-1 font-mono">{{ procurementOrder.id }}</span>
+                <RouterLink
+                  v-if="canQueryProcurementOrders"
+                  :to="buildProcurementOrdersRouteLocation({ id: procurementOrder.id, upstream_order_no: procurementOrder.upstream_order_no, order_no: selectedOrder.order_no })"
+                  class="ml-1 font-mono text-primary underline-offset-4 hover:underline"
+                  data-testid="order-detail-view-procurement-link"
+                  @click="handleClose"
+                >
+                  #{{ procurementOrder.id }}
+                </RouterLink>
+                <span v-else class="ml-1 font-mono">#{{ procurementOrder.id }}</span>
               </div>
               <div>
                 <span class="text-xs text-muted-foreground">{{ t('procurement.columns.status') }}:</span>
@@ -1156,7 +1187,16 @@ watch(
               </div>
               <div>
                 <span class="text-xs text-muted-foreground">{{ t('procurement.columns.upstreamOrderNo') }}:</span>
-                <span class="ml-1 break-all font-mono">{{ procurementOrder.upstream_order_no || '-' }}</span>
+                <RouterLink
+                  v-if="procurementOrder.upstream_order_no && canQueryProcurementOrders"
+                  :to="buildProcurementOrdersRouteLocation({ upstream_order_no: procurementOrder.upstream_order_no })"
+                  class="ml-1 break-all font-mono text-primary underline-offset-4 hover:underline"
+                  data-testid="order-detail-view-procurement-upstream-link"
+                  @click="handleClose"
+                >
+                  {{ procurementOrder.upstream_order_no }}
+                </RouterLink>
+                <span v-else class="ml-1 break-all font-mono">{{ procurementOrder.upstream_order_no || '-' }}</span>
               </div>
               <div>
                 <span class="text-xs text-muted-foreground">{{ t('procurement.columns.upstreamAmount') }}:</span>

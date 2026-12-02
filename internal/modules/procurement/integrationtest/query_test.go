@@ -3,6 +3,7 @@ package procurement_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,9 +15,11 @@ import (
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	procurementgormstore "github.com/dujiao-next/internal/modules/procurement/infrastructure/gormstore"
+	procurementhttp "github.com/dujiao-next/internal/modules/procurement/transport/http"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
 	"github.com/dujiao-next/internal/shared/money"
 
+	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 )
 
@@ -529,5 +532,120 @@ func TestProcurementStoreListByLocalOrderIDs(t *testing.T) {
 		if row.LocalOrder != nil {
 			t.Fatalf("expected LocalOrder not to be attached, got %+v", row.LocalOrder)
 		}
+	}
+}
+
+func TestProcurementAdminHTTP_SupportsCancelOrderAndFilters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupProcurementTestDB(t)
+	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+
+	dujiaoConn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:      "dujiao-upstream",
+		BaseURL:   "https://dujiao.example.com",
+		ApiKey:    "dj-key",
+		ApiSecret: "dj-secret",
+		Protocol:  constants.ConnectionProtocolDujiaoNext,
+	})
+	if err != nil {
+		t.Fatalf("create dujiao connection: %v", err)
+	}
+	ipdeepConn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:         "ipdeep-upstream",
+		BaseURL:      "https://openapi.ipdeep.com",
+		ApiKey:       "ipd-key",
+		ApiSecret:    "ipd-secret",
+		Protocol:     constants.ConnectionProtocolIPDeep,
+		ExchangeRate: 7.2,
+	})
+	if err != nil {
+		t.Fatalf("create ipdeep connection: %v", err)
+	}
+
+	djLocal := createProcTestOrder(t, db, "ORD-DJ-001", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+	ipdLocal := createProcTestOrder(t, db, "ORD-IPD-001", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+
+	djProc := createTestProcurementOrder(t, db, dujiaoConn.ID, djLocal.ID, djLocal.OrderNo, constants.ProcurementStatusAccepted)
+	if err := db.Model(&procurementdomain.Order{}).Where("id = ?", djProc.ID).Update("upstream_order_no", "DJ-UP-202601").Error; err != nil {
+		t.Fatalf("update djProc upstream_order_no: %v", err)
+	}
+	ipdProc := createTestProcurementOrder(t, db, ipdeepConn.ID, ipdLocal.ID, ipdLocal.OrderNo, constants.ProcurementStatusAccepted)
+	if err := db.Model(&procurementdomain.Order{}).Where("id = ?", ipdProc.ID).Update("upstream_order_no", "IPD-UP-998877").Error; err != nil {
+		t.Fatalf("update ipdProc upstream_order_no: %v", err)
+	}
+
+	svc := newTestProcurementService(db, connSvc)
+	handler := procurementhttp.NewAdminHandler(svc)
+	router := gin.New()
+	procurementhttp.RegisterAdminRoutes(router.Group("/api/v1/admin"), handler)
+
+	doGet := func(target string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", target, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %s body: %v", target, err)
+		}
+		return body
+	}
+
+	listResp := doGet("/api/v1/admin/procurement-orders?page=1&page_size=20")
+	rawItems, ok := listResp["data"].([]any)
+	if !ok || len(rawItems) != 2 {
+		t.Fatalf("expected 2 items from list, got %#v", listResp["data"])
+	}
+	byID := make(map[uint]map[string]any, len(rawItems))
+	for _, raw := range rawItems {
+		item := raw.(map[string]any)
+		byID[uint(item["id"].(float64))] = item
+	}
+
+	djVal, djHas := byID[djProc.ID]["supports_cancel_order"]
+	if !djHas || djVal != true {
+		t.Fatalf("list dujiao-next supports_cancel_order = (%v, exists=%v), want true", djVal, djHas)
+	}
+	ipdVal, ipdHas := byID[ipdProc.ID]["supports_cancel_order"]
+	if !ipdHas || ipdVal != false {
+		t.Fatalf("list ipdeep supports_cancel_order = (%v, exists=%v), want false", ipdVal, ipdHas)
+	}
+
+	djDetail := doGet(fmt.Sprintf("/api/v1/admin/procurement-orders/%d", djProc.ID))["data"].(map[string]any)
+	if val, exists := djDetail["supports_cancel_order"]; !exists || val != true {
+		t.Fatalf("detail dujiao-next supports_cancel_order = (%v, exists=%v), want true", val, exists)
+	}
+	ipdDetail := doGet(fmt.Sprintf("/api/v1/admin/procurement-orders/%d", ipdProc.ID))["data"].(map[string]any)
+	if val, exists := ipdDetail["supports_cancel_order"]; !exists || val != false {
+		t.Fatalf("detail ipdeep supports_cancel_order = (%v, exists=%v), want false", val, exists)
+	}
+
+	byIDResp := doGet(fmt.Sprintf("/api/v1/admin/procurement-orders?id=%d", ipdProc.ID))["data"].([]any)
+	if len(byIDResp) != 1 || uint(byIDResp[0].(map[string]any)["id"].(float64)) != ipdProc.ID {
+		t.Fatalf("filter by id=%d returned %#v", ipdProc.ID, byIDResp)
+	}
+
+	byUpResp := doGet("/api/v1/admin/procurement-orders?upstream_order_no=ipd-up-9988")
+	byUpItems := byUpResp["data"].([]any)
+	if len(byUpItems) != 1 || uint(byUpItems[0].(map[string]any)["id"].(float64)) != ipdProc.ID {
+		t.Fatalf("filter by case-insensitive partial upstream_order_no returned %#v", byUpItems)
+	}
+
+	byOrderResp := doGet("/api/v1/admin/procurement-orders?order_no=ORD-DJ-001")["data"].([]any)
+	if len(byOrderResp) != 1 || uint(byOrderResp[0].(map[string]any)["id"].(float64)) != djProc.ID {
+		t.Fatalf("filter by order_no returned %#v", byOrderResp)
+	}
+
+	byConnStatus := doGet(fmt.Sprintf("/api/v1/admin/procurement-orders?connection_id=%d&status=accepted", ipdeepConn.ID))["data"].([]any)
+	if len(byConnStatus) != 1 || uint(byConnStatus[0].(map[string]any)["id"].(float64)) != ipdProc.ID {
+		t.Fatalf("filter by connection_id+status returned %#v", byConnStatus)
+	}
+
+	statsResp := doGet(fmt.Sprintf("/api/v1/admin/procurement-orders/stats?id=%d", ipdProc.ID))["data"].(map[string]any)
+	if int(statsResp["total"].(float64)) != 1 {
+		t.Fatalf("stats filtered by id=%d total=%v, want 1", ipdProc.ID, statsResp["total"])
 	}
 }
