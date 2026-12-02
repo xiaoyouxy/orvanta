@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
@@ -189,6 +190,35 @@ func (n *Notifier) isSMTPEnabled() bool {
 	return setting.Enabled
 }
 
+// 使用固定 UTC+8 时区偏移而非 time.LoadLocation，避免精简镜像缺少 tzdata 时区库导致失败。
+var beijingLocation = time.FixedZone("CST", 8*3600)
+
+func formatBeijingTime(t time.Time) string {
+	return t.In(beijingLocation).Format("2006-01-02 15:04:05")
+}
+
+func formatCutoffWindow(locale string, minutes int) string {
+	if minutes%60 == 0 {
+		hours := minutes / 60
+		switch locale {
+		case constants.LocaleEnUS:
+			return fmt.Sprintf("%d hour(s)", hours)
+		case constants.LocaleZhTW:
+			return fmt.Sprintf("%d 小時", hours)
+		default:
+			return fmt.Sprintf("%d 小时", hours)
+		}
+	}
+	switch locale {
+	case constants.LocaleEnUS:
+		return fmt.Sprintf("%d minute(s)", minutes)
+	case constants.LocaleZhTW:
+		return fmt.Sprintf("%d 分鐘", minutes)
+	default:
+		return fmt.Sprintf("%d 分钟", minutes)
+	}
+}
+
 func renderExpiryReminder(locale string, msg staticipcontract.ExpiryReminderMessage) (string, string) {
 	endpoint := strings.TrimSpace(msg.ExitIP)
 	if endpoint == "" {
@@ -208,30 +238,68 @@ func renderExpiryReminder(locale string, msg staticipcontract.ExpiryReminderMess
 	if location == "" {
 		location = "-"
 	}
-	expireText := msg.ExpireAt.UTC().Format("2006-01-02 15:04:05 UTC")
+	normalizedLocale := normalizeReminderLocale(locale)
+	beijingExpire := formatBeijingTime(msg.ExpireAt)
+	hasCutoff := msg.RenewCutoffMinutes > 0 && msg.RenewCutoffAt != nil && !msg.RenewCutoffAt.IsZero()
 
-	switch normalizeReminderLocale(locale) {
+	switch normalizedLocale {
 	case constants.LocaleEnUS:
 		subject := fmt.Sprintf("Static IP Expiring Soon (%d Day(s) Left): %s", msg.TierDays, endpoint)
-		body := fmt.Sprintf(
-			"Your static IP instance is expiring within %d day(s).\nInstance: %s\nLocation: %s\nExpires At: %s\nPlease renew in My Static IPs to avoid interruption.",
-			msg.TierDays, endpoint, location, expireText,
-		)
-		return subject, body
+		lines := []string{
+			fmt.Sprintf("Your static IP instance is expiring within %d day(s).", msg.TierDays),
+			fmt.Sprintf("Instance: %s", endpoint),
+			fmt.Sprintf("Location: %s", location),
+			fmt.Sprintf("Expires At: %s (Beijing Time UTC+8)", beijingExpire),
+		}
+		if hasCutoff {
+			window := formatCutoffWindow(normalizedLocale, msg.RenewCutoffMinutes)
+			cutoffTime := formatBeijingTime(*msg.RenewCutoffAt)
+			if !msg.SupportsExpiredRenew {
+				lines = append(lines, fmt.Sprintf("Renewal Cutoff: %s (Beijing Time UTC+8) (renewal stops %s before expiry; expired instances cannot be renewed)", cutoffTime, window))
+			} else {
+				lines = append(lines, fmt.Sprintf("Renewal Cutoff: %s (Beijing Time UTC+8) (renewal stops %s before expiry)", cutoffTime, window))
+			}
+		}
+		lines = append(lines, "Please renew in My Static IPs to avoid interruption.")
+		return subject, strings.Join(lines, "\n")
 	case constants.LocaleZhTW:
 		subject := fmt.Sprintf("靜態 IP 即將到期提醒（剩餘 %d 天內）：%s", msg.TierDays, endpoint)
-		body := fmt.Sprintf(
-			"您的靜態 IP 實例將在 %d 天內到期。\n實例位址：%s\n所屬地區：%s\n到期時間：%s\n請前往「我的靜態 IP」及時續費以免服務中斷。",
-			msg.TierDays, endpoint, location, expireText,
-		)
-		return subject, body
+		lines := []string{
+			fmt.Sprintf("您的靜態 IP 實例將在 %d 天內到期。", msg.TierDays),
+			fmt.Sprintf("實例位址：%s", endpoint),
+			fmt.Sprintf("所屬地區：%s", location),
+			fmt.Sprintf("到期時間：%s (北京時間 UTC+8)", beijingExpire),
+		}
+		if hasCutoff {
+			window := formatCutoffWindow(normalizedLocale, msg.RenewCutoffMinutes)
+			cutoffTime := formatBeijingTime(*msg.RenewCutoffAt)
+			if !msg.SupportsExpiredRenew {
+				lines = append(lines, fmt.Sprintf("續費截止：%s (北京時間 UTC+8)（到期前 %s停止續費，過期後不可續費）", cutoffTime, window))
+			} else {
+				lines = append(lines, fmt.Sprintf("續費截止：%s (北京時間 UTC+8)（到期前 %s停止續費）", cutoffTime, window))
+			}
+		}
+		lines = append(lines, "請前往「我的靜態 IP」及時續費以免服務中斷。")
+		return subject, strings.Join(lines, "\n")
 	default:
 		subject := fmt.Sprintf("静态 IP 即将到期提醒（剩余 %d 天内）：%s", msg.TierDays, endpoint)
-		body := fmt.Sprintf(
-			"您的静态 IP 实例将在 %d 天内到期。\n实例地址：%s\n所属地区：%s\n到期时间：%s\n请前往「我的静态 IP」及时续费以免服务中断。",
-			msg.TierDays, endpoint, location, expireText,
-		)
-		return subject, body
+		lines := []string{
+			fmt.Sprintf("您的静态 IP 实例将在 %d 天内到期。", msg.TierDays),
+			fmt.Sprintf("实例地址：%s", endpoint),
+			fmt.Sprintf("所属地区：%s", location),
+			fmt.Sprintf("到期时间：%s (北京时间 UTC+8)", beijingExpire),
+		}
+		if hasCutoff {
+			window := formatCutoffWindow(normalizedLocale, msg.RenewCutoffMinutes)
+			cutoffTime := formatBeijingTime(*msg.RenewCutoffAt)
+			if !msg.SupportsExpiredRenew {
+				lines = append(lines, fmt.Sprintf("续费截止：%s (北京时间 UTC+8)（到期前 %s停止续费，过期后不可续费）", cutoffTime, window))
+			} else {
+				lines = append(lines, fmt.Sprintf("续费截止：%s (北京时间 UTC+8)（到期前 %s停止续费）", cutoffTime, window))
+			}
+		}
+		lines = append(lines, "请前往「我的静态 IP」及时续费以免服务中断。")
+		return subject, strings.Join(lines, "\n")
 	}
 }
 

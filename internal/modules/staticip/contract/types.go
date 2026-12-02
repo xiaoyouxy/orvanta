@@ -286,16 +286,19 @@ type ApplyBandwidthChangeFulfillmentCommand struct {
 
 // ExpiryReminderMessage 是到期扫描阶段收集到的单条待发提醒载荷。
 type ExpiryReminderMessage struct {
-	InstanceID         uint
-	UserID             uint
-	ExternalInstanceID string
-	Host               string
-	ExitIP             string
-	Port               string
-	CountryName        string
-	CityName           string
-	CountryCode        string
-	CityCode           string
-	ExpireAt           time.Time
-	TierDays           int
+	InstanceID           uint
+	UserID               uint
+	ExternalInstanceID   string
+	Host                 string
+	ExitIP               string
+	Port                 string
+	CountryName          string
+	CityName             string
+	CountryCode          string
+	CityCode             string
+	ExpireAt             time.Time
+	RenewCutoffAt        *time.Time
+	RenewCutoffMinutes   int
+	SupportsExpiredRenew bool
+	TierDays             int
 }

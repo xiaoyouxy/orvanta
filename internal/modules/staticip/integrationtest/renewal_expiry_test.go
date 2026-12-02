@@ -1042,10 +1042,21 @@ func TestExpiryScanPaginationDedupeEscalationCycleResetAndLock(t *testing.T) {
 	for _, m := range tgs {
 		if m.ChatID == "tg-chat-2" && strings.Contains(m.Message, "3 Day(s) Left") {
 			sawUser2EN = true
+			if !strings.Contains(m.Message, "2026-12-03 20:00:00 (Beijing Time UTC+8)") {
+				t.Fatalf("expected Beijing time in user2 en-US telegram reminder, got:\n%s", m.Message)
+			}
+			if !strings.Contains(m.Message, "2026-12-03 08:00:00 (Beijing Time UTC+8)") || !strings.Contains(m.Message, "12 hour(s) before expiry") {
+				t.Fatalf("expected 12h renewal cutoff notice in user2 en-US telegram reminder, got:\n%s", m.Message)
+			}
 		}
 	}
 	if !sawUser2EN {
 		t.Fatalf("expected localized en-US 3-day reminder for user2, got %+v", tgs)
+	}
+	for _, e := range emails {
+		if !strings.Contains(e.Body, "(北京时间 UTC+8)") || !strings.Contains(e.Body, "到期前 12 小时停止续费，过期后不可续费") {
+			t.Fatalf("expected Beijing time and 12h cutoff notice in zh-CN email, got:\n%s", e.Body)
+		}
 	}
 
 	reExp1, _ := store.GetByID(instances[0].ID)
@@ -1136,6 +1147,143 @@ func TestExpiryScanPaginationDedupeEscalationCycleResetAndLock(t *testing.T) {
 	reExp2, _ = store.GetByID(instances[1].ID)
 	if reExp2.RemindedTierDays != 7 {
 		t.Fatalf("exp-2 next cycle reminded_tier_days = %d, want 7", reExp2.RemindedTierDays)
+	}
+}
+
+func TestExpiryReminderBeijingTimeAndCutoffNotice(t *testing.T) {
+	db := setupP4TestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+
+	users := []*userdomain.User{
+		{Email: "cn@example.com", PasswordHash: "h", DisplayName: "CN", Locale: constants.LocaleZhCN, Status: constants.UserStatusActive},
+		{Email: "tw@example.com", PasswordHash: "h", DisplayName: "TW", Locale: constants.LocaleZhTW, Status: constants.UserStatusActive},
+		{Email: "en@example.com", PasswordHash: "h", DisplayName: "EN", Locale: constants.LocaleEnUS, Status: constants.UserStatusActive},
+	}
+	for i, u := range users {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatalf("create user %d: %v", i, err)
+		}
+		if err := db.Create(&externalidentitydomain.Identity{
+			UserID:         u.ID,
+			Provider:       constants.UserOAuthProviderTelegram,
+			ProviderUserID: fmt.Sprintf("tg-tz-%d", i+1),
+		}).Error; err != nil {
+			t.Fatalf("create tg identity %d: %v", i, err)
+		}
+	}
+
+	emailRecorder := &recordingEmailSender{}
+	tgRecorder := &recordingTelegramSender{}
+	expNotifier := staticipnotifier.New(staticipnotifier.Options{
+		Users:              userstore.New(db),
+		TelegramIdentities: externalidentitystore.New(db),
+		EmailSender:        emailRecorder,
+		TelegramSender:     tgRecorder,
+		SMTPSettings:       stubSMTPSettingReader{enabled: true},
+	})
+	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, expNotifier, nil, 10)
+
+	scanNow := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	expireCrossDayUTC := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	explicitCutoffUTC := expireCrossDayUTC.Add(-12 * time.Hour)
+
+	seeded := []*staticipdomain.Instance{
+		{
+			UserID: users[0].ID, OrderID: 101, OrderNo: "TZ-CN", ProcurementOrderID: 101, ConnectionID: 1,
+			ProviderProtocol: constants.ConnectionProtocolIPDeep, ExternalInstanceID: "tz-cn",
+			ExitIP: "203.0.113.10", CountryName: "日本", CityName: "东京",
+			Status: constants.StaticIPStatusActive, ExpireAt: &expireCrossDayUTC, RenewCutoffAt: &explicitCutoffUTC,
+		},
+		{
+			UserID: users[1].ID, OrderID: 102, OrderNo: "TZ-TW", ProcurementOrderID: 102, ConnectionID: 1,
+			ProviderProtocol: constants.ConnectionProtocolIPDeep, ExternalInstanceID: "tz-tw",
+			ExitIP: "203.0.113.11", CountryName: "日本", CityName: "東京",
+			Status: constants.StaticIPStatusActive, ExpireAt: &expireCrossDayUTC,
+		},
+		{
+			UserID: users[2].ID, OrderID: 103, OrderNo: "TZ-EN", ProcurementOrderID: 103, ConnectionID: 1,
+			ProviderProtocol: constants.ConnectionProtocolIPDeep, ExternalInstanceID: "tz-en",
+			ExitIP: "203.0.113.12", CountryName: "Japan", CityName: "Tokyo",
+			Status: constants.StaticIPStatusActive, ExpireAt: &expireCrossDayUTC,
+		},
+		{
+			UserID: users[0].ID, OrderID: 104, OrderNo: "TZ-NOCUTOFF", ProcurementOrderID: 104, ConnectionID: 2,
+			ProviderProtocol: constants.ConnectionProtocolDujiaoNext, ExternalInstanceID: "tz-nocutoff",
+			ExitIP: "203.0.113.13", CountryName: "美国", CityName: "洛杉矶",
+			Status: constants.StaticIPStatusActive, ExpireAt: &expireCrossDayUTC,
+		},
+	}
+	if err := store.UpsertBatch(seeded); err != nil {
+		t.Fatalf("seed tz instances: %v", err)
+	}
+
+	res, err := staticIPSvc.ScanExpiringInstances(context.Background(), scanNow)
+	if err != nil {
+		t.Fatalf("ScanExpiringInstances: %v", err)
+	}
+	if res.RemindersSentCount != 4 {
+		t.Fatalf("RemindersSentCount = %d, want 4", res.RemindersSentCount)
+	}
+
+	emailsBySubject := map[string]string{}
+	for _, e := range emailRecorder.snapshot() {
+		emailsBySubject[e.Subject] = e.Body
+	}
+	tgsByText := tgRecorder.snapshot()
+
+	checkMessage := func(channel, text, wantExpire, wantCutoff, forbidText string) {
+		t.Helper()
+		if !strings.Contains(text, wantExpire) {
+			t.Fatalf("%s missing expire %q:\n%s", channel, wantExpire, text)
+		}
+		if wantCutoff != "" && !strings.Contains(text, wantCutoff) {
+			t.Fatalf("%s missing cutoff %q:\n%s", channel, wantCutoff, text)
+		}
+		if forbidText != "" && strings.Contains(text, forbidText) {
+			t.Fatalf("%s unexpectedly contains %q:\n%s", channel, forbidText, text)
+		}
+	}
+
+	var checkedEmailCN, checkedEmailTW, checkedEmailEN, checkedEmailNoCutoff bool
+	for subj, body := range emailsBySubject {
+		switch {
+		case strings.Contains(subj, "203.0.113.10"):
+			checkedEmailCN = true
+			checkMessage("email zh-CN", body, "2026-12-03 02:00:00 (北京时间 UTC+8)", "续费截止：2026-12-02 14:00:00 (北京时间 UTC+8)（到期前 12 小时停止续费，过期后不可续费）", "")
+		case strings.Contains(subj, "203.0.113.11"):
+			checkedEmailTW = true
+			checkMessage("email zh-TW", body, "2026-12-03 02:00:00 (北京時間 UTC+8)", "續費截止：2026-12-02 14:00:00 (北京時間 UTC+8)（到期前 12 小時停止續費，過期後不可續費）", "")
+		case strings.Contains(subj, "203.0.113.12"):
+			checkedEmailEN = true
+			checkMessage("email en-US", body, "2026-12-03 02:00:00 (Beijing Time UTC+8)", "Renewal Cutoff: 2026-12-02 14:00:00 (Beijing Time UTC+8) (renewal stops 12 hour(s) before expiry; expired instances cannot be renewed)", "")
+		case strings.Contains(subj, "203.0.113.13"):
+			checkedEmailNoCutoff = true
+			checkMessage("email no-cutoff", body, "2026-12-03 02:00:00 (北京时间 UTC+8)", "", "续费截止")
+		}
+	}
+	if !checkedEmailCN || !checkedEmailTW || !checkedEmailEN || !checkedEmailNoCutoff {
+		t.Fatalf("missing expected emails: cn=%v tw=%v en=%v nocutoff=%v", checkedEmailCN, checkedEmailTW, checkedEmailEN, checkedEmailNoCutoff)
+	}
+
+	var checkedTgCN, checkedTgTW, checkedTgEN, checkedTgNoCutoff bool
+	for _, m := range tgsByText {
+		switch {
+		case strings.Contains(m.Message, "203.0.113.10"):
+			checkedTgCN = true
+			checkMessage("tg zh-CN", m.Message, "2026-12-03 02:00:00 (北京时间 UTC+8)", "2026-12-02 14:00:00 (北京时间 UTC+8)", "")
+		case strings.Contains(m.Message, "203.0.113.11"):
+			checkedTgTW = true
+			checkMessage("tg zh-TW", m.Message, "2026-12-03 02:00:00 (北京時間 UTC+8)", "2026-12-02 14:00:00 (北京時間 UTC+8)", "")
+		case strings.Contains(m.Message, "203.0.113.12"):
+			checkedTgEN = true
+			checkMessage("tg en-US", m.Message, "2026-12-03 02:00:00 (Beijing Time UTC+8)", "2026-12-02 14:00:00 (Beijing Time UTC+8)", "")
+		case strings.Contains(m.Message, "203.0.113.13"):
+			checkedTgNoCutoff = true
+			checkMessage("tg no-cutoff", m.Message, "2026-12-03 02:00:00 (北京时间 UTC+8)", "", "续费截止")
+		}
+	}
+	if !checkedTgCN || !checkedTgTW || !checkedTgEN || !checkedTgNoCutoff {
+		t.Fatalf("missing expected telegram messages: cn=%v tw=%v en=%v nocutoff=%v", checkedTgCN, checkedTgTW, checkedTgEN, checkedTgNoCutoff)
 	}
 }
 

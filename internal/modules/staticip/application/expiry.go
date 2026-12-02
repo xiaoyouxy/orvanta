@@ -10,6 +10,7 @@ import (
 	"github.com/dujiao-next/internal/logger"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
+	"github.com/dujiao-next/internal/upstream"
 )
 
 const (
@@ -127,19 +128,33 @@ func (s *Service) ScanExpiringInstances(ctx context.Context, now time.Time) (*do
 				continue
 			}
 
+			caps := upstream.ProtocolCapabilities(inst.ProviderProtocol)
+			renewCutoffAt := inst.RenewCutoffAt
+			if renewCutoffAt == nil || renewCutoffAt.IsZero() {
+				renewCutoffAt = computeRenewCutoffAt(inst.ExpireAt, inst.ProviderProtocol)
+			}
+			var cutoffCopy *time.Time
+			if renewCutoffAt != nil && !renewCutoffAt.IsZero() {
+				cutoffUTC := renewCutoffAt.UTC()
+				cutoffCopy = &cutoffUTC
+			}
+
 			reminders = append(reminders, staticipcontract.ExpiryReminderMessage{
-				InstanceID:         inst.ID,
-				UserID:             inst.UserID,
-				ExternalInstanceID: inst.ExternalInstanceID,
-				Host:               inst.Host,
-				ExitIP:             inst.ExitIP,
-				Port:               inst.Port,
-				CountryName:        inst.CountryName,
-				CityName:           inst.CityName,
-				CountryCode:        inst.CountryCode,
-				CityCode:           inst.CityCode,
-				ExpireAt:           inst.ExpireAt.UTC(),
-				TierDays:           tierDays,
+				InstanceID:           inst.ID,
+				UserID:               inst.UserID,
+				ExternalInstanceID:   inst.ExternalInstanceID,
+				Host:                 inst.Host,
+				ExitIP:               inst.ExitIP,
+				Port:                 inst.Port,
+				CountryName:          inst.CountryName,
+				CityName:             inst.CityName,
+				CountryCode:          inst.CountryCode,
+				CityCode:             inst.CityCode,
+				ExpireAt:             inst.ExpireAt.UTC(),
+				RenewCutoffAt:        cutoffCopy,
+				RenewCutoffMinutes:   caps.RenewCutoffMinutes,
+				SupportsExpiredRenew: caps.SupportsExpiredRenew,
+				TierDays:             tierDays,
 			})
 		}
 
