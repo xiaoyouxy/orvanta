@@ -1229,3 +1229,167 @@ export function consumeStaticIPBuySelectionDraft(
         return err ? null : null
     }
 }
+
+export interface StaticIPPaymentNavigation {
+    backLink: string
+    backLabelKey: 'payment.backToOrders' | 'payment.backToStaticIps'
+    postPayTarget: { name: 'guest-order-detail' | 'order-detail'; params: { order_no: string } } | { path: '/me/static-ips'; query?: Record<string, string> }
+    postPayFallbackPath: string
+    redirectsToStaticIPs: boolean
+}
+
+export function isStaticIPPostPurchaseActionItem(item: any): boolean {
+    if (!item || typeof item !== 'object') return false
+    const directAction = cleanStr(item.action_type || item.action).toLowerCase()
+    if (directAction === 'renew' || directAction === 'change_bandwidth') return true
+
+    const snapshot = item.sku_snapshot && typeof item.sku_snapshot === 'object' ? item.sku_snapshot : null
+    if (!snapshot) return false
+    const snapAction = cleanStr(snapshot.action || snapshot.action_type).toLowerCase()
+    if (snapAction === 'renew' || snapAction === 'change_bandwidth') return true
+    if (Number(snapshot.renew_plan_id) > 0) return true
+    if (Array.isArray(snapshot.target_instance_ids) && snapshot.target_instance_ids.length > 0) return true
+    if (cleanStr(snapshot.next_spec_key) !== '') return true
+
+    const specValues = snapshot.spec_values && typeof snapshot.spec_values === 'object' ? snapshot.spec_values : null
+    if (!specValues) return false
+    if (Number(specValues.renew_plan_id) > 0) return true
+    if (Array.isArray(specValues.target_instance_ids) && specValues.target_instance_ids.length > 0) return true
+    if (cleanStr(specValues.next_spec_key) !== '') return true
+    return false
+}
+
+export function isStaticIPPostPurchaseActionOrder(order: any, items?: any[]): boolean {
+    const allItems: any[] = []
+    if (Array.isArray(items)) allItems.push(...items)
+    if (Array.isArray(order?.items)) allItems.push(...order.items)
+    if (Array.isArray(order?.children)) {
+        for (const child of order.children) {
+            if (Array.isArray(child?.items)) allItems.push(...child.items)
+        }
+    }
+    if (allItems.some((item) => isStaticIPPostPurchaseActionItem(item))) return true
+
+    const orderAction = cleanStr(order?.action_type || order?.fulfillment?.logistics_json?.action).toLowerCase()
+    if (orderAction === 'renew' || orderAction === 'change_bandwidth') return true
+    if (Array.isArray(order?.children)) {
+        for (const child of order.children) {
+            const childAction = cleanStr(child?.action_type || child?.fulfillment?.logistics_json?.action).toLowerCase()
+            if (childAction === 'renew' || childAction === 'change_bandwidth') return true
+        }
+    }
+    return false
+}
+
+export function resolveStaticIPPaymentNavigation(options: {
+    order?: any
+    items?: any[]
+    isGuest?: boolean
+    returnToQuery?: QueryInputValue
+    orderNo?: string
+}): StaticIPPaymentNavigation {
+    const resolvedOrderNo = cleanStr(options.orderNo || options.order?.order_no)
+    if (options.isGuest) {
+        return {
+            backLink: '/guest/orders',
+            backLabelKey: 'payment.backToOrders',
+            postPayTarget: { name: 'guest-order-detail', params: { order_no: resolvedOrderNo } },
+            postPayFallbackPath: `/guest/orders/${encodeURIComponent(resolvedOrderNo)}`,
+            redirectsToStaticIPs: false,
+        }
+    }
+
+    const safeReturnTo = normalizeSafeInternalRedirect(options.returnToQuery)
+    const hasStaticIPReturnQuery = safeReturnTo === '/me/static-ips' || Boolean(safeReturnTo?.startsWith('/me/static-ips?'))
+    const isPostPurchaseAction = isStaticIPPostPurchaseActionOrder(options.order, options.items)
+
+    if (isPostPurchaseAction || hasStaticIPReturnQuery) {
+        const query = resolvedOrderNo ? { from_order: resolvedOrderNo } : undefined
+        const fallbackPath = resolvedOrderNo
+            ? `/me/static-ips?from_order=${encodeURIComponent(resolvedOrderNo)}`
+            : '/me/static-ips'
+        return {
+            backLink: '/me/static-ips',
+            backLabelKey: 'payment.backToStaticIps',
+            postPayTarget: query ? { path: '/me/static-ips', query } : { path: '/me/static-ips' },
+            postPayFallbackPath: fallbackPath,
+            redirectsToStaticIPs: true,
+        }
+    }
+
+    return {
+        backLink: '/me/orders',
+        backLabelKey: 'payment.backToOrders',
+        postPayTarget: { name: 'order-detail', params: { order_no: resolvedOrderNo } },
+        postPayFallbackPath: `/orders/${encodeURIComponent(resolvedOrderNo)}`,
+        redirectsToStaticIPs: false,
+    }
+}
+
+export const STATIC_IP_POST_PAYMENT_POLL_MAX_ATTEMPTS = 10
+export const STATIC_IP_POST_PAYMENT_POLL_INTERVAL_MS = 2000
+
+export interface StaticIPPostPaymentPoller {
+    start: () => void
+    stop: () => void
+    getAttempts: () => number
+    isRunning: () => boolean
+}
+
+export function createStaticIPPostPaymentPoller(options: {
+    poll: () => Promise<boolean>
+    onSettled?: (completed: boolean) => void
+    maxAttempts?: number
+    intervalMs?: number
+    setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+    clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
+}): StaticIPPostPaymentPoller {
+    const maxAttempts = Math.max(1, Math.trunc(options.maxAttempts ?? STATIC_IP_POST_PAYMENT_POLL_MAX_ATTEMPTS))
+    const intervalMs = Math.max(100, Math.trunc(options.intervalMs ?? STATIC_IP_POST_PAYMENT_POLL_INTERVAL_MS))
+    const schedule = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
+    const cancel = options.clearTimer ?? ((handle) => clearTimeout(handle))
+
+    let attempts = 0
+    let running = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const stop = () => {
+        running = false
+        if (timer !== null) {
+            cancel(timer)
+            timer = null
+        }
+    }
+
+    const step = async () => {
+        if (!running) return
+        attempts += 1
+        let settled = false
+        try {
+            settled = await options.poll()
+        } catch (err) {
+            settled = err ? false : false
+        }
+        if (!running) return
+        if (settled || attempts >= maxAttempts) {
+            stop()
+            options.onSettled?.(settled)
+            return
+        }
+        timer = schedule(() => {
+            void step()
+        }, intervalMs)
+    }
+
+    return {
+        start: () => {
+            stop()
+            attempts = 0
+            running = true
+            void step()
+        },
+        stop,
+        getAttempts: () => attempts,
+        isRunning: () => running,
+    }
+}

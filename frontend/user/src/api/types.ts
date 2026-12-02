@@ -568,6 +568,7 @@ export interface StaticIPInstanceData {
     protocol: string
     status: StaticIPStatus | string
     user_note?: string
+  pending_operation_id?: number
     native_type: number
     mbps: number
     is_special_offer: boolean

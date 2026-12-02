@@ -5,7 +5,7 @@
         <div>
           <h1 class="flex flex-wrap items-center gap-3 text-[28px] font-bold tracking-tight">
             {{ t('payment.title') }}
-            <router-link :to="backLink" class="theme-pill-link tracking-normal">{{ t('payment.backToOrders') }}<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" /></router-link>
+            <router-link :to="backLink" class="theme-pill-link tracking-normal" data-testid="payment-back-link">{{ t(backLabelKey) }}<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" /></router-link>
           </h1>
           <p class="mt-1 text-sm text-muted-foreground">{{ t('payment.subtitle') }}</p>
         </div>
@@ -60,7 +60,7 @@
         v-else-if="!order"
         icon="alert"
         :title="t('payment.orderNotFound')"
-        :action-label="t('payment.backToOrders')"
+        :action-label="t(backLabelKey)"
         :action-to="backLink"
       />
 
@@ -200,7 +200,7 @@
             <div class="flex flex-wrap items-center gap-2">
               <Button as-child variant="secondary" class="rounded-full font-semibold">
                 <router-link :to="backLink">
-                  {{ t('payment.backToOrders') }}
+                  {{ t(backLabelKey) }}
                 </router-link>
               </Button>
             </div>
@@ -543,7 +543,7 @@ const { t } = useI18n()
 const {
   loading, submitting, order, paymentResult, selectedChannelId, copied, walletAddressCopied,
   openedPayWindow, cachedPayment, guestAuth, guestAuthError, walletLoading, useBalance,
-  backLink, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
+  backLink, backLabelKey, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
   selectedChannel, selectedChannelName, cachedChannelName, resultChannelName, interactionLabel,
   paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showTelegramPayHint, payLinkOpenedTip,
   cryptoWalletAddress, cryptoPaymentDetails, hasCryptoPaymentDetails, qrUsingPayLinkFallback, showQRCode, qrImageUrl,

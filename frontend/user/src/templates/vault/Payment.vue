@@ -5,7 +5,7 @@
         <h1 class="mb-1.5 text-[32px] font-extrabold">{{ t('payment.title') }}</h1>
         <p class="text-muted-foreground">{{ t('payment.subtitle') }}</p>
       </div>
-      <RouterLink :to="backLink" class="text-[13px] font-semibold text-muted-foreground transition-colors hover:text-primary">{{ t('payment.backToOrders') }}</RouterLink>
+      <RouterLink :to="backLink" data-testid="payment-back-link" class="text-[13px] font-semibold text-muted-foreground transition-colors hover:text-primary">{{ t(backLabelKey) }}</RouterLink>
     </div>
 
     <VaultCheckoutSteps current="payment" />
@@ -29,7 +29,7 @@
     <div v-else-if="!order" class="my-8 flex flex-col items-center gap-3 rounded-xl border border-dashed py-16 text-center text-muted-foreground">
       <AlertCircle class="h-10 w-10 opacity-60" />
       <p>{{ t('payment.orderNotFound') }}</p>
-      <Button as-child class="mt-2 rounded-full" size="sm"><RouterLink :to="backLink">{{ t('payment.backToOrders') }}</RouterLink></Button>
+      <Button as-child class="mt-2 rounded-full" size="sm"><RouterLink :to="backLink">{{ t(backLabelKey) }}</RouterLink></Button>
     </div>
 
     <div v-else-if="showResultView" class="mb-[18px] rounded-xl border bg-card p-[22px]">
@@ -126,7 +126,7 @@
           <h2 class="text-lg font-bold">{{ orderCanceled ? t('payment.orderCanceled') : t('payment.orderExpired') }}</h2>
           <p class="mt-1 text-[13px] text-muted-foreground">{{ order.order_no }}</p>
         </div>
-        <Button as-child variant="outline" size="sm" class="rounded-full"><RouterLink :to="backLink">{{ t('payment.backToOrders') }}</RouterLink></Button>
+        <Button as-child variant="outline" size="sm" class="rounded-full"><RouterLink :to="backLink">{{ t(backLabelKey) }}</RouterLink></Button>
       </div>
       <div class="mt-[18px] grid gap-3 sm:grid-cols-3">
         <div class="rounded-md border bg-secondary p-3.5"><div class="text-xs text-muted-foreground">{{ t('payment.orderNo') }}</div><div class="mt-1 font-semibold text-foreground">{{ order.order_no }}</div></div>
@@ -285,7 +285,7 @@ const { t } = useI18n()
 const {
   loading, submitting, order, paymentResult, selectedChannelId, copied, walletAddressCopied,
   openedPayWindow, cachedPayment, guestAuth, guestAuthError, walletLoading, useBalance,
-  backLink, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
+  backLink, backLabelKey, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
   selectedChannel, selectedChannelName, cachedChannelName, resultChannelName, interactionLabel,
   paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showTelegramPayHint, payLinkOpenedTip,
   cryptoWalletAddress, cryptoPaymentDetails, hasCryptoPaymentDetails, qrUsingPayLinkFallback, showQRCode, qrImageUrl,

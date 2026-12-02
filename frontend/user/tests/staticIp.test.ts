@@ -973,3 +973,141 @@ test('P1-9 selection query serialization, draft TTL, and safe internal redirect 
   assert.equal(normalizeSafeInternalRedirect('javascript:alert(1)'), null)
   assert.equal(normalizeSafeInternalRedirect(''), null)
 })
+
+test('P1-10 post-purchase order detection, payment navigation, and bounded poller cleanup', async () => {
+  const {
+    createStaticIPPostPaymentPoller,
+    isStaticIPPostPurchaseActionOrder,
+    resolveStaticIPPaymentNavigation,
+  } = await import('../src/utils/staticIp.ts')
+
+  const renewOrder = {
+    order_no: 'DJ-REN-100',
+    items: [{ sku_snapshot: { renew_plan_id: 5, target_instance_ids: [11] } }],
+  }
+  const upgradeOrder = {
+    order_no: 'DJ-UPG-101',
+    items: [{ sku_snapshot: { next_spec_key: 'res:US:LAX:20m', target_instance_ids: [11] } }],
+  }
+  const initialPurchaseOrder = {
+    order_no: 'DJ-BUY-102',
+    items: [{ sku_snapshot: { spec_values: { renew_spec_key: 'res:US:LAX:10m' } } }],
+  }
+  const regularOrder = {
+    order_no: 'DJ-REG-103',
+    items: [{ sku_snapshot: { spec_values: { tier: 'gold' } } }],
+  }
+
+  assert.equal(isStaticIPPostPurchaseActionOrder(renewOrder), true)
+  assert.equal(isStaticIPPostPurchaseActionOrder(upgradeOrder), true)
+  assert.equal(isStaticIPPostPurchaseActionOrder(initialPurchaseOrder), false)
+  assert.equal(isStaticIPPostPurchaseActionOrder(regularOrder), false)
+
+  const navRenewWithQuery = resolveStaticIPPaymentNavigation({
+    order: renewOrder,
+    isGuest: false,
+    returnToQuery: '/me/static-ips',
+  })
+  assert.equal(navRenewWithQuery.backLink, '/me/static-ips')
+  assert.equal(navRenewWithQuery.backLabelKey, 'payment.backToStaticIps')
+  assert.deepEqual(navRenewWithQuery.postPayTarget, {
+    path: '/me/static-ips',
+    query: { from_order: 'DJ-REN-100' },
+  })
+  assert.equal(navRenewWithQuery.redirectsToStaticIPs, true)
+
+  const navRenewNoQuery = resolveStaticIPPaymentNavigation({
+    order: renewOrder,
+    isGuest: false,
+    returnToQuery: '',
+  })
+  assert.equal(navRenewNoQuery.backLink, '/me/static-ips')
+  assert.equal(navRenewNoQuery.redirectsToStaticIPs, true)
+
+  const navUpgradeNoQuery = resolveStaticIPPaymentNavigation({
+    order: upgradeOrder,
+    isGuest: false,
+  })
+  assert.equal(navUpgradeNoQuery.backLink, '/me/static-ips')
+  assert.equal(navUpgradeNoQuery.redirectsToStaticIPs, true)
+
+  const navInitialBuy = resolveStaticIPPaymentNavigation({
+    order: initialPurchaseOrder,
+    isGuest: false,
+  })
+  assert.equal(navInitialBuy.backLink, '/me/orders')
+  assert.equal(navInitialBuy.backLabelKey, 'payment.backToOrders')
+  assert.deepEqual(navInitialBuy.postPayTarget, {
+    name: 'order-detail',
+    params: { order_no: 'DJ-BUY-102' },
+  })
+  assert.equal(navInitialBuy.redirectsToStaticIPs, false)
+
+  const navGuest = resolveStaticIPPaymentNavigation({
+    order: renewOrder,
+    isGuest: true,
+    returnToQuery: '/me/static-ips',
+  })
+  assert.equal(navGuest.backLink, '/guest/orders')
+  assert.equal(navGuest.redirectsToStaticIPs, false)
+
+  const navEvil = resolveStaticIPPaymentNavigation({
+    order: regularOrder,
+    isGuest: false,
+    returnToQuery: 'https://evil.com/me/static-ips',
+  })
+  assert.equal(navEvil.backLink, '/me/orders')
+  assert.equal(navEvil.redirectsToStaticIPs, false)
+
+  const scheduled: Array<() => void> = []
+  let clearedCount = 0
+  let settledResult: boolean | null = null
+  const poller = createStaticIPPostPaymentPoller({
+    maxAttempts: 3,
+    intervalMs: 2000,
+    poll: async () => false,
+    onSettled: (ok) => { settledResult = ok },
+    setTimer: (fn) => {
+      scheduled.push(fn)
+      return scheduled.length as unknown as ReturnType<typeof setTimeout>
+    },
+    clearTimer: () => { clearedCount += 1 },
+  })
+  poller.start()
+  await Promise.resolve()
+  assert.equal(poller.getAttempts(), 1)
+  assert.equal(scheduled.length, 1)
+  scheduled.shift()!()
+  await Promise.resolve()
+  assert.equal(poller.getAttempts(), 2)
+  scheduled.shift()!()
+  await Promise.resolve()
+  assert.equal(poller.getAttempts(), 3)
+  assert.equal(poller.isRunning(), false)
+  assert.equal(settledResult, false)
+
+  const scheduledStop: Array<() => void> = []
+  const pollerStop = createStaticIPPostPaymentPoller({
+    maxAttempts: 10,
+    intervalMs: 2000,
+    poll: async () => false,
+    setTimer: (fn) => {
+      scheduledStop.push(fn)
+      return scheduledStop.length as unknown as ReturnType<typeof setTimeout>
+    },
+    clearTimer: () => { clearedCount += 1 },
+  })
+  pollerStop.start()
+  await Promise.resolve()
+  assert.equal(pollerStop.isRunning(), true)
+  pollerStop.stop()
+  assert.equal(pollerStop.isRunning(), false)
+  assert.ok(clearedCount >= 1)
+
+  for (const rel of ['../src/views/Payment.vue', '../src/templates/vault/Payment.vue', '../src/templates/atelier/Payment.vue']) {
+    const src = readFileSync(resolve(__dirname, rel), 'utf8')
+    assert.ok(src.includes('backLabelKey'), `${rel} must bind backLabelKey`)
+    assert.ok(src.includes('data-testid="payment-static-ip-banner"'), `${rel} must preserve payment-static-ip-banner`)
+    assert.ok(src.includes('data-testid="payment-static-ip-link"'), `${rel} must preserve payment-static-ip-link`)
+  }
+})

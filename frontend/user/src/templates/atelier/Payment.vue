@@ -5,8 +5,8 @@
         <div>
           <h1 class="flex flex-wrap items-center gap-3 text-[26px] font-bold tracking-[-0.025em] md:text-[30px]">
             <span>{{ t('payment.title') }}</span>
-            <RouterLink :to="backLink" class="theme-pill-link tracking-normal">
-              {{ t('payment.backToOrders') }}<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
+            <RouterLink :to="backLink" data-testid="payment-back-link" class="theme-pill-link tracking-normal">
+              {{ t(backLabelKey) }}<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
             </RouterLink>
           </h1>
           <p class="mt-1 text-sm text-muted-foreground">{{ t('payment.subtitle') }}</p>
@@ -53,7 +53,7 @@
         v-else-if="!order"
         icon="alert"
         :title="t('payment.orderNotFound')"
-        :action-label="t('payment.backToOrders')"
+        :action-label="t(backLabelKey)"
         :action-to="backLink"
       />
 
@@ -190,7 +190,7 @@
             <p class="mt-1 font-mono text-sm text-muted-foreground">{{ order.order_no }}</p>
           </div>
           <Button as-child variant="secondary" class="rounded-[10px] font-semibold">
-            <RouterLink :to="backLink">{{ t('payment.backToOrders') }}</RouterLink>
+            <RouterLink :to="backLink">{{ t(backLabelKey) }}</RouterLink>
           </Button>
         </div>
         <div class="mt-5 grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
@@ -494,7 +494,7 @@ const { t } = useI18n()
 const {
   loading, submitting, order, paymentResult, selectedChannelId, copied, walletAddressCopied,
   openedPayWindow, cachedPayment, guestAuth, guestAuthError, walletLoading, useBalance,
-  backLink, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
+  backLink, backLabelKey, showGuestAuthForm, walletOnlyPayment, showBalanceOption, configReady, channels,
   selectedChannel, selectedChannelName, cachedChannelName, resultChannelName, interactionLabel,
   paymentResultTitle, paymentGuideTitle, paymentGuideTip, showPayLink, showTelegramPayHint, payLinkOpenedTip,
   cryptoWalletAddress, cryptoPaymentDetails, hasCryptoPaymentDetails, qrUsingPayLinkFallback, showQRCode, qrImageUrl,

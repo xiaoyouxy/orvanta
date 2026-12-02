@@ -28,6 +28,26 @@
     </PanelHeading>
 
     <Alert
+      v-if="postPaymentStatus"
+      variant="default"
+      role="status"
+      class="border-emerald-300/70 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-200"
+      data-testid="static-ip-post-payment-banner"
+    >
+      <AlertDescription class="flex items-center justify-between gap-3">
+        <span>{{ postPaymentStatus === 'syncing' ? t('staticIp.messages.postPaymentSyncing') : t('staticIp.messages.postPaymentSynced') }}</span>
+        <button
+          type="button"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md text-current/70 hover:bg-black/5 hover:text-current cursor-pointer"
+          :aria-label="t('common.close')"
+          @click="dismissPostPaymentBanner"
+        >
+          <X class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </AlertDescription>
+    </Alert>
+
+    <Alert
       v-if="panelAlert"
       :variant="pageAlertVariant(panelAlert.level)"
       :class="pageAlertToneClass(panelAlert.level)"
@@ -1312,8 +1332,8 @@ export function resolveStaticIPPanelBottomPaddingClass(template?: string | null,
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
@@ -1348,6 +1368,7 @@ import {
   STATIC_IP_NOTE_MAX_LENGTH,
   calculateRenewTotalAmount,
   countUnicodeRunes,
+  createStaticIPPostPaymentPoller,
   downloadTextFile,
   formatBatchProxyText,
   formatExpiryCountdown,
@@ -1394,6 +1415,7 @@ const PRIMARY_STATUS_TABS: readonly StatusTabDescriptor[] = [
   { status: 'expired', labelKey: 'staticIp.stats.expired', countKey: 'expired', dotClass: 'bg-destructive' },
 ]
 
+const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const activeTemplate = computed(() => getActiveTemplate())
@@ -1401,6 +1423,8 @@ const batchBarPositionClass = computed(() => resolveStaticIPBatchBarClass(active
 const panelBottomPaddingClass = computed(() =>
   resolveStaticIPPanelBottomPaddingClass(activeTemplate.value, selectedIds.value.length > 0),
 )
+const postPaymentStatus = ref<'syncing' | 'synced' | null>(null)
+let postPaymentPoller: ReturnType<typeof createStaticIPPostPaymentPoller> | null = null
 
 const loading = ref(true)
 const instances = ref<StaticIPInstanceViewData[]>([])
@@ -1550,8 +1574,10 @@ const loadSummary = async (): Promise<boolean> => {
   }
 }
 
-const loadInstances = async (page = 1, includeSummary = false) => {
-  loading.value = true
+const loadInstances = async (page = 1, includeSummary = false, silent = false) => {
+  if (!silent) {
+    loading.value = true
+  }
   panelAlert.value = null
   const isUnfiltered = !filters.status && !filters.keyword.trim()
   const summaryPromise = includeSummary ? loadSummary() : null
@@ -2240,7 +2266,7 @@ const submitChangeBandwidthOrder = async () => {
       throw new Error(t('staticIp.messages.bandwidthOrderCreateFailed'))
     }
     changeBandwidthDialogRef.value?.close()
-    await router.push(`/pay?order_no=${encodeURIComponent(orderNo)}`)
+    await router.push({ path: '/pay', query: { order_no: orderNo, return_to: '/me/static-ips' } })
   } catch (err: any) {
     changeBandwidthModalError.value = err?.message || t('staticIp.messages.bandwidthOrderCreateFailed')
   } finally {
@@ -2263,12 +2289,38 @@ const submitRenewOrder = async () => {
     }
     showRenewModal.value = false
     selectedIds.value = []
-    await router.push(`/pay?order_no=${encodeURIComponent(orderNo)}`)
+    await router.push({ path: '/pay', query: { order_no: orderNo, return_to: '/me/static-ips' } })
   } catch (err: any) {
     renewModalError.value = err?.message || t('staticIp.messages.renewCreateFailed')
   } finally {
     renewSubmitting.value = false
   }
+}
+
+const dismissPostPaymentBanner = () => {
+  postPaymentPoller?.stop()
+  postPaymentPoller = null
+  postPaymentStatus.value = null
+}
+
+const startPostPaymentRefresh = (fromOrder: string) => {
+  if (!fromOrder) return
+  postPaymentPoller?.stop()
+  postPaymentStatus.value = 'syncing'
+  const nextQuery = { ...route.query }
+  delete nextQuery.from_order
+  void router.replace({ path: route.path, query: nextQuery })
+
+  postPaymentPoller = createStaticIPPostPaymentPoller({
+    poll: async () => {
+      await loadInstances(pagination.value.page || 1, true, instances.value.length > 0)
+      return !instances.value.some((inst) => Number(inst.pending_operation_id || 0) > 0)
+    },
+    onSettled: () => {
+      postPaymentStatus.value = 'synced'
+    },
+  })
+  postPaymentPoller.start()
 }
 
 const handleKeydown = (event: KeyboardEvent) => {
@@ -2277,8 +2329,26 @@ const handleKeydown = (event: KeyboardEvent) => {
   }
 }
 
+watch(
+  () => route.query.from_order,
+  (rawOrder) => {
+    const orderNo = Array.isArray(rawOrder) ? String(rawOrder[0] || '').trim() : String(rawOrder || '').trim()
+    if (orderNo) {
+      startPostPaymentRefresh(orderNo)
+    }
+  },
+)
+
 onMounted(() => {
-  void loadInstances(1, true)
+  const rawFromOrder = route.query.from_order
+  const fromOrder = Array.isArray(rawFromOrder)
+    ? String(rawFromOrder[0] || '').trim()
+    : String(rawFromOrder || '').trim()
+  if (fromOrder) {
+    startPostPaymentRefresh(fromOrder)
+  } else {
+    void loadInstances(1, true)
+  }
   countdownTimer = setInterval(() => {
     nowMs.value = Date.now()
   }, 30_000)
@@ -2286,6 +2356,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  postPaymentPoller?.stop()
+  postPaymentPoller = null
   debouncedLoadInstances.cancel()
   if (copiedTimer) clearTimeout(copiedTimer)
   if (batchCopyTimer) clearTimeout(batchCopyTimer)

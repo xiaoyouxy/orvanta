@@ -24,6 +24,7 @@ import {
 import QRCode from 'qrcode'
 import { type PageAlert } from '../utils/alerts'
 import { loadGuestOrderAuth, saveGuestOrderAuth } from '../utils/guestOrderAuth'
+import { resolveStaticIPPaymentNavigation } from '../utils/staticIp'
 
 /**
  * 支付页共享逻辑（classic + vault 双模板共用）。
@@ -123,7 +124,18 @@ export function usePayment() {
   const orderNoResolved = computed(() => {
     return order.value?.order_no || orderNoQuery.value || ''
   })
-  const backLink = computed(() => (isGuest.value ? '/guest/orders' : '/me/orders'))
+  const returnToQuery = computed(() => readRouteQueryValue('return_to'))
+  const staticIPNavigation = computed(() =>
+    resolveStaticIPPaymentNavigation({
+      order: order.value,
+      items: orderItems.value,
+      isGuest: isGuest.value,
+      returnToQuery: returnToQuery.value,
+      orderNo: orderNoResolved.value,
+    }),
+  )
+  const backLink = computed(() => staticIPNavigation.value.backLink)
+  const backLabelKey = computed(() => staticIPNavigation.value.backLabelKey)
   const hasGuestAuth = computed(() => Boolean(guestAuth.value.email && guestAuth.value.order_password))
   const showGuestAuthForm = computed(() => isGuest.value && (!hasGuestAuth.value || guestAuthError.value))
   const walletOnlyPayment = computed(() => !!appStore.config?.wallet_only_payment)
@@ -1062,12 +1074,15 @@ export function usePayment() {
     const resolvedOrderNo = String(order.value?.order_no || orderNoQuery.value || '').trim()
     if (!resolvedOrderNo) return
 
-    const target = isGuest.value
-      ? { name: 'guest-order-detail', params: { order_no: resolvedOrderNo } }
-      : { name: 'order-detail', params: { order_no: resolvedOrderNo } }
-    const fallbackPath = isGuest.value
-      ? `/guest/orders/${encodeURIComponent(resolvedOrderNo)}`
-      : `/orders/${encodeURIComponent(resolvedOrderNo)}`
+    const nav = resolveStaticIPPaymentNavigation({
+      order: order.value,
+      items: orderItems.value,
+      isGuest: isGuest.value,
+      returnToQuery: returnToQuery.value,
+      orderNo: resolvedOrderNo,
+    })
+    const target = nav.postPayTarget
+    const fallbackPath = nav.postPayFallbackPath
     const resolvedTarget = router.resolve(target)
     if (!resolvedTarget.matched.length) {
       window.location.assign(fallbackPath)
@@ -1369,6 +1384,7 @@ export function usePayment() {
     useBalance,
     // routing / flags
     backLink,
+    backLabelKey,
     showGuestAuthForm,
     walletOnlyPayment,
     showBalanceOption,
