@@ -56,12 +56,36 @@ type MarkupReapplier interface {
 	ReapplyMarkupLocal(connectionID uint) (int, error)
 }
 
+// CurrencyProvider 读取站点默认币种，用于校验美元计价上游连接的汇率。
+type CurrencyProvider interface {
+	GetSiteCurrency(defaultValue string) (string, error)
+}
+
+// LowBalanceAlert 描述上游连接余额低于告警阈值时的通知数据。
+type LowBalanceAlert struct {
+	ConnectionID   uint
+	ConnectionName string
+	Protocol       string
+	Balance        decimal.Decimal
+	Currency       string
+	Threshold      decimal.Decimal
+}
+
+// AlertNotifier 发送上游连接低余额异常告警。
+type AlertNotifier interface {
+	NotifyLowBalance(alert LowBalanceAlert) error
+}
+
+const lowBalanceAlertCooldown = 6 * time.Hour
+
 // Service 对接连接服务。
 type Service struct {
-	connRepo        siteconnectioncontract.Repository
-	encryptKey      []byte
-	uploadsDir      string
-	markupReapplier MarkupReapplier
+	connRepo         siteconnectioncontract.Repository
+	encryptKey       []byte
+	uploadsDir       string
+	markupReapplier  MarkupReapplier
+	currencyProvider CurrencyProvider
+	alertNotifier    AlertNotifier
 }
 
 // NewService 创建连接服务。
@@ -78,15 +102,18 @@ func (s *Service) SetMarkupReapplier(r MarkupReapplier) {
 	s.markupReapplier = r
 }
 
+// SetCurrencyProvider 注入站点币种读取器（容器装配时调用）。
+func (s *Service) SetCurrencyProvider(p CurrencyProvider) {
+	s.currencyProvider = p
+}
+
+// SetAlertNotifier 注入上游连接低余额告警通知器（容器装配时调用）。
+func (s *Service) SetAlertNotifier(n AlertNotifier) {
+	s.alertNotifier = n
+}
+
 // Create 创建连接
 func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, error) {
-	if strings.TrimSpace(input.Name) == "" || strings.TrimSpace(input.BaseURL) == "" {
-		return nil, siteconnectioncontract.ErrInvalid
-	}
-	if strings.TrimSpace(input.ApiKey) == "" || strings.TrimSpace(input.ApiSecret) == "" {
-		return nil, siteconnectioncontract.ErrInvalid
-	}
-
 	protocol := strings.TrimSpace(input.Protocol)
 	if protocol == "" {
 		protocol = constants.ConnectionProtocolDujiaoNext
@@ -94,8 +121,39 @@ func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, e
 	if !isSupportedProtocol(protocol) {
 		return nil, siteconnectioncontract.ErrInvalid
 	}
+	baseURL := strings.TrimSpace(input.BaseURL)
+	if baseURL == "" && protocol == constants.ConnectionProtocolIPDeep {
+		baseURL = upstream.DefaultIPDeepBaseURL
+	}
+	if strings.TrimSpace(input.Name) == "" || baseURL == "" {
+		return nil, siteconnectioncontract.ErrInvalid
+	}
+	if strings.TrimSpace(input.ApiKey) == "" || strings.TrimSpace(input.ApiSecret) == "" {
+		return nil, siteconnectioncontract.ErrInvalid
+	}
 	if err := validateExtraConfig(input.ExtraConfig); err != nil {
 		return nil, err
+	}
+
+	var exchangeRate decimal.Decimal
+	if protocol == constants.ConnectionProtocolIPDeep {
+		if input.ExchangeRate <= 0 || math.IsNaN(input.ExchangeRate) || math.IsInf(input.ExchangeRate, 0) {
+			return nil, siteconnectioncontract.ErrInvalidExchangeRate
+		}
+		exchangeRate = decimal.NewFromFloat(input.ExchangeRate)
+		if err := s.validateIPDeepExchangeRate(exchangeRate); err != nil {
+			return nil, err
+		}
+	} else {
+		exchangeRate = s.normalizeExchangeRate(input.ExchangeRate)
+	}
+
+	lowBalanceThreshold := decimal.Zero
+	if input.LowBalanceThreshold != nil {
+		if *input.LowBalanceThreshold < 0 || math.IsNaN(*input.LowBalanceThreshold) || math.IsInf(*input.LowBalanceThreshold, 0) {
+			return nil, siteconnectioncontract.ErrInvalid
+		}
+		lowBalanceThreshold = decimal.NewFromFloat(*input.LowBalanceThreshold)
 	}
 
 	encryptedSecret, err := crypto.Encrypt(s.encryptKey, input.ApiSecret)
@@ -127,23 +185,24 @@ func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, e
 	}
 
 	conn := &siteconnectiondomain.Connection{
-		Name:               strings.TrimSpace(input.Name),
-		BaseURL:            strings.TrimRight(strings.TrimSpace(input.BaseURL), "/"),
-		ApiKey:             strings.TrimSpace(input.ApiKey),
-		ApiSecret:          encryptedSecret,
-		Protocol:           protocol,
-		CallbackURL:        strings.TrimSpace(input.CallbackURL),
-		Status:             constants.ConnectionStatusPending,
-		RetryMax:           retryMax,
-		RetryIntervals:     retryIntervals,
-		ExchangeRate:       s.normalizeExchangeRate(input.ExchangeRate),
-		PriceMarkupPercent: decimal.NewFromFloat(input.PriceMarkupPercent),
-		PriceRoundingMode:  roundingMode,
-		CategoryMarkups:    normalizeCategoryMarkups(input.CategoryMarkups),
-		AutoSyncPrice:      input.AutoSyncPrice,
-		AllowNewPurchase:   allowNewPurchase,
-		AllowRenew:         allowRenew,
-		ExtraConfig:        input.ExtraConfig,
+		Name:                strings.TrimSpace(input.Name),
+		BaseURL:             strings.TrimRight(baseURL, "/"),
+		ApiKey:              strings.TrimSpace(input.ApiKey),
+		ApiSecret:           encryptedSecret,
+		Protocol:            protocol,
+		CallbackURL:         strings.TrimSpace(input.CallbackURL),
+		Status:              constants.ConnectionStatusPending,
+		LowBalanceThreshold: lowBalanceThreshold,
+		RetryMax:            retryMax,
+		RetryIntervals:      retryIntervals,
+		ExchangeRate:        exchangeRate,
+		PriceMarkupPercent:  decimal.NewFromFloat(input.PriceMarkupPercent),
+		PriceRoundingMode:   roundingMode,
+		CategoryMarkups:     normalizeCategoryMarkups(input.CategoryMarkups),
+		AutoSyncPrice:       input.AutoSyncPrice,
+		AllowNewPurchase:    allowNewPurchase,
+		AllowRenew:          allowRenew,
+		ExtraConfig:         input.ExtraConfig,
 	}
 
 	if err := s.connRepo.Create(conn); err != nil {
@@ -201,7 +260,25 @@ func (s *Service) Update(id uint, input UpdateInput) (*siteconnectiondomain.Conn
 		conn.RetryIntervals = strings.TrimSpace(input.RetryIntervals)
 	}
 	if input.ExchangeRate != nil {
-		conn.ExchangeRate = s.normalizeExchangeRate(*input.ExchangeRate)
+		if conn.Protocol == constants.ConnectionProtocolIPDeep {
+			if *input.ExchangeRate <= 0 || math.IsNaN(*input.ExchangeRate) || math.IsInf(*input.ExchangeRate, 0) {
+				return nil, siteconnectioncontract.ErrInvalidExchangeRate
+			}
+			conn.ExchangeRate = decimal.NewFromFloat(*input.ExchangeRate)
+		} else {
+			conn.ExchangeRate = s.normalizeExchangeRate(*input.ExchangeRate)
+		}
+	}
+	if conn.Protocol == constants.ConnectionProtocolIPDeep {
+		if err := s.validateIPDeepExchangeRate(conn.ExchangeRate); err != nil {
+			return nil, err
+		}
+	}
+	if input.LowBalanceThreshold != nil {
+		if *input.LowBalanceThreshold < 0 || math.IsNaN(*input.LowBalanceThreshold) || math.IsInf(*input.LowBalanceThreshold, 0) {
+			return nil, siteconnectioncontract.ErrInvalid
+		}
+		conn.LowBalanceThreshold = decimal.NewFromFloat(*input.LowBalanceThreshold)
 	}
 	if input.PriceMarkupPercent != nil {
 		conn.PriceMarkupPercent = decimal.NewFromFloat(*input.PriceMarkupPercent)
@@ -329,8 +406,14 @@ func (s *Service) Ping(id uint) (*PingResult, error) {
 	if pingErr == nil && conn.Status == constants.ConnectionStatusPending {
 		conn.Status = constants.ConnectionStatusActive
 	}
+	if pingErr == nil && result != nil && strings.TrimSpace(result.Balance) != "" {
+		if parsed, parseErr := decimal.NewFromString(strings.TrimSpace(result.Balance)); parseErr == nil {
+			conn.LastBalance = &parsed
+			conn.LastBalanceCurrency = strings.TrimSpace(result.Currency)
+			conn.LastBalanceSyncedAt = &now
+		}
+	}
 
-	// 更新连接状态（不管 ping 是否成功）
 	_ = s.connRepo.Update(conn)
 
 	if pingErr != nil {
@@ -372,6 +455,88 @@ func (s *Service) decryptSecret(conn *siteconnectiondomain.Connection) (string, 
 // DecryptSecret 解密加密后的 api_secret（公开方法，用于回调签名验证）
 func (s *Service) DecryptSecret(encrypted string) (string, error) {
 	return crypto.Decrypt(s.encryptKey, encrypted)
+}
+
+// CheckBalancesAndAlert 巡检活跃上游连接余额，低于告警阈值且不在冷却期时触发异常告警。
+func (s *Service) CheckBalancesAndAlert(ctx context.Context) (checked int, alerted int, err error) {
+	conns, err := s.connRepo.ListActive()
+	if err != nil {
+		return 0, 0, err
+	}
+	for i := range conns {
+		if ctx != nil && ctx.Err() != nil {
+			return checked, alerted, ctx.Err()
+		}
+		conn := conns[i]
+		if !conn.LowBalanceThreshold.GreaterThan(decimal.Zero) && conn.Protocol != constants.ConnectionProtocolIPDeep {
+			continue
+		}
+		checked++
+		if _, pingErr := s.Ping(conn.ID); pingErr != nil {
+			logger.Warnw("site_connection_balance_check_ping_failed",
+				"connection_id", conn.ID,
+				"connection_name", conn.Name,
+				"protocol", conn.Protocol,
+				"error", pingErr,
+			)
+			continue
+		}
+		fresh, getErr := s.connRepo.GetByID(conn.ID)
+		if getErr != nil || fresh == nil {
+			continue
+		}
+		if fresh.LastBalance == nil || !fresh.LowBalanceThreshold.GreaterThan(decimal.Zero) || !fresh.LastBalance.LessThan(fresh.LowBalanceThreshold) {
+			continue
+		}
+		now := time.Now()
+		if fresh.LastBalanceAlertAt != nil && now.Sub(*fresh.LastBalanceAlertAt) < lowBalanceAlertCooldown {
+			continue
+		}
+		if s.alertNotifier == nil {
+			continue
+		}
+		if notifyErr := s.alertNotifier.NotifyLowBalance(LowBalanceAlert{
+			ConnectionID:   fresh.ID,
+			ConnectionName: fresh.Name,
+			Protocol:       fresh.Protocol,
+			Balance:        *fresh.LastBalance,
+			Currency:       fresh.LastBalanceCurrency,
+			Threshold:      fresh.LowBalanceThreshold,
+		}); notifyErr != nil {
+			logger.Warnw("site_connection_low_balance_alert_failed",
+				"connection_id", fresh.ID,
+				"connection_name", fresh.Name,
+				"error", notifyErr,
+			)
+			continue
+		}
+		fresh.LastBalanceAlertAt = &now
+		if updateErr := s.connRepo.Update(fresh); updateErr != nil {
+			logger.Warnw("site_connection_low_balance_alert_timestamp_update_failed",
+				"connection_id", fresh.ID,
+				"error", updateErr,
+			)
+		}
+		alerted++
+	}
+	return checked, alerted, nil
+}
+
+func (s *Service) validateIPDeepExchangeRate(rate decimal.Decimal) error {
+	if !rate.GreaterThan(decimal.Zero) {
+		return siteconnectioncontract.ErrInvalidExchangeRate
+	}
+	if s.currencyProvider == nil {
+		return nil
+	}
+	currency, err := s.currencyProvider.GetSiteCurrency("CNY")
+	if err != nil {
+		currency = "CNY"
+	}
+	if strings.ToUpper(strings.TrimSpace(currency)) != "USD" && rate.Equal(decimal.NewFromInt(1)) {
+		return siteconnectioncontract.ErrInvalidExchangeRate
+	}
+	return nil
 }
 
 // normalizeExchangeRate 规范化汇率值，<=0 时返回 1

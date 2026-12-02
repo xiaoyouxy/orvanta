@@ -1,6 +1,7 @@
 package siteconnection_test
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -8,10 +9,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
 	siteconnectioncontract "github.com/dujiao-next/internal/modules/siteconnection/contract"
@@ -20,6 +23,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/crypto"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/upstream"
 
 	"github.com/shopspring/decimal"
 )
@@ -223,11 +227,12 @@ func TestSiteConnectionServiceSupportsIPDeepLifecycleSwitchesAndPing(t *testing.
 	svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
 
 	created, err := svc.Create(siteconnectionapp.CreateInput{
-		Name:      "IPDeep Main",
-		BaseURL:   server.URL,
-		ApiKey:    apiKey,
-		ApiSecret: apiSecret,
-		Protocol:  constants.ConnectionProtocolIPDeep,
+		Name:         "IPDeep Main",
+		BaseURL:      server.URL,
+		ApiKey:       apiKey,
+		ApiSecret:    apiSecret,
+		Protocol:     constants.ConnectionProtocolIPDeep,
+		ExchangeRate: 7.2,
 	})
 	if err != nil {
 		t.Fatalf("create ipdeep connection failed: %v", err)
@@ -289,12 +294,13 @@ func TestSiteConnectionServiceValidatesStaticIPPricingExtraConfig(t *testing.T) 
 		svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
 
 		created, err := svc.Create(siteconnectionapp.CreateInput{
-			Name:        "IPDeep Valid",
-			BaseURL:     "https://ipdeep.example.com",
-			ApiKey:      "k1",
-			ApiSecret:   "s1",
-			Protocol:    constants.ConnectionProtocolIPDeep,
-			ExtraConfig: validPricing,
+			Name:         "IPDeep Valid",
+			BaseURL:      "https://ipdeep.example.com",
+			ApiKey:       "k1",
+			ApiSecret:    "s1",
+			Protocol:     constants.ConnectionProtocolIPDeep,
+			ExchangeRate: 7.2,
+			ExtraConfig:  validPricing,
 		})
 		if err != nil {
 			t.Fatalf("expected valid pricing create to succeed, got %v", err)
@@ -313,12 +319,13 @@ func TestSiteConnectionServiceValidatesStaticIPPricingExtraConfig(t *testing.T) 
 			},
 		}
 		if _, err := svc.Create(siteconnectionapp.CreateInput{
-			Name:        "IPDeep Zero",
-			BaseURL:     "https://ipdeep.example.com",
-			ApiKey:      "k2",
-			ApiSecret:   "s2",
-			Protocol:    constants.ConnectionProtocolIPDeep,
-			ExtraConfig: zeroPricing,
+			Name:         "IPDeep Zero",
+			BaseURL:      "https://ipdeep.example.com",
+			ApiKey:       "k2",
+			ApiSecret:    "s2",
+			Protocol:     constants.ConnectionProtocolIPDeep,
+			ExchangeRate: 7.2,
+			ExtraConfig:  zeroPricing,
 		}); err != nil {
 			t.Fatalf("expected zero optional pricing fields to succeed, got %v", err)
 		}
@@ -433,12 +440,13 @@ func TestSiteConnectionServiceValidatesStaticIPPricingExtraConfig(t *testing.T) 
 			repo := &siteConnectionRepoStub{}
 			svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
 			_, err := svc.Create(siteconnectionapp.CreateInput{
-				Name:        "IPDeep Bad",
-				BaseURL:     "https://ipdeep.example.com",
-				ApiKey:      "k",
-				ApiSecret:   "s",
-				Protocol:    constants.ConnectionProtocolIPDeep,
-				ExtraConfig: tc.extraConfig,
+				Name:         "IPDeep Bad",
+				BaseURL:      "https://ipdeep.example.com",
+				ApiKey:       "k",
+				ApiSecret:    "s",
+				Protocol:     constants.ConnectionProtocolIPDeep,
+				ExchangeRate: 7.2,
+				ExtraConfig:  tc.extraConfig,
 			})
 			if err != siteconnectioncontract.ErrInvalid {
 				t.Fatalf("expected ErrInvalid, got %v", err)
@@ -547,4 +555,211 @@ func (r *siteConnectionRepoStub) ListActive() ([]siteconnectiondomain.Connection
 		return nil, nil
 	}
 	return []siteconnectiondomain.Connection{*r.conn}, nil
+}
+
+type stubCurrencyProvider struct {
+	currency string
+}
+
+func (s stubCurrencyProvider) GetSiteCurrency(defaultValue string) (string, error) {
+	if strings.TrimSpace(s.currency) == "" {
+		return defaultValue, nil
+	}
+	return s.currency, nil
+}
+
+type captureBalanceAlertNotifier struct {
+	alerts []siteconnectionapp.LowBalanceAlert
+}
+
+func (c *captureBalanceAlertNotifier) NotifyLowBalance(alert siteconnectionapp.LowBalanceAlert) error {
+	c.alerts = append(c.alerts, alert)
+	return nil
+}
+
+func TestSiteConnectionIPDeepDefaultBaseURLAndExchangeRateSafeguard(t *testing.T) {
+	t.Run("defaults base_url and rejects invalid or 1:1 rate on CNY storefront", func(t *testing.T) {
+		repo := &siteConnectionRepoStub{}
+		svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+		svc.SetCurrencyProvider(stubCurrencyProvider{currency: "CNY"})
+
+		if _, err := svc.Create(siteconnectionapp.CreateInput{
+			Name:      "IPDeep Zero Rate",
+			ApiKey:    "k1",
+			ApiSecret: "s1",
+			Protocol:  constants.ConnectionProtocolIPDeep,
+		}); !errors.Is(err, siteconnectioncontract.ErrInvalidExchangeRate) {
+			t.Fatalf("expected ErrInvalidExchangeRate for omitted rate, got %v", err)
+		}
+
+		if _, err := svc.Create(siteconnectionapp.CreateInput{
+			Name:         "IPDeep One-to-One CNY",
+			ApiKey:       "k1",
+			ApiSecret:    "s1",
+			Protocol:     constants.ConnectionProtocolIPDeep,
+			ExchangeRate: 1.0,
+		}); !errors.Is(err, siteconnectioncontract.ErrInvalidExchangeRate) {
+			t.Fatalf("expected ErrInvalidExchangeRate for 1:1 rate on CNY store, got %v", err)
+		}
+
+		negThreshold := -5.0
+		if _, err := svc.Create(siteconnectionapp.CreateInput{
+			Name:                "IPDeep Negative Threshold",
+			ApiKey:              "k1",
+			ApiSecret:           "s1",
+			Protocol:            constants.ConnectionProtocolIPDeep,
+			ExchangeRate:        7.25,
+			LowBalanceThreshold: &negThreshold,
+		}); !errors.Is(err, siteconnectioncontract.ErrInvalid) {
+			t.Fatalf("expected ErrInvalid for negative low_balance_threshold, got %v", err)
+		}
+
+		threshold := 20.0
+		created, err := svc.Create(siteconnectionapp.CreateInput{
+			Name:                "IPDeep Valid",
+			ApiKey:              "k1",
+			ApiSecret:           "s1",
+			Protocol:            constants.ConnectionProtocolIPDeep,
+			ExchangeRate:        7.25,
+			LowBalanceThreshold: &threshold,
+		})
+		if err != nil {
+			t.Fatalf("expected valid IPDeep create to succeed, got %v", err)
+		}
+		if created.BaseURL != upstream.DefaultIPDeepBaseURL {
+			t.Fatalf("expected default BaseURL %q, got %q", upstream.DefaultIPDeepBaseURL, created.BaseURL)
+		}
+		if !created.LowBalanceThreshold.Equal(decimal.NewFromInt(20)) {
+			t.Fatalf("expected LowBalanceThreshold 20, got %s", created.LowBalanceThreshold.String())
+		}
+
+		repo.conn.ID = 21
+		badZero := 0.0
+		if _, err := svc.Update(21, siteconnectionapp.UpdateInput{ExchangeRate: &badZero}); !errors.Is(err, siteconnectioncontract.ErrInvalidExchangeRate) {
+			t.Fatalf("expected ErrInvalidExchangeRate on zero update, got %v", err)
+		}
+		badOne := 1.0
+		if _, err := svc.Update(21, siteconnectionapp.UpdateInput{ExchangeRate: &badOne}); !errors.Is(err, siteconnectioncontract.ErrInvalidExchangeRate) {
+			t.Fatalf("expected ErrInvalidExchangeRate on 1:1 update for CNY store, got %v", err)
+		}
+	})
+
+	t.Run("accepts 1:1 rate on USD storefront", func(t *testing.T) {
+		repo := &siteConnectionRepoStub{}
+		svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+		svc.SetCurrencyProvider(stubCurrencyProvider{currency: "USD"})
+
+		created, err := svc.Create(siteconnectionapp.CreateInput{
+			Name:         "IPDeep USD Store",
+			ApiKey:       "k1",
+			ApiSecret:    "s1",
+			Protocol:     constants.ConnectionProtocolIPDeep,
+			ExchangeRate: 1.0,
+		})
+		if err != nil {
+			t.Fatalf("expected 1:1 rate on USD store to succeed, got %v", err)
+		}
+		if !created.ExchangeRate.Equal(decimal.NewFromInt(1)) {
+			t.Fatalf("expected ExchangeRate 1, got %s", created.ExchangeRate.String())
+		}
+	})
+}
+
+func TestSiteConnectionBalancePersistenceAndLowBalanceAlertCooldown(t *testing.T) {
+	apiKey := "ipdeep_bal_key"
+	apiSecret := "ipdeep_bal_secret"
+	currentBalance := "15.50"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/openApi/V2/Account/balance" {
+			http.NotFound(w, r)
+			return
+		}
+		sum := sha256.Sum256([]byte(apiKey + apiSecret))
+		hexHash := hex.EncodeToString(sum[:])
+		aesKey := []byte(hexHash[:32])
+		iv := []byte(hexHash[:16])
+		plain := []byte(`{"USD":` + currentBalance + `}`)
+		pad := aes.BlockSize - len(plain)%aes.BlockSize
+		padded := append(append([]byte(nil), plain...), make([]byte, pad)...)
+		for i := len(plain); i < len(padded); i++ {
+			padded[i] = byte(pad)
+		}
+		block, _ := aes.NewCipher(aesKey)
+		ct := make([]byte, len(padded))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, padded)
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Success": true,
+			"ErrCode": "0",
+			"ErrMsg":  "Success",
+			"ResData": base64.StdEncoding.EncodeToString(ct),
+		})
+	}))
+	defer server.Close()
+
+	repo := &siteConnectionRepoStub{}
+	svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+	notifier := &captureBalanceAlertNotifier{}
+	svc.SetAlertNotifier(notifier)
+
+	threshold := 25.0
+	created, err := svc.Create(siteconnectionapp.CreateInput{
+		Name:                "IPDeep Alert",
+		BaseURL:             server.URL,
+		ApiKey:              apiKey,
+		ApiSecret:           apiSecret,
+		Protocol:            constants.ConnectionProtocolIPDeep,
+		ExchangeRate:        7.2,
+		LowBalanceThreshold: &threshold,
+	})
+	if err != nil {
+		t.Fatalf("create connection failed: %v", err)
+	}
+	created.ID = 31
+	repo.conn.ID = 31
+	repo.conn.Status = constants.ConnectionStatusActive
+
+	checked, alerted, err := svc.CheckBalancesAndAlert(context.Background())
+	if err != nil {
+		t.Fatalf("CheckBalancesAndAlert first run failed: %v", err)
+	}
+	if checked != 1 || alerted != 1 || len(notifier.alerts) != 1 {
+		t.Fatalf("expected checked=1 alerted=1, got checked=%d alerted=%d alerts=%+v", checked, alerted, notifier.alerts)
+	}
+	if repo.conn.LastBalance == nil || !repo.conn.LastBalance.Equal(decimal.RequireFromString("15.50")) || repo.conn.LastBalanceCurrency != "USD" || repo.conn.LastBalanceSyncedAt == nil {
+		t.Fatalf("expected persisted balance 15.50 USD, got %+v", repo.conn)
+	}
+	if repo.conn.LastBalanceAlertAt == nil {
+		t.Fatal("expected LastBalanceAlertAt to be persisted")
+	}
+
+	checked, alerted, err = svc.CheckBalancesAndAlert(context.Background())
+	if err != nil {
+		t.Fatalf("CheckBalancesAndAlert cooldown run failed: %v", err)
+	}
+	if checked != 1 || alerted != 0 || len(notifier.alerts) != 1 {
+		t.Fatalf("expected cooldown to suppress duplicate alert, got checked=%d alerted=%d alerts=%d", checked, alerted, len(notifier.alerts))
+	}
+
+	pastCooldown := time.Now().Add(-7 * time.Hour)
+	repo.conn.LastBalanceAlertAt = &pastCooldown
+	checked, alerted, err = svc.CheckBalancesAndAlert(context.Background())
+	if err != nil {
+		t.Fatalf("CheckBalancesAndAlert post-cooldown run failed: %v", err)
+	}
+	if checked != 1 || alerted != 1 || len(notifier.alerts) != 2 {
+		t.Fatalf("expected alert after 6h cooldown expired, got checked=%d alerted=%d alerts=%d", checked, alerted, len(notifier.alerts))
+	}
+
+	currentBalance = "80.00"
+	repo.conn.LastBalanceAlertAt = &pastCooldown
+	checked, alerted, err = svc.CheckBalancesAndAlert(context.Background())
+	if err != nil {
+		t.Fatalf("CheckBalancesAndAlert healthy balance run failed: %v", err)
+	}
+	if checked != 1 || alerted != 0 || len(notifier.alerts) != 2 {
+		t.Fatalf("expected no alert when balance >= threshold, got checked=%d alerted=%d alerts=%d", checked, alerted, len(notifier.alerts))
+	}
 }

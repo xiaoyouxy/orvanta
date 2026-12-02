@@ -51,6 +51,7 @@ type OrderService struct {
 	resellerAccounting      resellerAccountingTransactions
 	riskControlSvc          orderriskcontract.Controller
 	productMappingService   upstreamStockEnsurer
+	staticIPRouteChecker    StaticIPRouteChecker
 	orderCancelHook         ordercontract.OrderCancelHook
 	expireMinutes           int
 }
@@ -84,6 +85,11 @@ type upstreamStockEnsurer interface {
 	EnsureUpstreamStockForOrder(localSKUID uint, quantity int) error
 }
 
+// StaticIPRouteChecker 是下单前校验静态 IP 采购路由健康度的最小端口。
+type StaticIPRouteChecker interface {
+	EnsurePurchaseRouteHealthy(localSKUID uint) error
+}
+
 // OrderServiceOptions 订单服务构造参数
 type OrderServiceOptions struct {
 	OrderStore              ordercontract.Store
@@ -113,6 +119,14 @@ func (s *OrderService) SetProductMappingService(svc upstreamStockEnsurer) {
 		return
 	}
 	s.productMappingService = svc
+}
+
+// SetStaticIPRouteChecker 注入静态 IP 路由健康校验器（用于下单前阻断无健康路由的静态 IP SKU）。
+func (s *OrderService) SetStaticIPRouteChecker(checker StaticIPRouteChecker) {
+	if s == nil {
+		return
+	}
+	s.staticIPRouteChecker = checker
 }
 
 // SetOrderCancelHook 注入订单取消后置钩子（仅在取消事务提交后调用）。

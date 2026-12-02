@@ -401,6 +401,7 @@ const (
 	TaskProcurementSyncAccepted     = "procurement:sync_accepted"
 	TaskUpstreamSyncProducts        = "upstream:sync_products"
 	TaskUpstreamSyncStock           = "upstream:sync_stock"
+	TaskUpstreamBalanceCheck        = "upstream:balance_check"
 	TaskReconciliationRun           = "reconciliation:run"
 	TaskDownstreamCallback          = "downstream:callback"
 	TaskBotNotify                   = "bot:notify"
@@ -591,6 +592,7 @@ const (
 	NotificationBizTypeProcurement     = "procurement"
 	NotificationBizTypeReconciliation  = "reconciliation"
 	NotificationBizTypeStaticIP        = "static_ip"
+	NotificationBizTypeSiteConnection  = "site_connection"
 )
 
 // 对账差异类型常量

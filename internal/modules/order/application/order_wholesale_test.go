@@ -807,3 +807,42 @@ func TestBuildOrderResultIgnoresUserPriceNotBelowBasePrice(t *testing.T) {
 		t.Fatalf("expected normal member price 80, got %s", result.TotalAmount.String())
 	}
 }
+
+type stubStaticIPRouteChecker struct {
+	err   error
+	calls []uint
+}
+
+func (s *stubStaticIPRouteChecker) EnsurePurchaseRouteHealthy(localSKUID uint) error {
+	s.calls = append(s.calls, localSKUID)
+	return s.err
+}
+
+func TestBuildOrderResultBlocksUnhealthyStaticIPRouteBeforeOrderCreation(t *testing.T) {
+	fixture := setupWholesaleOrderFixture(t, "static_ip_route_health", nil, nil, nil)
+	fixture.product.FulfillmentType = constants.FulfillmentTypeUpstream
+	if err := fixture.db.Save(&fixture.product).Error; err != nil {
+		t.Fatalf("save product failed: %v", err)
+	}
+
+	unhealthy := &stubStaticIPRouteChecker{err: ErrProductNotAvailable}
+	fixture.svc.SetStaticIPRouteChecker(unhealthy)
+	if _, err := fixture.svc.buildOrderResult(orderCreateParams{
+		UserID: fixture.user.ID,
+		Items:  []CreateOrderItem{{ProductID: fixture.product.ID, SKUID: fixture.sku.ID, Quantity: 1}},
+	}); !errors.Is(err, ErrProductNotAvailable) {
+		t.Fatalf("expected ErrProductNotAvailable for unhealthy static IP route, got %v", err)
+	}
+	if len(unhealthy.calls) != 1 || unhealthy.calls[0] != fixture.sku.ID {
+		t.Fatalf("expected route checker called with sku %d, got %v", fixture.sku.ID, unhealthy.calls)
+	}
+
+	healthy := &stubStaticIPRouteChecker{}
+	fixture.svc.SetStaticIPRouteChecker(healthy)
+	if _, err := fixture.svc.buildOrderResult(orderCreateParams{
+		UserID: fixture.user.ID,
+		Items:  []CreateOrderItem{{ProductID: fixture.product.ID, SKUID: fixture.sku.ID, Quantity: 1}},
+	}); err != nil {
+		t.Fatalf("expected healthy static IP route to pass validation, got %v", err)
+	}
+}

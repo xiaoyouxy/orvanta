@@ -1936,7 +1936,7 @@ func TestResetPasswordConcurrentSQLiteWriteAndLatency(t *testing.T) {
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-perf-reset", BaseURL: mockIPDeep.URL, ApiKey: "k-perf-rst", ApiSecret: "s-perf-rst",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create ipdeep conn: %v", err)

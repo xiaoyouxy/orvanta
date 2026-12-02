@@ -207,6 +207,7 @@ func (s *Service) AdminRefundToWallet(
 	if order == nil {
 		return nil, nil, nil, ErrOrderNotFound
 	}
+	s.revokeStaticIPsForFullRefund(order, remark)
 	return order, transactionResult, refundRecordResult, nil
 }
 

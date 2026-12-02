@@ -94,12 +94,15 @@ func (s *Service) PollUpstreamStatus(procurementOrderID uint) error {
 	case "refunded", "partially_refunded":
 		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, detail.Fulfillment)
 	case "partial_failed", "provision_failed":
-		meta := &procurementcontract.Fulfillment{
-			UpstreamAmount:   detail.Amount,
-			UpstreamCurrency: detail.Currency,
-			SuccessCount:     detail.SuccessCount,
-			FailedCount:      detail.FailedCount,
+		meta := &procurementcontract.Fulfillment{}
+		if mappedStatus == "partial_failed" && detail.Fulfillment != nil {
+			copied := *detail.Fulfillment
+			meta = &copied
 		}
+		meta.UpstreamAmount = detail.Amount
+		meta.UpstreamCurrency = detail.Currency
+		meta.SuccessCount = detail.SuccessCount
+		meta.FailedCount = detail.FailedCount
 		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, meta)
 	default:
 		// 状态未变，继续轮询
@@ -357,12 +360,16 @@ func (s *Service) syncAcceptedOrder(ctx context.Context, procOrder *procurementd
 			fulfillment = nil
 		}
 		if mappedStatus == "partial_failed" || mappedStatus == "provision_failed" {
-			fulfillment = &procurementcontract.Fulfillment{
-				UpstreamAmount:   detail.Amount,
-				UpstreamCurrency: detail.Currency,
-				SuccessCount:     detail.SuccessCount,
-				FailedCount:      detail.FailedCount,
+			meta := &procurementcontract.Fulfillment{}
+			if mappedStatus == "partial_failed" && detail.Fulfillment != nil {
+				copied := *detail.Fulfillment
+				meta = &copied
 			}
+			meta.UpstreamAmount = detail.Amount
+			meta.UpstreamCurrency = detail.Currency
+			meta.SuccessCount = detail.SuccessCount
+			meta.FailedCount = detail.FailedCount
+			fulfillment = meta
 		}
 		if cbErr := s.HandleUpstreamCallback(procOrder.ID, mappedStatus, fulfillment); cbErr != nil {
 			logger.Warnw("procurement_sync_accepted_apply_failed",

@@ -1,9 +1,13 @@
 package container
 
 import (
+	"fmt"
+	"strings"
+
 	catalogmappingbootstrap "github.com/dujiao-next/internal/bootstrap/catalogmapping"
 	staticipsupplybootstrap "github.com/dujiao-next/internal/bootstrap/staticipsupply"
 	telegrambroadcast "github.com/dujiao-next/internal/bootstrap/telegrambroadcast"
+	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/logger"
 	apicredentialapp "github.com/dujiao-next/internal/modules/apicredential/application"
 	auditlogapp "github.com/dujiao-next/internal/modules/auditlog/application"
@@ -20,6 +24,7 @@ import (
 	downstreamcallbackqueue "github.com/dujiao-next/internal/modules/downstreamcallback/infrastructure/queueadapter"
 	adminapitokenapp "github.com/dujiao-next/internal/modules/identity/adminapitoken/application"
 	notificationapp "github.com/dujiao-next/internal/modules/notification/application"
+	notificationcontract "github.com/dujiao-next/internal/modules/notification/contract"
 	notificationasyncqueue "github.com/dujiao-next/internal/modules/notification/infrastructure/asyncqueue"
 	notificationfeishu "github.com/dujiao-next/internal/modules/notification/infrastructure/feishu"
 	paymentapp "github.com/dujiao-next/internal/modules/payment/application"
@@ -45,7 +50,45 @@ import (
 	notifyapp "github.com/dujiao-next/internal/modules/telegram/notify/application"
 	notifybotapi "github.com/dujiao-next/internal/modules/telegram/notify/infrastructure/botapi"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 )
+
+type siteConnectionAlertAdapter struct {
+	enqueuer notificationcontract.NotificationEnqueuer
+}
+
+func (a siteConnectionAlertAdapter) NotifyLowBalance(alert siteconnectionapp.LowBalanceAlert) error {
+	if a.enqueuer == nil {
+		return nil
+	}
+	currency := strings.TrimSpace(alert.Currency)
+	balanceText := alert.Balance.StringFixed(2)
+	thresholdText := alert.Threshold.StringFixed(2)
+	if currency != "" {
+		balanceText += " " + currency
+		thresholdText += " " + currency
+	}
+	return a.enqueuer.Enqueue(notificationcontract.EnqueueInput{
+		EventType: constants.NotificationEventExceptionAlert,
+		BizType:   constants.NotificationBizTypeSiteConnection,
+		BizID:     alert.ConnectionID,
+		Data: jsonmap.JSON{
+			"connection_id":   alert.ConnectionID,
+			"connection_name": alert.ConnectionName,
+			"protocol":        alert.Protocol,
+			"balance":         alert.Balance.StringFixed(2),
+			"currency":        currency,
+			"threshold":       alert.Threshold.StringFixed(2),
+			"message": fmt.Sprintf(
+				"上游连接「%s」(%s) 余额不足：当前 %s，低于预警阈值 %s",
+				alert.ConnectionName,
+				alert.Protocol,
+				balanceText,
+				thresholdText,
+			),
+		},
+	})
+}
 
 // initIntegrationServices 装配通知、站点对接、支付、采购、渠道与 Telegram 集成。
 func (c *Container) initIntegrationServices() {
@@ -67,6 +110,10 @@ func (c *Container) initIntegrationServices() {
 	)
 	c.ApiCredentialService = apicredentialapp.NewService(c.ApiCredentialRepo)
 	c.SiteConnectionService = siteconnectionapp.NewService(c.SiteConnectionRepo, c.Config.App.SecretKey, "uploads")
+	c.SiteConnectionService.SetCurrencyProvider(c.SettingService)
+	if c.NotificationService != nil {
+		c.SiteConnectionService.SetAlertNotifier(siteConnectionAlertAdapter{enqueuer: c.NotificationService})
+	}
 	mediaCore := contentapp.NewMediaService(
 		contentgormstore.NewMediaStore(gormdb.DB),
 		localfilestore.New(),

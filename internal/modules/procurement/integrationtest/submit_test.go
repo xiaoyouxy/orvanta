@@ -54,6 +54,7 @@ import (
 	walletapp "github.com/dujiao-next/internal/modules/wallet/application"
 	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
 	walletgormstore "github.com/dujiao-next/internal/modules/wallet/infrastructure/gormstore"
+	"github.com/dujiao-next/internal/queue"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
@@ -484,7 +485,7 @@ func TestSubmitToUpstream_IPDeepConcurrentLeasePreventsDoubleCharge(t *testing.T
 	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-conn", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
-		Protocol: constants.ConnectionProtocolIPDeep,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -562,7 +563,7 @@ func TestSubmitToUpstream_IPDeepTimeoutReconcilesBeforeRetrying(t *testing.T) {
 	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
 	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-timeout", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
-		Protocol: constants.ConnectionProtocolIPDeep,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2,
 	})
 	now := time.Now().Add(-3 * time.Minute)
 	proc := createTestProcurementOrder(t, db, conn.ID, order.ID, order.OrderNo, constants.ProcurementStatusSubmitted)
@@ -598,7 +599,7 @@ func TestSubmitToUpstream_IPDeepTimeoutNotFoundRefusesBlindRebuy(t *testing.T) {
 	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
 	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-timeout-notfound", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
-		Protocol: constants.ConnectionProtocolIPDeep,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2,
 	})
 	proc := createTestProcurementOrder(t, db, conn.ID, order.ID, order.OrderNo, constants.ProcurementStatusSubmitted)
 	expiredLease := time.Now().Add(-3 * time.Minute)
@@ -645,7 +646,7 @@ func TestSubmitToUpstream_LifecycleSwitchesAndRenewRouting(t *testing.T) {
 	// 停新购、保续费连接
 	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-sunset", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &falseVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &falseVal, AllowRenew: &trueVal,
 	})
 
 	// 1. 新购必须被拒绝
@@ -708,6 +709,12 @@ func (stubRenewExpireMinutes) GetOrderPaymentExpireMinutes(defaultValue int) (in
 	return defaultValue, nil
 }
 
+type stubRenewTimeoutQueue struct{}
+
+func (stubRenewTimeoutQueue) EnqueueOrderTimeoutCancel(_ queue.OrderTimeoutCancelPayload, _ time.Duration) error {
+	return nil
+}
+
 func TestRenewSubmitPrecheckBlocksPastCutoffAndRefunds(t *testing.T) {
 	db := setupProcurementTestDB(t)
 	if err := db.AutoMigrate(
@@ -742,7 +749,7 @@ func TestRenewSubmitPrecheckBlocksPastCutoffAndRefunds(t *testing.T) {
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-r4", BaseURL: mockIPDeep.URL, ApiKey: "k-r4", ApiSecret: "s-r4",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -789,7 +796,7 @@ func TestRenewSubmitPrecheckBlocksPastCutoffAndRefunds(t *testing.T) {
 		OrderReader:      staticiporderreader.New(orderStore),
 		CurrencyProvider: stubSupplyCurrencyProvider{currency: "CNY"},
 		Operations:       staticIPStore,
-		OrderCreator:     staticiporderadapter.New(staticIPStore, stubRenewExpireMinutes{}, 15, nil),
+		OrderCreator:     staticiporderadapter.New(staticIPStore, stubRenewExpireMinutes{}, 15, stubRenewTimeoutQueue{}),
 	})
 
 	planPrice := decimal.RequireFromString("58.00")
@@ -1292,7 +1299,7 @@ func TestProcurementUncertainRejectedNeverAutoRefunds(t *testing.T) {
 	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
 	connIPDeep, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "b5-ipdeep", BaseURL: ipdeepNotFoundServer.URL, ApiKey: "k-b5", ApiSecret: "s-b5",
-		Protocol: constants.ConnectionProtocolIPDeep,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2,
 	})
 	connDujiao, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "b5-dujiao", BaseURL: dujiaoServer.URL, ApiKey: "k", ApiSecret: "s",
@@ -1403,7 +1410,7 @@ func TestProcurementPartialDeliveryStaysRejectedPerN2Option1(t *testing.T) {
 	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
 	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-n2", BaseURL: server.URL, ApiKey: "k-n2", ApiSecret: "s-n2",
-		Protocol: constants.ConnectionProtocolIPDeep,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2,
 	})
 	proc := createTestProcurementOrder(t, db, conn.ID, ord.ID, ord.OrderNo, constants.ProcurementStatusAccepted)
 	db.Model(proc).Updates(map[string]any{
@@ -1446,19 +1453,32 @@ func TestProcurementPartialDeliveryStaysRejectedPerN2Option1(t *testing.T) {
 
 	var updatedProc ProcurementOrder
 	db.First(&updatedProc, proc.ID)
-	if updatedProc.Status != constants.ProcurementStatusRejected || updatedProc.DeliveredQuantity != 1 {
-		t.Fatalf("N2 Option 1: expected rejected with delivered_quantity=1, got status=%q delivered=%d", updatedProc.Status, updatedProc.DeliveredQuantity)
+	if updatedProc.Status != constants.ProcurementStatusPartiallyRefunded || updatedProc.DeliveredQuantity != 1 {
+		t.Fatalf("expected partially_refunded with delivered_quantity=1, got status=%q delivered=%d", updatedProc.Status, updatedProc.DeliveredQuantity)
 	}
-	if len(refundSpy.inputs) != 0 {
-		t.Fatalf("N2 Option 1 violation: partial delivery must never auto-refund, got %+v", refundSpy.inputs)
+	if len(refundSpy.inputs) != 1 || refundSpy.inputs[0].FailedCount != 1 || refundSpy.inputs[0].TotalCount != 2 {
+		t.Fatalf("expected 1 proportional auto-refund for 1/2 failed, got %+v", refundSpy.inputs)
 	}
 	if len(notifier.messages) != 1 {
-		t.Fatalf("expected 1 manual intervention alert, got %v", notifier.messages)
+		t.Fatalf("expected 1 partial provisioning alert, got %v", notifier.messages)
 	}
-	var fulfillmentCount int64
-	db.Model(&fulfillmentdomain.Fulfillment{}).Where("order_id = ?", ord.ID).Count(&fulfillmentCount)
-	if fulfillmentCount != 0 {
-		t.Fatalf("partial delivery must not auto-deliver, got %d fulfillments", fulfillmentCount)
+	var fulfillmentRecord fulfillmentdomain.Fulfillment
+	if err := db.Where("order_id = ?", ord.ID).First(&fulfillmentRecord).Error; err != nil {
+		t.Fatalf("expected partial delivery to persist succeeded IP fulfillment, err=%v", err)
+	}
+	var updatedOrder orderdomain.Order
+	if err := db.First(&updatedOrder, ord.ID).Error; err != nil {
+		t.Fatalf("reload order: %v", err)
+	}
+	if updatedOrder.Status != constants.OrderStatusPartiallyRefunded || !updatedOrder.RefundedAmount.Decimal.Equal(decimal.RequireFromString("60.00")) {
+		t.Fatalf("expected local order partially_refunded with refunded_amount=60.00, got status=%q refunded=%s", updatedOrder.Status, updatedOrder.RefundedAmount.String())
+	}
+	account, err := walletSvc.GetAccount(buyer.ID)
+	if err != nil {
+		t.Fatalf("load buyer wallet: %v", err)
+	}
+	if !account.Balance.Decimal.Equal(decimal.RequireFromString("60.00")) {
+		t.Fatalf("expected buyer wallet credited 60.00, got %s", account.Balance.String())
 	}
 }
 
@@ -1539,7 +1559,7 @@ func TestSubmitToUpstream_OperationConflict_FailsDefinitiveRefundsWithoutCalling
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-conflict", BaseURL: server.URL, ApiKey: "k-cf", ApiSecret: "s-cf",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -1627,7 +1647,7 @@ func TestSubmitToUpstream_TerminalFailuresAndManualCancelNotifyOperationTerminat
 		trueVal := true
 		conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
 			Name: "cutoff-conn", BaseURL: "http://127.0.0.1:1", ApiKey: "k", ApiSecret: "s",
-			Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+			Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 		})
 		expSoon := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339)
 		proc := &ProcurementOrder{
@@ -1820,7 +1840,7 @@ func TestSubmitToUpstream_ChangeBandwidthFlowConcurrencyGuardAndRefunds(t *testi
 			OrderReader:      staticiporderreader.New(orderStore),
 			CurrencyProvider: stubSupplyCurrencyProvider{currency: "CNY"},
 			Operations:       staticIPStore,
-			OrderCreator:     staticiporderadapter.New(staticIPStore, stubRenewExpireMinutes{}, 15, nil),
+			OrderCreator:     staticiporderadapter.New(staticIPStore, stubRenewExpireMinutes{}, 15, stubRenewTimeoutQueue{}),
 		})
 
 		walletStore := walletgormstore.New(db)
@@ -2122,7 +2142,7 @@ func TestSubmitToUpstream_AndRetryManual_BlockTerminatedStaticIPOperation(t *tes
 			OrderReader:      staticiporderreader.New(orderStore),
 			CurrencyProvider: stubSupplyCurrencyProvider{currency: "CNY"},
 			Operations:       staticIPStore,
-			OrderCreator:     staticiporderadapter.New(staticIPStore, stubRenewExpireMinutes{}, 15, nil),
+			OrderCreator:     staticiporderadapter.New(staticIPStore, stubRenewExpireMinutes{}, 15, stubRenewTimeoutQueue{}),
 		})
 
 		walletStore := walletgormstore.New(db)

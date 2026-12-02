@@ -86,6 +86,7 @@ import (
 	walletdomain "github.com/dujiao-next/internal/modules/wallet/domain"
 	walletgormstore "github.com/dujiao-next/internal/modules/wallet/infrastructure/gormstore"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
+	"github.com/dujiao-next/internal/queue"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/dujiao-next/internal/upstream"
@@ -912,6 +913,12 @@ func (r blindExpireMinutesReader) GetOrderPaymentExpireMinutes(defaultValue int)
 	return defaultValue, nil
 }
 
+type blindTimeoutQueue struct{}
+
+func (blindTimeoutQueue) EnqueueOrderTimeoutCancel(_ queue.OrderTimeoutCancelPayload, _ time.Duration) error {
+	return nil
+}
+
 func readBlindSpecString(spec jsonmap.JSON, key string) string {
 	if raw, ok := spec[key]; ok {
 		if s, ok := raw.(string); ok {
@@ -1057,7 +1064,7 @@ func TestHeterogeneousSecondProviderBlindFlow(t *testing.T) {
 			staticIPStore,
 			blindExpireMinutesReader{minutes: 20},
 			15,
-			nil,
+			blindTimeoutQueue{},
 		),
 	})
 

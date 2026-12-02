@@ -121,6 +121,10 @@ func (h *AdminHandler) CreateSiteConnection(c *gin.Context) {
 
 	conn, err := h.connections.Create(input)
 	if err != nil {
+		if errors.Is(err, siteconnectioncontract.ErrInvalidExchangeRate) {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.site_connection_invalid_exchange_rate", nil)
+			return
+		}
 		if errors.Is(err, siteconnectioncontract.ErrInvalid) {
 			ginutil.RespondError(c, response.CodeBadRequest, "error.connection_invalid", nil)
 			return
@@ -150,6 +154,10 @@ func (h *AdminHandler) UpdateSiteConnection(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, siteconnectioncontract.ErrNotFound) {
 			ginutil.RespondError(c, response.CodeNotFound, "error.connection_not_found", nil)
+			return
+		}
+		if errors.Is(err, siteconnectioncontract.ErrInvalidExchangeRate) {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.site_connection_invalid_exchange_rate", nil)
 			return
 		}
 		if errors.Is(err, siteconnectioncontract.ErrInvalid) {

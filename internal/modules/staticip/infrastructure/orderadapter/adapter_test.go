@@ -76,17 +76,22 @@ func TestAdapterNormalizesTypedNilDependenciesWithoutPanic(t *testing.T) {
 		TotalAmount:         money.FromDecimal(decimal.RequireFromString("10.00")),
 		Currency:            "CNY",
 	})
-	if err != nil {
-		t.Fatalf("CreateRenewOrder with typed-nil optional deps failed: %v", err)
+	if !errors.Is(err, staticipcontract.ErrQueueUnavailable) {
+		t.Fatalf("expected ErrQueueUnavailable when queue is nil, got res=%#v err=%v", res, err)
 	}
-	if !store.called || res.OrderID != 101 || res.OperationID != 202 {
-		t.Fatalf("unexpected CreateRenewOrder result: %#v (store.called=%v)", res, store.called)
+	if store.called {
+		t.Fatal("expected store not to be called when timeoutQueue is nil")
 	}
 
 	var typedNilClient *queue.Client
 	adapterWithNilClient := New(store, nil, 15, typedNilClient)
 	if adapterWithNilClient.timeoutQueue != nil {
 		t.Fatal("expected typed-nil *queue.Client to be normalized to nil")
+	}
+	if _, err := adapterWithNilClient.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+		UserID: 1, ConnectionID: 2, InstanceIDs: []uint{10}, Quantity: 1,
+	}); !errors.Is(err, staticipcontract.ErrQueueUnavailable) {
+		t.Fatalf("expected ErrQueueUnavailable for typed-nil *queue.Client, got %v", err)
 	}
 }
 

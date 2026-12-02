@@ -126,6 +126,109 @@ func (s *Store) ClaimExpiryReminder(id uint, expireAt time.Time, tierDays int, n
 	return res.RowsAffected > 0, res.Error
 }
 
+func (s *Store) ReleaseByOrderID(orderID uint, reason string, now time.Time) (int64, error) {
+	if orderID == 0 {
+		return 0, nil
+	}
+	ts := now.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	trimmedReason := strings.TrimSpace(reason)
+	var released int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var items []domain.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND order_id = ? AND status <> ?", orderID, constants.StaticIPStatusReleased).
+			Find(&items).Error; err != nil {
+			return err
+		}
+		for i := range items {
+			meta := cloneJSONMap(items[i].ProviderMeta)
+			meta["released_at"] = ts.Format(time.RFC3339)
+			if trimmedReason != "" {
+				meta["release_reason"] = trimmedReason
+			}
+			res := tx.Model(&domain.Instance{}).
+				Where("id = ? AND deleted_at IS NULL AND status <> ?", items[i].ID, constants.StaticIPStatusReleased).
+				Updates(map[string]any{
+					"status":               constants.StaticIPStatusReleased,
+					"pending_operation_id": 0,
+					"provider_meta":        meta,
+					"updated_at":           ts,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			released += res.RowsAffected
+		}
+		return nil
+	})
+	return released, err
+}
+
+func (s *Store) ReleaseByID(id uint, reason string, now time.Time) (*domain.Instance, error) {
+	if id == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	ts := now.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	trimmedReason := strings.TrimSpace(reason)
+	var result *domain.Instance
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var inst domain.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND id = ?", id).
+			First(&inst).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if inst.Status == constants.StaticIPStatusReleased {
+			cp := inst
+			result = &cp
+			return nil
+		}
+		meta := cloneJSONMap(inst.ProviderMeta)
+		meta["released_at"] = ts.Format(time.RFC3339)
+		if trimmedReason != "" {
+			meta["release_reason"] = trimmedReason
+		}
+		if err := tx.Model(&domain.Instance{}).
+			Where("id = ? AND deleted_at IS NULL", inst.ID).
+			Updates(map[string]any{
+				"status":               constants.StaticIPStatusReleased,
+				"pending_operation_id": 0,
+				"provider_meta":        meta,
+				"updated_at":           ts,
+			}).Error; err != nil {
+			return err
+		}
+		inst.Status = constants.StaticIPStatusReleased
+		inst.PendingOperationID = 0
+		inst.ProviderMeta = meta
+		inst.UpdatedAt = ts
+		cp := inst
+		result = &cp
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func cloneJSONMap(src jsonmap.JSON) jsonmap.JSON {
+	out := make(jsonmap.JSON, len(src)+2)
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 func (s *Store) GetByConnectionAndExternalID(connectionID uint, externalInstanceID string) (*domain.Instance, error) {
 	var inst domain.Instance
 	err := s.db.Where("deleted_at IS NULL AND connection_id = ? AND external_instance_id = ?", connectionID, externalInstanceID).First(&inst).Error

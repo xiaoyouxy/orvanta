@@ -416,15 +416,17 @@ func TestIPDeepAdapterGetOrderNormalizesStatusesAndFulfillment(t *testing.T) {
 		t.Fatalf("expected static_ip_v1 delivery schema, got %+v", detail.Fulfillment.DeliveryData)
 	}
 
-	// 3. 部分开通成功（1 成功 + 1 失败）必须标记 partial_failed 且不得生成交付载荷
 	currentResp["SuccessCount"] = 1
 	currentResp["IpInfos"].([]map[string]any)[1]["Status"] = 3
 	detail, err = adapter.GetOrder(context.Background(), UpstreamOrderRef{OrderNo: "IPD-1", DownstreamOrderNo: "DJ-1"})
 	if err != nil {
 		t.Fatalf("GetOrder partial_failed failed: %v", err)
 	}
-	if detail.Status != "partial_failed" || detail.FailedCount != 1 || detail.Fulfillment != nil {
-		t.Fatalf("expected partial_failed without fulfillment, got %+v", detail)
+	if detail.Status != "partial_failed" || detail.SuccessCount != 1 || detail.FailedCount != 1 || detail.Fulfillment == nil {
+		t.Fatalf("expected partial_failed with active fulfillment, got %+v", detail)
+	}
+	if !strings.Contains(detail.Fulfillment.Payload, "proxy1.ipdeep.test:1080:u1:p1") || strings.Contains(detail.Fulfillment.Payload, "proxy2.ipdeep.test") {
+		t.Fatalf("expected partial_failed fulfillment to include only active IP, got %q", detail.Fulfillment.Payload)
 	}
 
 	// 4. 全部开通失败

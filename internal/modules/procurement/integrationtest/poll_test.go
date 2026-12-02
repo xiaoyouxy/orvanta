@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -224,6 +225,15 @@ func (h *captureFulfillmentHook) OnProcurementFulfilled(order *procurementdomain
 	return nil
 }
 
+type recordingAutoRefundPort struct {
+	inputs []procurementcontract.AutoRefundInput
+}
+
+func (r *recordingAutoRefundPort) RefundProcurementFailure(input procurementcontract.AutoRefundInput) error {
+	r.inputs = append(r.inputs, input)
+	return nil
+}
+
 func TestPollUpstreamStatus_IPDeepDeliveredBackfillsAmountAndInvokesHook(t *testing.T) {
 	db := setupProcurementTestDB(t)
 	order := createProcTestOrder(t, db, "IPD-POLL-DEL-1", constants.OrderStatusFulfilling, constants.FulfillmentTypeUpstream)
@@ -248,7 +258,7 @@ func TestPollUpstreamStatus_IPDeepDeliveredBackfillsAmountAndInvokesHook(t *test
 	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
 	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-poll", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
-		Protocol: constants.ConnectionProtocolIPDeep,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2,
 	})
 	proc := createTestProcurementOrder(t, db, conn.ID, order.ID, order.OrderNo, constants.ProcurementStatusAccepted)
 	db.Model(proc).Updates(map[string]any{
@@ -308,7 +318,7 @@ func TestPollUpstreamStatus_IPDeepPartialFailedSuspendsAlertsAndBlocksManualRetr
 	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
 	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-partial", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
-		Protocol: constants.ConnectionProtocolIPDeep,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2,
 	})
 	proc := createTestProcurementOrder(t, db, conn.ID, order.ID, order.OrderNo, constants.ProcurementStatusAccepted)
 	db.Model(proc).Updates(map[string]any{
@@ -318,13 +328,17 @@ func TestPollUpstreamStatus_IPDeepPartialFailedSuspendsAlertsAndBlocksManualRetr
 	})
 
 	notifier := &captureNotifier{}
+	refundStub := &recordingAutoRefundPort{}
+	fulfillmentHook := &captureFulfillmentHook{}
 	orders := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
 	svc := procurementapp.NewService(procurementapp.Options{
-		Repository:     procurementgormstore.New(db),
-		Orders:         procurementorder.New(orders),
-		Connections:    procurementupstream.New(connSvc),
-		OrderLifecycle: procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
-		Notifications:  notifier,
+		Repository:      procurementgormstore.New(db),
+		Orders:          procurementorder.New(orders),
+		Connections:     procurementupstream.New(connSvc),
+		OrderLifecycle:  procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+		Notifications:   notifier,
+		FulfillmentHook: fulfillmentHook,
+		OrderRefund:     refundStub,
 	})
 
 	if err := svc.PollUpstreamStatus(proc.ID); err != nil {
@@ -332,20 +346,30 @@ func TestPollUpstreamStatus_IPDeepPartialFailedSuspendsAlertsAndBlocksManualRetr
 	}
 	var updatedProc ProcurementOrder
 	db.First(&updatedProc, proc.ID)
-	if updatedProc.Status != constants.ProcurementStatusRejected || updatedProc.DeliveredQuantity != 1 {
-		t.Fatalf("expected partial_failed suspended as rejected with delivered_quantity=1, got %+v", updatedProc)
+	if updatedProc.Status != constants.ProcurementStatusPartiallyRefunded || updatedProc.DeliveredQuantity != 1 {
+		t.Fatalf("expected partial_failed delivered and partially_refunded with delivered_quantity=1, got %+v", updatedProc)
+	}
+	if !strings.Contains(updatedProc.UpstreamPayload, "h1.test:1080:u1:p1") {
+		t.Fatalf("expected succeeded IP persisted in upstream_payload, got %q", updatedProc.UpstreamPayload)
 	}
 	if len(notifier.messages) != 1 {
 		t.Fatalf("expected 1 admin alert, got %v", notifier.messages)
 	}
-	var fulfillmentCount int64
-	db.Model(&fulfillmentdomain.Fulfillment{}).Where("order_id = ?", order.ID).Count(&fulfillmentCount)
-	if fulfillmentCount != 0 {
-		t.Fatalf("partial_failed must not auto-deliver to buyer, found %d fulfillments", fulfillmentCount)
+	var fulfillmentRecord fulfillmentdomain.Fulfillment
+	if err := db.Where("order_id = ?", order.ID).First(&fulfillmentRecord).Error; err != nil {
+		t.Fatalf("expected partial_failed to deliver succeeded IP to buyer, err=%v", err)
 	}
-	// 上游已生成单号，手动重试必须被拦截防止重复下单
+	if !strings.Contains(fulfillmentRecord.Payload, "h1.test:1080:u1:p1") {
+		t.Fatalf("unexpected partial fulfillment payload: %q", fulfillmentRecord.Payload)
+	}
+	if fulfillmentHook.called != 1 {
+		t.Fatalf("expected fulfillmentHook called once for partial delivery, got %d", fulfillmentHook.called)
+	}
+	if len(refundStub.inputs) != 1 || refundStub.inputs[0].FailedCount != 1 || refundStub.inputs[0].TotalCount != 2 || refundStub.inputs[0].OrderID != order.ID {
+		t.Fatalf("expected proportional auto-refund for 1/2 failed, got %+v", refundStub.inputs)
+	}
 	if err := svc.RetryManual(proc.ID); err != procurementcontract.ErrStatusInvalid {
-		t.Fatalf("expected RetryManual blocked when upstream_order_no exists, got %v", err)
+		t.Fatalf("expected RetryManual blocked when partial_failed already settled, got %v", err)
 	}
 }
 
@@ -364,7 +388,7 @@ func TestSyncAcceptedOrders_SweepsSubmittedTimeoutAndStringOrderNo(t *testing.T)
 	connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
 	conn, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-sweep", BaseURL: server.URL, ApiKey: "k1", ApiSecret: "s1",
-		Protocol: constants.ConnectionProtocolIPDeep,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2,
 	})
 	order1 := createProcTestOrder(t, db, "IPD-SWEEP-SUB-1", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
 	stalledSub := createTestProcurementOrder(t, db, conn.ID, order1.ID, order1.OrderNo, constants.ProcurementStatusSubmitted)

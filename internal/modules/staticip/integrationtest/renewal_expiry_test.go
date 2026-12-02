@@ -322,7 +322,7 @@ func buildFullP4Services(
 	t.Helper()
 	store := staticipgormstore.New(db)
 	orderStore := ordergormstore.New(db, "test-secret-key-32-bytes-minimum!!")
-	var tq staticiporderadapter.TimeoutCancelEnqueuer
+	var tq staticiporderadapter.TimeoutCancelEnqueuer = &recordingTimeoutQueue{}
 	if timeoutQueue != nil {
 		tq = timeoutQueue
 	}
@@ -714,11 +714,11 @@ func TestRenewStrongRoutingSurvivesCrossVendorSKURebind(t *testing.T) {
 	trueVal := true
 	connA, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "provider-A", BaseURL: serverA.URL, ApiKey: "k-a", ApiSecret: "s-a",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	connB, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "provider-B", BaseURL: serverB.URL, ApiKey: "k-b", ApiSecret: "s-b",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 
 	staticIPSvc, procSvc, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
@@ -802,11 +802,11 @@ func TestRenewConnectionSwitchesAndValidationGuards(t *testing.T) {
 	trueVal := true
 	connSunset, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-sunset", BaseURL: sunsetServer.URL, ApiKey: "k-sun", ApiSecret: "s-sun",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &falseVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &falseVal, AllowRenew: &trueVal,
 	})
 	connNoRenew, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-no-renew", BaseURL: sunsetServer.URL, ApiKey: "k-nr", ApiSecret: "s-nr",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &falseVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &falseVal,
 	})
 
 	staticIPSvc, procSvc, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
@@ -1148,11 +1148,11 @@ func TestHTTPHandlersRenewOrdersAndAdminExpiryScan(t *testing.T) {
 	falseVal := false
 	connOK, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "http-ipdeep-ok", BaseURL: "https://mock.local", ApiKey: "k", ApiSecret: "s",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	connBlocked, _ := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "http-ipdeep-no", BaseURL: "https://mock.local", ApiKey: "k2", ApiSecret: "s2",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &falseVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &falseVal,
 	})
 
 	staticIPSvc, _, store := buildFullP4Services(t, db, connSvc, nil, nil, nil, 0)
@@ -1548,7 +1548,7 @@ func TestRenewCreateCutoffCheckAndResolveSnapshot(t *testing.T) {
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-r4-cutoff", BaseURL: "https://mock.local", ApiKey: "k-r4", ApiSecret: "s-r4",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -1637,7 +1637,7 @@ func TestUpsertBatchDuplicateDeliveryUpdatesNewColumnsAndUserViewSerializesCutof
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-dto-upsert", BaseURL: "https://mock.local", ApiKey: "k-dto", ApiSecret: "s-dto",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -1903,7 +1903,7 @@ func TestApplyRenewFulfillmentUpdatesAndClearsRenewCutoffAt(t *testing.T) {
 	trueVal := true
 	connIPDeep, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-cutoff-fulfill", BaseURL: "https://mock.local", ApiKey: "k-cf", ApiSecret: "s-cf",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create ipdeep conn: %v", err)
@@ -2039,7 +2039,7 @@ func TestSyncInstanceUpdatesAndPersistsRenewCutoffAt(t *testing.T) {
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-sync-cutoff", BaseURL: mockIPDeep.URL, ApiKey: "k-sync-cf", ApiSecret: "s-sync-cf",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -2099,7 +2099,7 @@ func TestCanRenewInstanceAlignsWithCreateRenewOrder(t *testing.T) {
 	trueVal := true
 	connActive, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-cr-active", BaseURL: "https://mock.local", ApiKey: "k-cra", ApiSecret: "s-cra",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create active conn: %v", err)
@@ -2110,7 +2110,7 @@ func TestCanRenewInstanceAlignsWithCreateRenewOrder(t *testing.T) {
 
 	connDisabled, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-cr-disabled", BaseURL: "https://mock.local", ApiKey: "k-crd", ApiSecret: "s-crd",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create disabled conn: %v", err)
@@ -2121,7 +2121,7 @@ func TestCanRenewInstanceAlignsWithCreateRenewOrder(t *testing.T) {
 
 	connPending, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-cr-pending", BaseURL: "https://mock.local", ApiKey: "k-crp", ApiSecret: "s-crp",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create pending conn: %v", err)
@@ -2276,7 +2276,7 @@ func TestApplyRenewFulfillmentClearsPendingOperationIDOnlyForCurrentOp(t *testin
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-pending-op-clear", BaseURL: "https://mock.local", ApiKey: "k-poc", ApiSecret: "s-poc",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -2442,7 +2442,7 @@ func TestResolveForOrderReopensCanceledOpAndDetectsConflict(t *testing.T) {
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-reopen", BaseURL: "https://mock.local", ApiKey: "k-reopen", ApiSecret: "s-reopen",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -2562,7 +2562,7 @@ func TestOrderCancelAndLazyCancelWithoutRedisTerminateStaticIPOperation(t *testi
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-order-cancel", BaseURL: "https://mock.local", ApiKey: "k-oc", ApiSecret: "s-oc",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -3030,7 +3030,7 @@ func TestQuoteBandwidthChangeGuardsPricingAndPerf(t *testing.T) {
 		OrderReader:      staticiporderreader.New(orderStore),
 		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
 		Operations:       store,
-		OrderCreator:     staticiporderadapter.New(store, stubExpireMinutesReader{minutes: 15}, 15, nil),
+		OrderCreator:     staticiporderadapter.New(store, stubExpireMinutesReader{minutes: 15}, 15, &recordingTimeoutQueue{}),
 	})
 
 	if err := db.Create(&staticipdomain.RenewPlan{
@@ -3179,7 +3179,7 @@ func TestBandwidthChangeFulfillmentSpecMigrationAndSubsequentRenew(t *testing.T)
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-bw-fulfill", BaseURL: "https://mock.local", ApiKey: "k-bf", ApiSecret: "s-bf",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -3384,7 +3384,7 @@ func TestRemoteSyncBandwidthMigrationAndStaleRollbackGuard(t *testing.T) {
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-sync-bw", BaseURL: "https://mock.local", ApiKey: "k-sb", ApiSecret: "s-sb",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -3572,7 +3572,7 @@ func TestConcurrentOrderCreationRowLevelCASMutex(t *testing.T) {
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-cas", BaseURL: "https://mock.local", ApiKey: "k-cas", ApiSecret: "s-cas",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -4247,7 +4247,7 @@ func TestSyncInstanceDoesNotOverwriteConcurrentlyRenewedExpireAt(t *testing.T) {
 	trueVal := true
 	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
 		Name: "ipdeep-sync-race", BaseURL: "https://mock.local", ApiKey: "k-sr", ApiSecret: "s-sr",
-		Protocol: constants.ConnectionProtocolIPDeep, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
 	})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
@@ -4346,5 +4346,122 @@ func TestSyncInstanceDoesNotOverwriteConcurrentlyRenewedExpireAt(t *testing.T) {
 	}
 	if reloaded.Status != constants.StaticIPStatusActive {
 		t.Fatalf("stale sync overwrote DB Status: got %q, want %q", reloaded.Status, constants.StaticIPStatusActive)
+	}
+}
+
+func TestStaticIPReleaseRedactsUserCredentialsBlocksSyncAndAdminEndpoint(t *testing.T) {
+	db := setupFileSQLiteTestDB(t, "static_ip_release")
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret", t.TempDir())
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name: "ipdeep-release", BaseURL: "https://mock.local", ApiKey: "k-rel", ApiSecret: "s-rel",
+		Protocol: constants.ConnectionProtocolIPDeep, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	_ = connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive)
+
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key-32-bytes-minimum!!")
+	var providerSyncCalls atomic.Int32
+	providerStub := &hookableSyncGateway{
+		inner: staticipprovider.New(connSvc),
+		onGetIP: func(_ string) (*upstream.StaticIPItem, error) {
+			providerSyncCalls.Add(1)
+			return &upstream.StaticIPItem{Status: constants.StaticIPStatusActive}, nil
+		},
+	}
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  providerStub,
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+		Operations:       store,
+		OrderCreator:     staticiporderadapter.New(store, stubExpireMinutesReader{minutes: 15}, 15, &recordingTimeoutQueue{}),
+	})
+
+	expire := time.Now().UTC().Add(15 * 24 * time.Hour)
+	inst1 := &staticipdomain.Instance{
+		UserID: 9101, OrderID: 501, OrderNo: "DJ-REL-501", ProcurementOrderID: 501, PendingOperationID: 99,
+		ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep, LocalProductID: 1, LocalSKUID: 1,
+		SpecKey: "static_residential:NA:US:LA:1:10", ExternalInstanceID: "rel-ext-1",
+		Host: "proxy1.secret.net", ExitIP: "198.51.100.11", Port: "1080", Username: "u_secret", Password: "p_secret",
+		Protocol: "socks5", Status: constants.StaticIPStatusActive, ExpireAt: &expire,
+	}
+	inst2 := &staticipdomain.Instance{
+		UserID: 9101, OrderID: 502, OrderNo: "DJ-REL-502", ProcurementOrderID: 502, PendingOperationID: 88,
+		ConnectionID: conn.ID, ProviderProtocol: constants.ConnectionProtocolIPDeep, LocalProductID: 1, LocalSKUID: 1,
+		SpecKey: "static_residential:NA:US:LA:1:10", ExternalInstanceID: "rel-ext-2",
+		Host: "proxy2.secret.net", ExitIP: "198.51.100.12", Port: "1081", Username: "u_secret2", Password: "p_secret2",
+		Protocol: "socks5", Status: constants.StaticIPStatusActive, ExpireAt: &expire,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst1, inst2}); err != nil {
+		t.Fatalf("seed instances: %v", err)
+	}
+
+	releasedCount, err := svc.RevokeInstancesByOrderID(501, "full refund")
+	if err != nil || releasedCount != 1 {
+		t.Fatalf("expected 1 released instance for order 501, got count=%d err=%v", releasedCount, err)
+	}
+	releasedAgain, err := svc.RevokeInstancesByOrderID(501, "full refund")
+	if err != nil || releasedAgain != 0 {
+		t.Fatalf("expected idempotent second revoke to release 0 rows, got count=%d err=%v", releasedAgain, err)
+	}
+
+	userView, err := svc.GetUserInstance(9101, inst1.ID)
+	if err != nil {
+		t.Fatalf("GetUserInstance: %v", err)
+	}
+	if userView.Status != constants.StaticIPStatusReleased {
+		t.Fatalf("expected released status, got %q", userView.Status)
+	}
+	if userView.Host != "" || userView.Port != "" || userView.Username != "" || userView.Password != "" {
+		t.Fatalf("expected released user credentials redacted, got host=%q port=%q user=%q pass=%q",
+			userView.Host, userView.Port, userView.Username, userView.Password)
+	}
+	if userView.CanRenew || len(userView.RenewPlans) != 0 {
+		t.Fatalf("expected released instance non-renewable with empty plans, got canRenew=%v plans=%d", userView.CanRenew, len(userView.RenewPlans))
+	}
+
+	adminView, err := svc.GetAdminInstance(inst1.ID)
+	if err != nil {
+		t.Fatalf("GetAdminInstance: %v", err)
+	}
+	if adminView.Host != "proxy1.secret.net" || adminView.Password != "p_secret" || adminView.PendingOperationID != 0 {
+		t.Fatalf("expected admin audit view to retain credentials and clear pending_operation_id, got %+v", adminView)
+	}
+	if adminView.ProviderMeta["release_reason"] != "full refund" || adminView.ProviderMeta["released_at"] == nil {
+		t.Fatalf("expected release metadata recorded in provider_meta, got %+v", adminView.ProviderMeta)
+	}
+
+	if _, err := svc.SyncUserInstance(context.Background(), 9101, inst1.ID); !errors.Is(err, staticipcontract.ErrInstanceReleased) {
+		t.Fatalf("expected SyncUserInstance to return ErrInstanceReleased, got %v", err)
+	}
+	if _, err := svc.SyncAdminInstance(context.Background(), inst1.ID); !errors.Is(err, staticipcontract.ErrInstanceReleased) {
+		t.Fatalf("expected SyncAdminInstance to return ErrInstanceReleased, got %v", err)
+	}
+	if providerSyncCalls.Load() != 0 {
+		t.Fatalf("released instance must never trigger upstream sync, got %d calls", providerSyncCalls.Load())
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	staticiphttp.RegisterAdminRoutes(router.Group("/api/v1/admin"), staticiphttp.NewAdminHandler(svc))
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/admin/static-ips/%d/release", inst2.ID), strings.NewReader(`{"reason":"chargeback"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from admin release endpoint, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	reloaded2, err := store.GetByID(inst2.ID)
+	if err != nil || reloaded2 == nil || reloaded2.Status != constants.StaticIPStatusReleased || reloaded2.PendingOperationID != 0 {
+		t.Fatalf("expected inst2 released via admin endpoint, got %+v err=%v", reloaded2, err)
+	}
+	if reloaded2.ProviderMeta["release_reason"] != "chargeback" {
+		t.Fatalf("expected release_reason=chargeback, got %+v", reloaded2.ProviderMeta)
 	}
 }

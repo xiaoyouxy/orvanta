@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/logger"
 	"github.com/dujiao-next/internal/queue"
 
@@ -123,6 +124,25 @@ func (c *Consumer) handleStaticIPExpiryScan(ctx context.Context, _ *asynq.Task) 
 			"marked_expiring_soon", res.MarkedExpiringSoonCount,
 			"reminders_sent", res.RemindersSentCount,
 		)
+	}
+	return nil
+}
+
+func (c *Consumer) handleUpstreamBalanceCheck(ctx context.Context, _ *asynq.Task) error {
+	if c == nil || c.SiteConnectionService == nil {
+		logger.Debugw("worker_upstream_balance_check_skip_nil")
+		return nil
+	}
+	if claimed, err := cache.SetNX(ctx, "siteconnection:balance_check_period", "1", 25*time.Minute); err == nil && !claimed {
+		return nil
+	}
+	checked, alerted, err := c.SiteConnectionService.CheckBalancesAndAlert(ctx)
+	if err != nil {
+		logger.Warnw("worker_upstream_balance_check_failed", "error", err)
+		return err
+	}
+	if checked > 0 || alerted > 0 {
+		logger.Infow("worker_upstream_balance_check_done", "checked", checked, "alerted", alerted)
 	}
 	return nil
 }

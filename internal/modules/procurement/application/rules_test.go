@@ -154,6 +154,7 @@ func TestIsUpstreamTransitionAllowed(t *testing.T) {
 		{constants.ProcurementStatusFulfilled, "canceled", false},
 		{constants.ProcurementStatusAccepted, "canceled", true},
 		{constants.ProcurementStatusAccepted, "partially_refunded", true},
+		{constants.ProcurementStatusPartiallyRefunded, "partial_failed", false},
 		{constants.ProcurementStatusFulfilled, "refunded", true},
 	} {
 		if got := isUpstreamTransitionAllowed(tc.current, tc.upstream); got != tc.want {

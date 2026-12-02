@@ -20,6 +20,7 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.GET("/static-ips/:id", handler.GetInstance)
 	authorized.POST("/static-ips/:id/sync", handler.SyncInstance)
 	authorized.POST("/static-ips/:id/reset-password", handler.ResetInstancePassword)
+	authorized.POST("/static-ips/:id/release", handler.ReleaseInstance)
 	authorized.POST("/static-ips/expiry-scan", handler.TriggerExpiryScan)
 }
 

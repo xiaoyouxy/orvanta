@@ -24,6 +24,8 @@ type InstanceRepository interface {
 	UpdateExpireAtIfUnchanged(id uint, expectedExpireAt, newExpireAt, newRenewCutoffAt *time.Time, newStatus string, now time.Time) (bool, error)
 	UpdateStatusIfCurrent(id uint, fromStatus, toStatus string, now time.Time) (bool, error)
 	ClaimExpiryReminder(id uint, expireAt time.Time, tierDays int, now time.Time) (bool, error)
+	ReleaseByOrderID(orderID uint, reason string, now time.Time) (int64, error)
+	ReleaseByID(id uint, reason string, now time.Time) (*domain.Instance, error)
 }
 
 // RenewPlanRepository 负责方案 2A 续费周期定价表的持久化。

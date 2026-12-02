@@ -233,17 +233,23 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 			productdomain.ManualSKUAvailable(sku) < item.Quantity {
 			return nil, ErrManualStockInsufficient
 		}
-		if fulfillmentType == constants.FulfillmentTypeUpstream && s.productMappingService != nil {
-			if err := s.productMappingService.EnsureUpstreamStockForOrder(sku.ID, item.Quantity); err != nil {
-				return nil, err
+		if fulfillmentType == constants.FulfillmentTypeUpstream {
+			if s.staticIPRouteChecker != nil && sku.ID > 0 {
+				if err := s.staticIPRouteChecker.EnsurePurchaseRouteHealthy(sku.ID); err != nil {
+					return nil, err
+				}
 			}
-			// 库存检查可能触发实时同步并更新交付表单，重新读取以免用旧 schema 校验。
-			refreshed, err := s.productRepo.GetByID(strconv.FormatUint(uint64(product.ID), 10))
-			if err != nil {
-				return nil, err
-			}
-			if refreshed != nil {
-				product.ManualFormSchemaJSON = refreshed.ManualFormSchemaJSON
+			if s.productMappingService != nil {
+				if err := s.productMappingService.EnsureUpstreamStockForOrder(sku.ID, item.Quantity); err != nil {
+					return nil, err
+				}
+				refreshed, err := s.productRepo.GetByID(strconv.FormatUint(uint64(product.ID), 10))
+				if err != nil {
+					return nil, err
+				}
+				if refreshed != nil {
+					product.ManualFormSchemaJSON = refreshed.ManualFormSchemaJSON
+				}
 			}
 		}
 

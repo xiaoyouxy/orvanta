@@ -3,6 +3,7 @@ package staticiphttp
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type AdminService interface {
 	GetAdminInstance(instanceID uint) (*domain.AdminInstanceView, error)
 	SyncAdminInstance(ctx context.Context, instanceID uint) (*domain.AdminInstanceView, error)
 	ResetAdminInstancePassword(ctx context.Context, adminID, instanceID uint) (*domain.AdminInstanceView, error)
+	AdminReleaseInstance(id uint, reason string) (*domain.Instance, error)
 	ScanExpiringInstances(ctx context.Context, now time.Time) (*domain.ExpiryScanResult, error)
 }
 
@@ -347,6 +349,30 @@ func (h *AdminHandler) ResetInstancePassword(c *gin.Context) {
 	response.Success(c, view)
 }
 
+type releaseInstanceRequest struct {
+	Reason string `json:"reason"`
+}
+
+// ReleaseInstance 管理员手动释放静态 IP 实例。
+func (h *AdminHandler) ReleaseInstance(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req releaseInstanceRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	inst, err := h.service.AdminReleaseInstance(id, req.Reason)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_release_failed")
+		return
+	}
+	response.Success(c, inst)
+}
+
 // TriggerExpiryScan 管理员手动触发静态 IP 到期状态流转与 7d/3d/1d 到期提醒扫描。
 func (h *AdminHandler) TriggerExpiryScan(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
@@ -414,6 +440,10 @@ func respondStaticIPError(c *gin.Context, err error, fallbackKey string) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_password_reset_not_allowed", nil)
 	case errors.Is(err, staticipcontract.ErrPasswordResetCooldown):
 		ginutil.RespondError(c, response.CodeTooManyRequests, "error.static_ip_password_reset_cooldown", nil)
+	case errors.Is(err, staticipcontract.ErrInstanceReleased):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_released", nil)
+	case errors.Is(err, staticipcontract.ErrQueueUnavailable):
+		ginutil.RespondError(c, response.CodeInternal, "error.queue_unavailable", nil)
 	default:
 		ginutil.RespondError(c, response.CodeInternal, fallbackKey, err)
 	}

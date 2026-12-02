@@ -28,6 +28,8 @@ const (
 	TaskResellerConfirmLedger = constants.TaskResellerConfirmLedger
 	// TaskUpstreamSyncStock 上游库存同步任务
 	TaskUpstreamSyncStock = constants.TaskUpstreamSyncStock
+	// TaskUpstreamBalanceCheck 上游连接余额巡检与低余额告警任务
+	TaskUpstreamBalanceCheck = constants.TaskUpstreamBalanceCheck
 	// TaskProcurementSubmit 采购提交任务
 	TaskProcurementSubmit = constants.TaskProcurementSubmit
 	// TaskProcurementPollStatus 采购状态轮询任务
@@ -178,6 +180,11 @@ func NewResellerConfirmLedgerTask() *asynq.Task {
 // NewUpstreamSyncStockTask 创建上游库存同步任务
 func NewUpstreamSyncStockTask() *asynq.Task {
 	return asynq.NewTask(TaskUpstreamSyncStock, nil)
+}
+
+// NewUpstreamBalanceCheckTask 创建上游连接余额巡检任务
+func NewUpstreamBalanceCheckTask() *asynq.Task {
+	return asynq.NewTask(TaskUpstreamBalanceCheck, nil)
 }
 
 // NewProcurementSyncAcceptedTask 创建采购单定时巡检任务

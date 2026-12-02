@@ -104,6 +104,9 @@ func (a *Adapter) resolvePaymentExpireMinutes() int {
 
 // CreateRenewOrder 在单事务内写入 orders、order_items、static_ip_operations，并在提交后入队超时取消任务。
 func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand) (*staticipcontract.CreatedRenewOrder, error) {
+	if a.timeoutQueue == nil {
+		return nil, staticipcontract.ErrQueueUnavailable
+	}
 	if cmd.UserID == 0 || cmd.ConnectionID == 0 || cmd.Quantity <= 0 || len(cmd.InstanceIDs) == 0 {
 		return nil, staticipcontract.ErrInvalidInput
 	}

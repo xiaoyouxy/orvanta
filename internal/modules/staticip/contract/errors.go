@@ -29,4 +29,6 @@ var (
 	ErrBandwidthStepNotConfigured = errors.New("static ip bandwidth step pricing is not configured")
 	ErrBandwidthTargetInvalid     = errors.New("static ip target bandwidth must be greater than current bandwidth and aligned to step")
 	ErrBandwidthTargetPlanMissing = errors.New("static ip target bandwidth tier has no active renew plan")
+	ErrInstanceReleased           = errors.New("static ip instance has been released")
+	ErrQueueUnavailable           = errors.New("queue unavailable")
 )

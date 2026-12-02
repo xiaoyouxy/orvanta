@@ -209,6 +209,45 @@ func (s *Service) ResetAdminInstancePassword(ctx context.Context, adminID, insta
 	return &views[0], nil
 }
 
+// RevokeInstancesByOrderID 按本地订单 ID 幂等释放关联的静态 IP 实例（供全额退款后置钩子调用）。
+func (s *Service) RevokeInstancesByOrderID(orderID uint, reason string) (int64, error) {
+	if orderID == 0 || s == nil || s.instances == nil {
+		return 0, nil
+	}
+	released, err := s.instances.ReleaseByOrderID(orderID, strings.TrimSpace(reason), time.Now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	if released > 0 {
+		logger.Infow("static_ip_instances_revoked_by_order",
+			"order_id", orderID,
+			"released_count", released,
+			"reason", strings.TrimSpace(reason),
+		)
+	}
+	return released, nil
+}
+
+// AdminReleaseInstance 管理员手动释放指定静态 IP 实例，释放后对用户侧隐藏凭据并禁止同步恢复。
+func (s *Service) AdminReleaseInstance(id uint, reason string) (*domain.Instance, error) {
+	if id == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.ReleaseByID(id, strings.TrimSpace(reason), time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil {
+		return nil, staticipcontract.ErrNotFound
+	}
+	logger.Infow("static_ip_instance_released_by_admin",
+		"instance_id", inst.ID,
+		"order_id", inst.OrderID,
+		"reason", strings.TrimSpace(reason),
+	)
+	return inst, nil
+}
+
 func (s *Service) resetInstancePassword(ctx context.Context, inst *domain.Instance, actorType string, actorID uint) (*domain.Instance, error) {
 	now := time.Now().UTC()
 	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
@@ -308,6 +347,9 @@ func (s *Service) acquirePasswordResetSlot(ctx context.Context, instanceID uint,
 }
 
 func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Instance) (*domain.Instance, error) {
+	if inst.Status == constants.StaticIPStatusReleased {
+		return nil, staticipcontract.ErrInstanceReleased
+	}
 	beforePassword := inst.Password
 	beforeMbps := inst.Mbps
 	beforeSpecKey := inst.SpecKey
@@ -546,7 +588,7 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 		canChangeBandwidth, bandwidthStepMbps, bandwidthOptions := idx.resolveBandwidthOptions(inst, caps, conn, now)
 
 		userPlans := make([]domain.UserRenewPlanView, 0, len(matched))
-		if conn.Status == constants.ConnectionStatusActive && conn.AllowRenew && caps.SupportsRenew {
+		if inst.Status != constants.StaticIPStatusReleased && conn.Status == constants.ConnectionStatusActive && conn.AllowRenew && caps.SupportsRenew {
 			for _, plan := range matched {
 				userPlans = append(userPlans, domain.UserRenewPlanView{
 					ID:             plan.ID,
@@ -558,6 +600,17 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 					SortOrder:      plan.SortOrder,
 				})
 			}
+		}
+
+		host := inst.Host
+		port := inst.Port
+		username := inst.Username
+		password := inst.Password
+		if inst.Status == constants.StaticIPStatusReleased {
+			host = ""
+			port = ""
+			username = ""
+			password = ""
 		}
 
 		views = append(views, domain.UserInstanceView{
@@ -578,11 +631,11 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			CountryName:        inst.CountryName,
 			CityCode:           inst.CityCode,
 			CityName:           inst.CityName,
-			Host:               inst.Host,
+			Host:               host,
 			ExitIP:             inst.ExitIP,
-			Port:               inst.Port,
-			Username:           inst.Username,
-			Password:           inst.Password,
+			Port:               port,
+			Username:           username,
+			Password:           password,
 			Protocol:           inst.Protocol,
 			Status:             inst.Status,
 			NativeType:         inst.NativeType,

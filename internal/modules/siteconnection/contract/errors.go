@@ -3,6 +3,7 @@ package contract
 import "errors"
 
 var (
-	ErrNotFound = errors.New("site connection not found")
-	ErrInvalid  = errors.New("site connection is invalid")
+	ErrNotFound            = errors.New("site connection not found")
+	ErrInvalid             = errors.New("site connection is invalid")
+	ErrInvalidExchangeRate = errors.New("site connection exchange rate is invalid")
 )

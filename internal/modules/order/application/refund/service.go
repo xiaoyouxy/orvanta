@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
 
@@ -63,6 +64,11 @@ type Service struct {
 	resellerAccounting resellerAccountingTransactions
 	wallets            *walletapp.Service
 	payments           paymentFeeReader
+	staticIPRevoker    staticIPOrderRevoker
+}
+
+type staticIPOrderRevoker interface {
+	RevokeInstancesByOrderID(orderID uint, reason string) (int64, error)
 }
 
 type affiliateRefundProcessor interface {
@@ -135,6 +141,52 @@ func New(
 
 func (s *Service) SetResellerAccounting(accounting resellerAccountingTransactions) {
 	s.resellerAccounting = accounting
+}
+
+// SetStaticIPRevoker 注入静态 IP 实例回收钩子（仅在全额退款事务提交后调用）。
+func (s *Service) SetStaticIPRevoker(revoker staticIPOrderRevoker) {
+	if s == nil {
+		return
+	}
+	s.staticIPRevoker = revoker
+}
+
+func (s *Service) revokeStaticIPsForFullRefund(order *orderdomain.Order, reason string) {
+	if s == nil || s.staticIPRevoker == nil || order == nil || order.Status != constants.OrderStatusRefunded {
+		return
+	}
+	revokeReason := strings.TrimSpace(reason)
+	if revokeReason == "" {
+		revokeReason = "order fully refunded"
+	}
+	targetIDs := make([]uint, 0, 1+len(order.Children))
+	seen := make(map[uint]struct{}, 1+len(order.Children))
+	if order.ID > 0 {
+		seen[order.ID] = struct{}{}
+		targetIDs = append(targetIDs, order.ID)
+	}
+	if order.ParentID == nil {
+		for i := range order.Children {
+			child := order.Children[i]
+			if child.ID == 0 || child.Status != constants.OrderStatusRefunded {
+				continue
+			}
+			if _, ok := seen[child.ID]; ok {
+				continue
+			}
+			seen[child.ID] = struct{}{}
+			targetIDs = append(targetIDs, child.ID)
+		}
+	}
+	for _, targetID := range targetIDs {
+		if _, err := s.staticIPRevoker.RevokeInstancesByOrderID(targetID, revokeReason); err != nil {
+			logger.Warnw("order_refund_revoke_static_ip_failed",
+				"order_id", order.ID,
+				"target_order_id", targetID,
+				"error", err,
+			)
+		}
+	}
 }
 
 // ParseRefundAmount 解析并校验退款金额。
@@ -397,6 +449,7 @@ func (s *Service) AdminManualRefund(input AdminManualRefundInput) (*orderdomain.
 	if order == nil {
 		return nil, nil, ErrOrderNotFound
 	}
+	s.revokeStaticIPsForFullRefund(order, recordRemark)
 	return order, createdRecord, nil
 }
 

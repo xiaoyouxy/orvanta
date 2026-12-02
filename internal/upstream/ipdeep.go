@@ -20,7 +20,9 @@ import (
 )
 
 const (
-	ipdeepDefaultBaseURL         = "https://openapi.ipdeep.com"
+	// DefaultIPDeepBaseURL 是 IPDeep OpenAPI 的默认网关地址。
+	DefaultIPDeepBaseURL         = "https://openapi.ipdeep.com"
+	ipdeepDefaultBaseURL         = DefaultIPDeepBaseURL
 	ipdeepDefaultLang            = "zh"
 	ipdeepStaticResidential      = "staticResidential"
 	ipdeepStaticDataCenter       = "staticDataCenter"
@@ -941,6 +943,10 @@ func normalizeIPDeepOrderDetail(raw *ipdeepOrderInfoResp) *UpstreamOrderDetail {
 		status = "provision_failed"
 	case failedCount > 0 || (len(items) > 0 && successCount < len(items)):
 		status = "partial_failed"
+		if len(activeItems) > 0 {
+			now := time.Now()
+			fulfillment = FormatStaticIPFulfillment(activeItems, &now)
+		}
 	default:
 		status = "delivered"
 		now := time.Now()

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	orderapp "github.com/dujiao-next/internal/modules/order/application"
 	orderrefund "github.com/dujiao-next/internal/modules/order/application/refund"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
@@ -44,6 +45,24 @@ func (a staticIPPurchaseRouteAdapter) ResolvePurchaseRoute(localSKUID uint, excl
 
 func (a staticIPPurchaseRouteAdapter) RecordRouteFailure(routeID uint, failureCode string) error {
 	return a.supply.RecordRouteFailure(routeID, failureCode)
+}
+
+type staticIPOrderRouteChecker struct {
+	supply staticipsupplycontract.PurchaseRouteResolver
+}
+
+func (a staticIPOrderRouteChecker) EnsurePurchaseRouteHealthy(localSKUID uint) error {
+	if a.supply == nil || localSKUID == 0 {
+		return nil
+	}
+	_, owned, err := a.supply.ResolvePurchaseRoute(localSKUID, nil)
+	if !owned {
+		return nil
+	}
+	if err != nil {
+		return orderapp.ErrProductNotAvailable
+	}
+	return nil
 }
 
 type procurementAutoRefundAdapter struct {
@@ -176,8 +195,16 @@ func formatManualFulfillmentSettlementMessage(prev string) string {
 func (c *Container) wireServiceDependencies() {
 	c.UserAuthService.SetMemberLevelService(c.MemberLevelService)
 	c.OrderRefundService.SetResellerAccounting(c.ResellerAccountingLedger)
+	if c.OrderRefundService != nil && c.StaticIPService != nil {
+		c.OrderRefundService.SetStaticIPRevoker(c.StaticIPService)
+	}
 	if c.OrderService != nil && c.StaticIPService != nil {
 		c.OrderService.SetOrderCancelHook(c.StaticIPService)
+	}
+	if c.OrderService != nil && c.StaticIPSupplyService != nil {
+		c.OrderService.SetStaticIPRouteChecker(staticIPOrderRouteChecker{
+			supply: c.StaticIPSupplyService,
+		})
 	}
 	if c.ProcurementOrderService != nil {
 		if c.StaticIPSupplyService != nil {

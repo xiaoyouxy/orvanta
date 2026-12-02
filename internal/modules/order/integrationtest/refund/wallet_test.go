@@ -1244,3 +1244,114 @@ func BenchmarkAdminRefundToWalletIdempotentConcurrent(b *testing.B) {
 		b.Fatalf("expected %d wallet transactions, got %d", b.N, txnCount)
 	}
 }
+
+type recordingStaticIPRevoker struct {
+	calls []struct {
+		orderID uint
+		reason  string
+	}
+	onRevoke func(orderID uint) error
+}
+
+func (r *recordingStaticIPRevoker) RevokeInstancesByOrderID(orderID uint, reason string) (int64, error) {
+	r.calls = append(r.calls, struct {
+		orderID uint
+		reason  string
+	}{orderID: orderID, reason: reason})
+	if r.onRevoke != nil {
+		if err := r.onRevoke(orderID); err != nil {
+			return 0, err
+		}
+	}
+	return 1, nil
+}
+
+func TestOrderFullRefundRevokesStaticIPsPostCommitForParentAndChildren(t *testing.T) {
+	t.Run("wallet refund revokes on full refund only and runs post-commit without sqlite deadlock", func(t *testing.T) {
+		svc, db := setupOrderRefundWalletTest(t)
+		revoker := &recordingStaticIPRevoker{
+			onRevoke: func(orderID uint) error {
+				return db.Model(&orderdomain.Order{}).Where("id = ?", orderID).Update("updated_at", time.Now()).Error
+			},
+		}
+		svc.SetStaticIPRevoker(revoker)
+
+		createTestUser(t, db, 8801)
+		parent := createTestOrder(t, db, 8801, "DJ-REV-WALLET", decimal.NewFromInt(100))
+		paidAt := time.Now()
+		_ = db.Model(&orderdomain.Order{}).Where("id = ?", parent.ID).Updates(map[string]any{
+			"status": constants.OrderStatusDelivered, "paid_at": paidAt,
+		}).Error
+		parent.PaidAt = &paidAt
+		child := createTestChildOrderWithFulfillmentType(
+			t, db, parent, "DJ-REV-WALLET-1", constants.OrderStatusDelivered,
+			decimal.NewFromInt(100), constants.FulfillmentTypeUpstream, true,
+		)
+
+		if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+			OrderID: parent.ID,
+			Amount:  money.FromDecimal(decimal.NewFromInt(40)),
+			Remark:  "partial wallet refund",
+		}); err != nil {
+			t.Fatalf("partial wallet refund failed: %v", err)
+		}
+		if len(revoker.calls) != 0 {
+			t.Fatalf("partial refund must not revoke static IPs, got %+v", revoker.calls)
+		}
+
+		if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+			OrderID: parent.ID,
+			Amount:  money.FromDecimal(decimal.NewFromInt(60)),
+			Remark:  "remaining wallet refund",
+		}); err != nil {
+			t.Fatalf("final wallet refund failed: %v", err)
+		}
+		if len(revoker.calls) != 2 || revoker.calls[0].orderID != parent.ID || revoker.calls[1].orderID != child.ID {
+			t.Fatalf("expected parent (%d) and child (%d) revoked on full wallet refund, got %+v", parent.ID, child.ID, revoker.calls)
+		}
+	})
+
+	t.Run("manual refund revokes on full refund only", func(t *testing.T) {
+		svc, db := setupOrderRefundWalletTest(t)
+		revoker := &recordingStaticIPRevoker{
+			onRevoke: func(orderID uint) error {
+				return db.Model(&orderdomain.Order{}).Where("id = ?", orderID).Update("updated_at", time.Now()).Error
+			},
+		}
+		svc.SetStaticIPRevoker(revoker)
+
+		createTestUser(t, db, 8802)
+		parent := createTestOrder(t, db, 8802, "DJ-REV-MANUAL", decimal.NewFromInt(80))
+		paidAt := time.Now()
+		_ = db.Model(&orderdomain.Order{}).Where("id = ?", parent.ID).Updates(map[string]any{
+			"status": constants.OrderStatusDelivered, "paid_at": paidAt,
+		}).Error
+		parent.PaidAt = &paidAt
+		child := createTestChildOrderWithFulfillmentType(
+			t, db, parent, "DJ-REV-MANUAL-1", constants.OrderStatusDelivered,
+			decimal.NewFromInt(80), constants.FulfillmentTypeUpstream, true,
+		)
+
+		if _, _, err := svc.AdminManualRefund(AdminManualRefundInput{
+			OrderID: parent.ID,
+			Amount:  money.FromDecimal(decimal.NewFromInt(30)),
+			Remark:  "partial manual",
+		}); err != nil {
+			t.Fatalf("partial manual refund failed: %v", err)
+		}
+		if len(revoker.calls) != 0 {
+			t.Fatalf("partial manual refund must not revoke static IPs, got %+v", revoker.calls)
+		}
+
+		if _, _, err := svc.AdminManualRefund(AdminManualRefundInput{
+			OrderID: parent.ID,
+			Amount:  money.FromDecimal(decimal.NewFromInt(50)),
+			Remark:  "full manual",
+		}); err != nil {
+			t.Fatalf("full manual refund failed: %v", err)
+		}
+		if len(revoker.calls) != 2 || revoker.calls[0].orderID != parent.ID || revoker.calls[1].orderID != child.ID {
+			t.Fatalf("expected parent (%d) and child (%d) revoked on full manual refund, got %+v", parent.ID, child.ID, revoker.calls)
+		}
+	})
+}

@@ -124,6 +124,15 @@ func registerPeriodicTasks(scheduler *asynq.Scheduler, consumer *jobconsumer.Con
 			logger.Infow("scheduler_register_static_ip_expiry_scan_ok", "entry_id", entryID)
 		}
 	}
+	if consumer.SiteConnectionService != nil {
+		task := queue.NewUpstreamBalanceCheckTask()
+		entryID, err := scheduler.Register("@every 30m", task, asynq.Queue(queue.DefaultQueue))
+		if err != nil {
+			logger.Warnw("scheduler_register_upstream_balance_check_failed", "error", err)
+		} else {
+			logger.Infow("scheduler_register_upstream_balance_check_ok", "entry_id", entryID)
+		}
+	}
 }
 
 // Name 服务名称
