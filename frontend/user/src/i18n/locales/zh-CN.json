@@ -1812,7 +1812,7 @@
     },
     "filters": {
       "keyword": "关键词 / 出口 IP",
-      "keywordPlaceholder": "搜索出口 IP、主机名或订单号",
+      "keywordPlaceholder": "搜索出口 IP、主机名、订单号或备注",
       "status": "实例状态",
       "search": "搜索",
       "reset": "重置",
@@ -1958,6 +1958,20 @@
       "cancel": "取消",
       "confirm": "创建升级订单并去支付",
       "submitting": "正在创建订单..."
+    },
+    "note": {
+      "label": "实例备注",
+      "add": "添加备注",
+      "edit": "编辑备注",
+      "placeholder": "输入用途、店铺或账号标签（最多 {max} 字）",
+      "save": "保存",
+      "saving": "保存中...",
+      "cancel": "取消",
+      "clear": "清空",
+      "tooLong": "备注最多 {max} 个字符",
+      "saveSuccess": "备注已保存",
+      "clearSuccess": "备注已清空",
+      "saveFailed": "保存备注失败，请稍后重试"
     },
     "messages": {
       "loadFailed": "加载静态 IP 列表失败，请稍后重试",

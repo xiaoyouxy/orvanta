@@ -264,8 +264,8 @@ func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Insta
 	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
 		pattern := "%" + strings.ToLower(keyword) + "%"
 		query = query.Where(
-			"LOWER(exit_ip) LIKE ? OR LOWER(host) LIKE ? OR LOWER(order_no) LIKE ? OR LOWER(external_instance_id) LIKE ? OR LOWER(country_name) LIKE ? OR LOWER(city_name) LIKE ?",
-			pattern, pattern, pattern, pattern, pattern, pattern,
+			"LOWER(exit_ip) LIKE ? OR LOWER(host) LIKE ? OR LOWER(order_no) LIKE ? OR LOWER(external_instance_id) LIKE ? OR LOWER(country_name) LIKE ? OR LOWER(city_name) LIKE ? OR LOWER(user_note) LIKE ?",
+			pattern, pattern, pattern, pattern, pattern, pattern, pattern,
 		)
 	}
 
@@ -511,6 +511,30 @@ func (s *Store) UpdatePasswordColumn(id uint, newPassword string, now time.Time)
 			"password":       newPassword,
 			"last_synced_at": &now,
 			"updated_at":     now,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return staticipcontract.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateUserNote(id uint, note string, updatedAt time.Time) error {
+	if id == 0 {
+		return staticipcontract.ErrInvalidInput
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	} else {
+		updatedAt = updatedAt.UTC()
+	}
+	res := s.db.Model(&domain.Instance{}).
+		Where("id = ? AND deleted_at IS NULL", id).
+		Updates(map[string]any{
+			"user_note":  note,
+			"updated_at": updatedAt,
 		})
 	if res.Error != nil {
 		return res.Error

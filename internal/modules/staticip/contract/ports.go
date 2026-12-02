@@ -19,6 +19,7 @@ type InstanceRepository interface {
 	UpsertBatch(instances []*domain.Instance) error
 	UpdateSyncedFields(instance *domain.Instance) error
 	UpdatePasswordColumn(id uint, newPassword string, now time.Time) error
+	UpdateUserNote(id uint, note string, updatedAt time.Time) error
 	UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword string, now time.Time) (bool, error)
 	UpdateBandwidthIfUnchanged(id uint, expectedMbps, newMbps int, nextSpecKey string, now time.Time) (bool, error)
 	UpdateExpireAtIfUnchanged(id uint, expectedExpireAt, newExpireAt, newRenewCutoffAt *time.Time, newStatus string, now time.Time) (bool, error)

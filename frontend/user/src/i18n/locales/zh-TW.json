@@ -1812,7 +1812,7 @@
     },
     "filters": {
       "keyword": "關鍵字 / 出口 IP",
-      "keywordPlaceholder": "搜尋出口 IP、主機名或訂單號",
+      "keywordPlaceholder": "搜尋出口 IP、主機名、訂單號或備註",
       "status": "實例狀態",
       "search": "搜尋",
       "reset": "重置",
@@ -1958,6 +1958,20 @@
       "cancel": "取消",
       "confirm": "建立升級訂單並去支付",
       "submitting": "正在建立訂單..."
+    },
+    "note": {
+      "label": "實例備註",
+      "add": "新增備註",
+      "edit": "編輯備註",
+      "placeholder": "輸入用途、店鋪或帳號標籤（最多 {max} 字）",
+      "save": "儲存",
+      "saving": "儲存中...",
+      "cancel": "取消",
+      "clear": "清除",
+      "tooLong": "備註最多 {max} 個字元",
+      "saveSuccess": "備註已儲存",
+      "clearSuccess": "備註已清除",
+      "saveFailed": "儲存備註失敗，請稍後重試"
     },
     "messages": {
       "loadFailed": "載入靜態 IP 列表失敗，請稍後重試",

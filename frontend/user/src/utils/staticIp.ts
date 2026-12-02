@@ -437,6 +437,29 @@ export function formatStaticIPRegion(item: {
     return cleanStr(item.area_name) || cleanStr(item.area_code) || '-'
 }
 
+export const STATIC_IP_NOTE_MAX_LENGTH = 255
+
+export interface NormalizedStaticIPNote {
+    value: string
+    runeCount: number
+    valid: boolean
+}
+
+export function countUnicodeRunes(value: string | null | undefined): number {
+    if (!value) return 0
+    return Array.from(value).length
+}
+
+export function normalizeStaticIPNoteInput(raw: string | null | undefined): NormalizedStaticIPNote {
+    const value = cleanStr(raw)
+    const runeCount = countUnicodeRunes(value)
+    return {
+        value,
+        runeCount,
+        valid: runeCount <= STATIC_IP_NOTE_MAX_LENGTH,
+    }
+}
+
 export function calculateRenewTotalAmount(unitPrice: string, quantity: number): string {
     const raw = cleanStr(unitPrice)
     if (!raw || !Number.isFinite(quantity) || quantity <= 0) return '0.00'

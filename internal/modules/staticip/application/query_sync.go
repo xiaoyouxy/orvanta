@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/constants"
@@ -18,7 +19,10 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-const passwordResetCooldown = 60 * time.Second
+const (
+	passwordResetCooldown    = 60 * time.Second
+	maxStaticIPUserNoteRunes = 255
+)
 
 type passwordResetGuard struct {
 	mu            sync.Mutex
@@ -69,6 +73,41 @@ func (s *Service) GetUserInstance(userID, instanceID uint) (*domain.UserInstance
 	if inst == nil || inst.UserID != userID {
 		return nil, staticipcontract.ErrNotFound
 	}
+	views, err := s.buildUserInstanceViews([]domain.Instance{*inst})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// UpdateUserNote 更新会员静态 IP 实例的自定义备注（留空表示清除，最长 255 个 Unicode 字符）。
+func (s *Service) UpdateUserNote(userID, instanceID uint, rawNote string) (*domain.UserInstanceView, error) {
+	if userID == 0 {
+		return nil, staticipcontract.ErrForbidden
+	}
+	if instanceID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	note := strings.TrimSpace(rawNote)
+	if utf8.RuneCountInString(note) > maxStaticIPUserNoteRunes {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	inst, err := s.instances.GetByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil {
+		return nil, staticipcontract.ErrNotFound
+	}
+	if inst.UserID != userID {
+		return nil, staticipcontract.ErrForbidden
+	}
+	now := time.Now().UTC()
+	if err := s.instances.UpdateUserNote(inst.ID, note, now); err != nil {
+		return nil, err
+	}
+	inst.UserNote = note
+	inst.UpdatedAt = now
 	views, err := s.buildUserInstanceViews([]domain.Instance{*inst})
 	if err != nil {
 		return nil, err
@@ -415,6 +454,7 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 			inst.ExpireAt = fresh.ExpireAt
 			inst.RenewCutoffAt = fresh.RenewCutoffAt
 			inst.Status = fresh.Status
+			inst.UserNote = fresh.UserNote
 		}
 	}
 	return inst, nil
@@ -638,6 +678,7 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			Password:           password,
 			Protocol:           inst.Protocol,
 			Status:             inst.Status,
+			UserNote:           inst.UserNote,
 			NativeType:         inst.NativeType,
 			Mbps:               inst.Mbps,
 			IsSpecialOffer:     inst.IsSpecialOffer,

@@ -2067,3 +2067,263 @@ func TestResetPasswordConcurrentSQLiteWriteAndLatency(t *testing.T) {
 	t.Logf("post-stub local UpdatePasswordColumn + view (5 runs): runs=%v median=%v range=[%v, %v]",
 		postStubWriteDurations, sortedPost[runs/2], sortedPost[0], sortedPost[runs-1])
 }
+
+func TestStaticIPUserNote(t *testing.T) {
+	db, _ := setupStaticIPTestDB(t)
+	conn := seedConnection(t, db, "ipdeep-note", constants.ConnectionProtocolIPDeep, 7.2, 10, "none", true)
+	prod, sku := seedProductAndSKU(t, db, "note-prod", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key")
+
+	now := time.Now().UTC().Truncate(time.Second)
+	expireAt := now.Add(30 * 24 * time.Hour)
+	newExpireAt := now.Add(60 * 24 * time.Hour)
+
+	gw := &fakeProviderGateway{
+		connections: map[uint]*staticipcontract.ConnectionSummary{
+			conn.ID: {
+				ID:       conn.ID,
+				Name:     conn.Name,
+				Protocol: constants.ConnectionProtocolIPDeep,
+				Status:   constants.ConnectionStatusActive,
+			},
+		},
+		ipByExtID: map[string]*upstream.StaticIPItem{
+			"ext-note-1": {
+				ExternalInstanceID: "ext-note-1",
+				Host:               "synced-host.example",
+				ExitIP:             "198.51.100.77",
+				Port:               "2080",
+				Username:           "user-synced",
+				Password:           "pass-synced",
+				Protocol:           "socks5",
+				Status:             constants.StaticIPStatusActive,
+				ExpireAt:           &expireAt,
+			},
+		},
+	}
+
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  gw,
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+	})
+
+	inst1 := &staticipdomain.Instance{
+		UserID:             501,
+		OrderID:            5101,
+		OrderNo:            "DJ-NOTE-1",
+		ProcurementOrderID: 5201,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		SpecKey:            "staticresidential:NA:US:NYC:1:10",
+		ExternalInstanceID: "ext-note-1",
+		Host:               "initial-host.example",
+		ExitIP:             "198.51.100.71",
+		Port:               "1080",
+		Username:           "u1",
+		Password:           "p1",
+		Protocol:           "socks5",
+		Status:             constants.StaticIPStatusActive,
+		Mbps:               10,
+		ExpireAt:           &expireAt,
+	}
+	inst2 := &staticipdomain.Instance{
+		UserID:             501,
+		OrderID:            5102,
+		OrderNo:            "DJ-NOTE-2",
+		ProcurementOrderID: 5202,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		SpecKey:            "staticresidential:NA:US:LAX:1:10",
+		ExternalInstanceID: "ext-note-2",
+		Host:               "other-host.example",
+		ExitIP:             "198.51.100.72",
+		Port:               "1080",
+		Username:           "u2",
+		Password:           "p2",
+		Protocol:           "socks5",
+		Status:             constants.StaticIPStatusActive,
+		Mbps:               10,
+		ExpireAt:           &expireAt,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst1, inst2}); err != nil {
+		t.Fatalf("seed instances: %v", err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	userGroup := router.Group("/api/v1")
+	userGroup.Use(func(c *gin.Context) {
+		switch c.GetHeader("X-Test-User") {
+		case "999":
+			c.Set("user_id", uint(999))
+		default:
+			c.Set("user_id", uint(501))
+		}
+		c.Next()
+	})
+	staticiphttp.RegisterUserRoutes(userGroup, staticiphttp.NewUserHandler(svc))
+
+	doPatchNote := func(id uint, userHeader string, note string) (int, staticipdomain.UserInstanceView, string) {
+		bodyBytes, err := json.Marshal(map[string]string{"user_note": note})
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/v1/static-ips/%d/note", id), bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		if userHeader != "" {
+			req.Header.Set("X-Test-User", userHeader)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var env struct {
+			StatusCode int                             `json:"status_code"`
+			Data       staticipdomain.UserInstanceView `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode response: %v body=%s", err, w.Body.String())
+		}
+		return env.StatusCode, env.Data, w.Body.String()
+	}
+
+	view, err := svc.UpdateUserNote(501, inst1.ID, "  US-Shop-Alpha 主账号 🚀  ")
+	if err != nil {
+		t.Fatalf("UpdateUserNote set failed: %v", err)
+	}
+	if view.UserNote != "US-Shop-Alpha 主账号 🚀" {
+		t.Fatalf("view.UserNote=%q, want trimmed value", view.UserNote)
+	}
+	reloaded, err := store.GetByID(inst1.ID)
+	if err != nil || reloaded == nil || reloaded.UserNote != "US-Shop-Alpha 主账号 🚀" {
+		t.Fatalf("DB user_note after set=%+v err=%v", reloaded, err)
+	}
+	adminView, err := svc.GetAdminInstance(inst1.ID)
+	if err != nil || adminView == nil || adminView.UserNote != "US-Shop-Alpha 主账号 🚀" {
+		t.Fatalf("admin view missing user_note: %+v err=%v", adminView, err)
+	}
+
+	exactMax := strings.Repeat("备", 254) + "🚀"
+	code, httpView, body := doPatchNote(inst1.ID, "501", "  "+exactMax+"  ")
+	if code != 0 || httpView.UserNote != exactMax {
+		t.Fatalf("PATCH 255 runes failed: code=%d body=%s", code, body)
+	}
+
+	tooLong := strings.Repeat("备", 254) + "🚀🔥"
+	if _, err := svc.UpdateUserNote(501, inst1.ID, tooLong); !errors.Is(err, staticipcontract.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for 256 runes, got %v", err)
+	}
+	code, _, body = doPatchNote(inst1.ID, "501", tooLong)
+	if code != 400 {
+		t.Fatalf("PATCH 256 runes want status_code=400, got code=%d body=%s", code, body)
+	}
+
+	if _, err := svc.UpdateUserNote(999, inst1.ID, "hijack"); !errors.Is(err, staticipcontract.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for non-owner, got %v", err)
+	}
+	code, _, body = doPatchNote(inst1.ID, "999", "hijack")
+	if code != 403 {
+		t.Fatalf("PATCH non-owner want status_code=403, got code=%d body=%s", code, body)
+	}
+
+	if _, err := svc.UpdateUserNote(501, 999999, "missing"); !errors.Is(err, staticipcontract.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing instance, got %v", err)
+	}
+	code, _, body = doPatchNote(999999, "501", "missing")
+	if code != 404 {
+		t.Fatalf("PATCH missing instance want status_code=404, got code=%d body=%s", code, body)
+	}
+
+	const preservedNote = "Shop-Beta 店铺主力节点"
+	if _, err := svc.UpdateUserNote(501, inst1.ID, preservedNote); err != nil {
+		t.Fatalf("set preserved note: %v", err)
+	}
+
+	listByNote, total, err := svc.ListUserInstances(501, staticipcontract.InstanceListFilter{Keyword: "shop-beta"})
+	if err != nil {
+		t.Fatalf("ListUserInstances by ASCII note keyword: %v", err)
+	}
+	if total != 1 || len(listByNote) != 1 || listByNote[0].ID != inst1.ID || listByNote[0].UserNote != preservedNote {
+		t.Fatalf("ListUserInstances ASCII keyword mismatch: total=%d items=%+v", total, listByNote)
+	}
+
+	listByCJKNote, totalCJK, err := svc.ListUserInstances(501, staticipcontract.InstanceListFilter{Keyword: "主力节点"})
+	if err != nil {
+		t.Fatalf("ListUserInstances by CJK note keyword: %v", err)
+	}
+	if totalCJK != 1 || len(listByCJKNote) != 1 || listByCJKNote[0].ID != inst1.ID {
+		t.Fatalf("ListUserInstances CJK keyword mismatch: total=%d items=%+v", totalCJK, listByCJKNote)
+	}
+
+	syncedView, err := svc.SyncUserInstance(context.Background(), 501, inst1.ID)
+	if err != nil {
+		t.Fatalf("SyncUserInstance failed: %v", err)
+	}
+	if syncedView.UserNote != preservedNote || syncedView.Host != "synced-host.example" {
+		t.Fatalf("SyncUserInstance clobbered note or skipped sync: %+v", syncedView)
+	}
+	reloadedAfterSync, err := store.GetByID(inst1.ID)
+	if err != nil || reloadedAfterSync == nil || reloadedAfterSync.UserNote != preservedNote {
+		t.Fatalf("DB user_note clobbered after sync: %+v err=%v", reloadedAfterSync, err)
+	}
+
+	upsertCopy := *reloadedAfterSync
+	upsertCopy.UserNote = ""
+	upsertCopy.Host = "upserted-host.example"
+	if err := store.UpsertBatch([]*staticipdomain.Instance{&upsertCopy}); err != nil {
+		t.Fatalf("UpsertBatch existing instance failed: %v", err)
+	}
+	reloadedAfterUpsert, err := store.GetByID(inst1.ID)
+	if err != nil || reloadedAfterUpsert == nil || reloadedAfterUpsert.UserNote != preservedNote || reloadedAfterUpsert.Host != "upserted-host.example" {
+		t.Fatalf("UpsertBatch clobbered user_note: %+v err=%v", reloadedAfterUpsert, err)
+	}
+
+	renewOp := &staticipdomain.Operation{
+		UserID:            501,
+		LocalOrderID:      5301,
+		LocalOrderNo:      "DJ-NOTE-REN-1",
+		ConnectionID:      conn.ID,
+		ActionType:        constants.ProcurementActionRenew,
+		DurationDays:      30,
+		TargetInstanceIDs: staticipdomain.UintSlice{inst1.ID},
+		Status:            constants.StaticIPOperationStatusPending,
+	}
+	if err := db.Create(renewOp).Error; err != nil {
+		t.Fatalf("create renew operation: %v", err)
+	}
+	if _, err := store.ApplyRenewFulfillment(staticipcontract.ApplyRenewFulfillmentCommand{
+		OperationID:        renewOp.ID,
+		LocalOrderID:       renewOp.LocalOrderID,
+		ProcurementOrderID: 5401,
+		CompletedAt:        now,
+		Updates: []staticipcontract.RenewInstanceUpdate{
+			{
+				InstanceID: inst1.ID,
+				ExpireAt:   newExpireAt,
+				Host:       "renewed-host.example",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ApplyRenewFulfillment failed: %v", err)
+	}
+	reloadedAfterRenew, err := store.GetByID(inst1.ID)
+	if err != nil || reloadedAfterRenew == nil || reloadedAfterRenew.UserNote != preservedNote || reloadedAfterRenew.Host != "renewed-host.example" {
+		t.Fatalf("ApplyRenewFulfillment clobbered user_note: %+v err=%v", reloadedAfterRenew, err)
+	}
+
+	code, clearedView, body := doPatchNote(inst1.ID, "501", "   ")
+	if code != 0 || clearedView.UserNote != "" {
+		t.Fatalf("PATCH clear note failed: code=%d body=%s", code, body)
+	}
+	reloadedAfterClear, err := store.GetByID(inst1.ID)
+	if err != nil || reloadedAfterClear == nil || reloadedAfterClear.UserNote != "" {
+		t.Fatalf("DB user_note not cleared: %+v err=%v", reloadedAfterClear, err)
+	}
+}

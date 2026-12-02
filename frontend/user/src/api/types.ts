@@ -567,6 +567,7 @@ export interface StaticIPInstanceData {
     password: string
     protocol: string
     status: StaticIPStatus | string
+    user_note?: string
     native_type: number
     mbps: number
     is_special_offer: boolean

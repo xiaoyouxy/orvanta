@@ -4,8 +4,10 @@ import { readFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  STATIC_IP_NOTE_MAX_LENGTH,
   STATIC_IP_STATUS_VARIANT_MAP,
   calculateRenewTotalAmount,
+  countUnicodeRunes,
   formatExpiryCountdown,
   formatProxyString,
   formatStaticIPHostPort,
@@ -20,6 +22,7 @@ import {
   isStaticIPOrderRecord,
   isStaticIPReleased,
   maskProxyString,
+  normalizeStaticIPNoteInput,
   parseStaticIPDelivery,
   resolveBatchRenewEligibility,
   resolveInstanceProxyFormat,
@@ -456,4 +459,53 @@ test('released static IP instances redact credentials, suppress broken host:port
   assert.equal(parsedRedacted.items[0]?.status, 'released')
   assert.equal(formatProxyString(parsedRedacted.items[0], 'colon'), '')
   assert.equal(formatStaticIPHostPort(parsedRedacted.items[0]), '')
+})
+
+test('static IP user note helpers count Unicode runes and validate max length', () => {
+  assert.equal(STATIC_IP_NOTE_MAX_LENGTH, 255)
+  assert.equal(countUnicodeRunes(''), 0)
+  assert.equal(countUnicodeRunes(null), 0)
+  assert.equal(countUnicodeRunes(undefined), 0)
+  assert.equal(countUnicodeRunes('abc'), 3)
+  assert.equal(countUnicodeRunes('主账号🚀🔥'), 5)
+
+  assert.deepEqual(normalizeStaticIPNoteInput('  US-Shop 主号 🚀  '), {
+    value: 'US-Shop 主号 🚀',
+    runeCount: 12,
+    valid: true,
+  })
+  assert.deepEqual(normalizeStaticIPNoteInput('   '), {
+    value: '',
+    runeCount: 0,
+    valid: true,
+  })
+
+  const exactMax = `${'备'.repeat(254)}🚀`
+  assert.deepEqual(normalizeStaticIPNoteInput(` ${exactMax} `), {
+    value: exactMax,
+    runeCount: 255,
+    valid: true,
+  })
+
+  const tooLong = `${'备'.repeat(254)}🚀🔥`
+  assert.deepEqual(normalizeStaticIPNoteInput(tooLong), {
+    value: tooLong,
+    runeCount: 256,
+    valid: false,
+  })
+})
+
+test('StaticIPPanel wires updateUserStaticIPNote with IME-safe inline editing controls', () => {
+  const panelSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPPanel.vue'), 'utf8')
+  const apiSrc = readFileSync(resolve(__dirname, '../src/api/staticIp.ts'), 'utf8')
+
+  assert.ok(apiSrc.includes('export const updateUserStaticIPNote'), 'staticIp.ts must export updateUserStaticIPNote')
+  assert.ok(apiSrc.includes("userApi.patch(`/static-ips/${id}/note`"), 'updateUserStaticIPNote must PATCH /static-ips/:id/note')
+  assert.ok(panelSrc.includes('updateUserStaticIPNote('), 'StaticIPPanel.vue must call updateUserStaticIPNote')
+  assert.ok(panelSrc.includes('event.isComposing || event.keyCode === 229'), 'StaticIPPanel.vue must guard Enter with IME composition check')
+  assert.ok(panelSrc.includes('data-testid="static-ip-note-edit-btn"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-note-input"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-note-save-btn"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-note-cancel-btn"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-note-clear-btn"'))
 })

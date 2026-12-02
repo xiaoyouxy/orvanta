@@ -1812,7 +1812,7 @@
     },
     "filters": {
       "keyword": "Keyword / Exit IP",
-      "keywordPlaceholder": "Search exit IP, host, or order no.",
+      "keywordPlaceholder": "Search exit IP, host, order no., or note",
       "status": "Status",
       "search": "Search",
       "reset": "Reset",
@@ -1958,6 +1958,20 @@
       "cancel": "Cancel",
       "confirm": "Create Order & Pay",
       "submitting": "Creating order..."
+    },
+    "note": {
+      "label": "Instance Note",
+      "add": "Add note",
+      "edit": "Edit note",
+      "placeholder": "Add purpose, shop, or account label (up to {max} chars)",
+      "save": "Save",
+      "saving": "Saving...",
+      "cancel": "Cancel",
+      "clear": "Clear",
+      "tooLong": "Note must be at most {max} characters",
+      "saveSuccess": "Note saved",
+      "clearSuccess": "Note cleared",
+      "saveFailed": "Failed to save note. Please try again."
     },
     "messages": {
       "loadFailed": "Failed to load static IPs. Please try again.",

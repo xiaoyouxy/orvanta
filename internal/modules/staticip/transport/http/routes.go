@@ -32,6 +32,7 @@ func RegisterUserRoutes(user gin.IRoutes, handler *UserHandler) {
 	user.GET("/static-ips", handler.ListMyInstances)
 	user.GET("/static-ips/summary", handler.GetMySummary)
 	user.GET("/static-ips/:id", handler.GetMyInstance)
+	user.PATCH("/static-ips/:id/note", handler.UpdateMyInstanceNote)
 	user.POST("/static-ips/:id/sync", handler.SyncMyInstance)
 	user.POST("/static-ips/:id/reset-password", handler.ResetMyInstancePassword)
 	user.POST("/static-ips/:id/change-bandwidth-quote", handler.QuoteMyInstanceBandwidthChange)

@@ -17,6 +17,7 @@ type UserService interface {
 	ListUserInstances(userID uint, filter staticipcontract.InstanceListFilter) ([]domain.UserInstanceView, int64, error)
 	SummarizeUserInstances(userID uint) (staticipcontract.UserInstanceSummary, error)
 	GetUserInstance(userID, instanceID uint) (*domain.UserInstanceView, error)
+	UpdateUserNote(userID, instanceID uint, rawNote string) (*domain.UserInstanceView, error)
 	SyncUserInstance(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error)
 	ResetUserInstancePassword(ctx context.Context, userID, instanceID uint) (*domain.UserInstanceView, error)
 	CreateRenewOrder(ctx context.Context, input staticipcontract.CreateRenewOrderInput) (*domain.RenewOrderView, error)
@@ -87,6 +88,33 @@ func (h *UserHandler) GetMyInstance(c *gin.Context) {
 	view, err := h.service.GetUserInstance(userID, id)
 	if err != nil {
 		respondStaticIPError(c, err, "error.static_ip_fetch_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+type UpdateUserNoteRequest struct {
+	UserNote string `json:"user_note"`
+}
+
+func (h *UserHandler) UpdateMyInstanceNote(c *gin.Context) {
+	userID, ok := ginutil.GetUserID(c)
+	if !ok {
+		return
+	}
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req UpdateUserNoteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	view, err := h.service.UpdateUserNote(userID, id, req.UserNote)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_note_update_failed")
 		return
 	}
 	response.Success(c, view)

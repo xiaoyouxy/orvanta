@@ -161,8 +161,15 @@ export type StaticIPInstanceViewData = StaticIPInstanceData & {
 export const getPublicStaticIPCatalog = (): Promise<{ data: ApiResponse<PublicStaticIPCatalogData> }> =>
     userApi.get('/public/static-ips/catalog')
 
+export const updateUserStaticIPNote = (
+    id: number,
+    userNote: string,
+): Promise<{ data: ApiResponse<StaticIPInstanceViewData> }> =>
+    userApi.patch(`/static-ips/${id}/note`, { user_note: userNote })
+
 export const staticIPAPI = {
     getPublicCatalog: getPublicStaticIPCatalog,
+    updateNote: updateUserStaticIPNote,
     list: (params?: StaticIPListParams): Promise<{ data: ApiResponse<StaticIPInstanceViewData[]> }> =>
         userApi.get('/static-ips', { params }),
     summary: (): Promise<{ data: ApiResponse<StaticIPSummaryData> }> =>

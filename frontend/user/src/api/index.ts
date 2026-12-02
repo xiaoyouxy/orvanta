@@ -72,7 +72,7 @@ export { walletAPI, giftCardAPI } from './wallet'
 export { affiliateAPI } from './affiliate'
 export { resellerAPI } from './reseller'
 export { apiCredentialAPI } from './credential'
-export { staticIPAPI } from './staticIp'
+export { staticIPAPI, updateUserStaticIPNote } from './staticIp'
 
 // Default export for backward compatibility
 export { default } from './client'

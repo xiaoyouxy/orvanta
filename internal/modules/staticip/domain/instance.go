@@ -44,6 +44,7 @@ type Instance struct {
 	AuthMode           string       `gorm:"type:varchar(32);not null;default:''" json:"auth_mode"`
 	Protocol           string       `gorm:"type:varchar(32);not null;default:''" json:"protocol"`
 	Status             string       `gorm:"type:varchar(32);index;not null;default:'active'" json:"status"`
+	UserNote           string       `gorm:"type:varchar(255);not null;default:''" json:"user_note"`
 	NativeType         int          `gorm:"not null;default:0" json:"native_type"`
 	Mbps               int          `gorm:"not null;default:0" json:"mbps"`
 	IsSpecialOffer     bool         `gorm:"not null;default:false" json:"is_special_offer"`
@@ -344,6 +345,7 @@ type UserInstanceView struct {
 	Password           string              `json:"password"`
 	Protocol           string              `json:"protocol"`
 	Status             string              `json:"status"`
+	UserNote           string              `json:"user_note"`
 	NativeType         int                 `json:"native_type"`
 	Mbps               int                 `json:"mbps"`
 	IsSpecialOffer     bool                `json:"is_special_offer"`

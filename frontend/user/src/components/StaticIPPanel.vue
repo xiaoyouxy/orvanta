@@ -184,7 +184,7 @@
         :class="isSelected(inst.id) ? 'static-ip-card-selected' : ''"
       >
         <div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
-          <div class="flex items-start gap-3 min-w-0">
+          <div class="flex items-start gap-3 min-w-0 flex-1">
             <div class="pt-0.5">
               <Checkbox
                 :model-value="isSelected(inst.id)"
@@ -194,7 +194,7 @@
               />
             </div>
 
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-mono text-base font-bold text-foreground break-all">
                   {{ inst.exit_ip || inst.host || inst.external_instance_id || `#${inst.id}` }}
@@ -222,6 +222,112 @@
                   </span>
                 </template>
               </div>
+
+              <div v-if="editingNoteId !== inst.id" class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <Badge
+                  v-if="inst.user_note"
+                  variant="neutral"
+                  size="xs"
+                  class="max-w-full gap-1 font-normal"
+                  data-testid="static-ip-note-display"
+                >
+                  <StickyNote class="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span class="break-words">{{ inst.user_note }}</span>
+                </Badge>
+                <button
+                  type="button"
+                  data-testid="static-ip-note-edit-btn"
+                  class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary cursor-pointer"
+                  @click="startEditNote(inst)"
+                >
+                  <Pencil class="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{{ inst.user_note ? t('staticIp.note.edit') : t('staticIp.note.add') }}</span>
+                </button>
+              </div>
+
+              <form
+                v-else
+                class="mt-2 space-y-1.5 rounded-xl border bg-secondary/35 p-2.5"
+                @submit.prevent="saveNote(inst)"
+              >
+                <label :for="`static-ip-note-input-${inst.id}`" class="sr-only">
+                  {{ t('staticIp.note.label') }}
+                </label>
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div class="relative flex-1 min-w-0">
+                    <input
+                      :id="`static-ip-note-input-${inst.id}`"
+                      :ref="setNoteInputRef"
+                      v-model="noteDraft"
+                      type="text"
+                      name="user_note"
+                      :maxlength="STATIC_IP_NOTE_MAX_LENGTH"
+                      enterkeyhint="done"
+                      :disabled="savingNote"
+                      :placeholder="t('staticIp.note.placeholder', { max: STATIC_IP_NOTE_MAX_LENGTH })"
+                      :aria-invalid="Boolean(noteError)"
+                      :aria-describedby="noteDescribedBy(inst.id)"
+                      data-testid="static-ip-note-input"
+                      class="block h-8 w-full min-w-0 max-w-full rounded-md border border-input bg-background px-2.5 pr-16 text-xs shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                      @input="handleNoteDraftInput"
+                      @keydown="handleNoteKeydown($event, inst)"
+                    />
+                    <span
+                      :id="`static-ip-note-counter-${inst.id}`"
+                      class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 font-mono text-[11px] tabular-nums"
+                      :class="noteDraftRuneCount > STATIC_IP_NOTE_MAX_LENGTH ? 'font-semibold text-destructive' : 'text-muted-foreground'"
+                      data-testid="static-ip-note-counter"
+                    >
+                      {{ noteDraftRuneCount }}/{{ STATIC_IP_NOTE_MAX_LENGTH }}
+                    </span>
+                  </div>
+
+                  <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      class="h-8 px-2.5 text-xs font-semibold"
+                      :disabled="savingNote"
+                      data-testid="static-ip-note-save-btn"
+                    >
+                      {{ savingNote ? t('staticIp.note.saving') : t('staticIp.note.save') }}
+                    </Button>
+                    <Button
+                      v-if="noteDraft.length > 0 || Boolean(inst.user_note)"
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      class="h-8 px-2 text-xs text-muted-foreground hover:text-destructive"
+                      :disabled="savingNote"
+                      data-testid="static-ip-note-clear-btn"
+                      @click="clearNote(inst)"
+                    >
+                      {{ t('staticIp.note.clear') }}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      class="h-8 px-2.5 text-xs"
+                      :disabled="savingNote"
+                      data-testid="static-ip-note-cancel-btn"
+                      @click="cancelEditNote"
+                    >
+                      {{ t('staticIp.note.cancel') }}
+                    </Button>
+                  </div>
+                </div>
+                <p
+                  v-if="noteError"
+                  :id="`static-ip-note-error-${inst.id}`"
+                  role="alert"
+                  aria-live="polite"
+                  class="text-xs text-destructive"
+                  data-testid="static-ip-note-error"
+                >
+                  {{ noteError }}
+                </p>
+              </form>
             </div>
           </div>
 
@@ -1127,18 +1233,22 @@ import {
   Globe,
   KeyRound,
   MapPin,
+  Pencil,
   RefreshCw,
   RotateCw,
   Search,
+  StickyNote,
   X,
 } from 'lucide-vue-next'
-import { staticIPAPI, type StaticIPRenewPlanData } from '../api'
+import { staticIPAPI, updateUserStaticIPNote, type StaticIPRenewPlanData } from '../api'
 import type { StaticIPBandwidthChangeQuoteData, StaticIPInstanceViewData } from '../api/staticIp'
 import { pageAlertToneClass, pageAlertVariant, type PageAlert } from '../utils/alerts'
 import { copyText } from '../utils/clipboard'
 import { debounceAsync } from '../utils/debounce'
 import {
+  STATIC_IP_NOTE_MAX_LENGTH,
   calculateRenewTotalAmount,
+  countUnicodeRunes,
   formatExpiryCountdown,
   formatProxyString,
   formatStaticIPHostPort,
@@ -1147,6 +1257,7 @@ import {
   isProxyFormatProtocolMismatch,
   isStaticIPReleased,
   maskProxyString,
+  normalizeStaticIPNoteInput,
   resolveBatchRenewEligibility,
   resolveInstanceProxyFormat,
   type ProxyCopyFormatMode,
@@ -1196,6 +1307,13 @@ const resettingPasswordIds = ref<Record<number, boolean>>({})
 const copiedId = ref<number | null>(null)
 const selectedIds = ref<number[]>([])
 const nowMs = ref(Date.now())
+
+const editingNoteId = ref<number | null>(null)
+const noteDraft = ref('')
+const savingNote = ref(false)
+const noteError = ref('')
+const noteInputEl = ref<HTMLInputElement | null>(null)
+const noteDraftRuneCount = computed(() => countUnicodeRunes(noteDraft.value))
 
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
@@ -1326,6 +1444,11 @@ const loadInstances = async (page = 1, includeSummary = false) => {
     }
     const validIds = new Set(instances.value.map((item) => item.id))
     selectedIds.value = selectedIds.value.filter((id) => validIds.has(id))
+    if (editingNoteId.value !== null && !validIds.has(editingNoteId.value)) {
+      editingNoteId.value = null
+      noteDraft.value = ''
+      noteError.value = ''
+    }
   } catch (err: any) {
     instances.value = []
     panelAlert.value = {
@@ -1568,6 +1691,101 @@ const handleSyncInstance = async (inst: StaticIPInstanceViewData) => {
     delete next[inst.id]
     syncingIds.value = next
   }
+}
+
+const setNoteInputRef = (el: unknown) => {
+  noteInputEl.value = el instanceof HTMLInputElement ? el : null
+}
+
+const noteDescribedBy = (id: number) =>
+  noteError.value
+    ? `static-ip-note-counter-${id} static-ip-note-error-${id}`
+    : `static-ip-note-counter-${id}`
+
+const startEditNote = async (inst: StaticIPInstanceViewData) => {
+  if (savingNote.value) return
+  editingNoteId.value = inst.id
+  noteDraft.value = inst.user_note ?? ''
+  noteError.value = ''
+  await nextTick()
+  noteInputEl.value?.focus()
+  noteInputEl.value?.select()
+}
+
+const cancelEditNote = () => {
+  if (savingNote.value) return
+  editingNoteId.value = null
+  noteDraft.value = ''
+  noteError.value = ''
+}
+
+const handleNoteDraftInput = () => {
+  if (noteError.value && noteDraftRuneCount.value <= STATIC_IP_NOTE_MAX_LENGTH) {
+    noteError.value = ''
+  }
+}
+
+const handleNoteKeydown = (event: KeyboardEvent, inst: StaticIPInstanceViewData) => {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelEditNote()
+    return
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    if (event.isComposing || event.keyCode === 229) {
+      return
+    }
+    void saveNote(inst)
+  }
+}
+
+const saveNote = async (inst: StaticIPInstanceViewData, overrideRaw?: string) => {
+  if (savingNote.value) return
+  const normalized = normalizeStaticIPNoteInput(overrideRaw !== undefined ? overrideRaw : noteDraft.value)
+  if (!normalized.valid) {
+    noteError.value = t('staticIp.note.tooLong', { max: STATIC_IP_NOTE_MAX_LENGTH })
+    noteInputEl.value?.focus()
+    return
+  }
+  savingNote.value = true
+  noteError.value = ''
+  panelAlert.value = null
+  try {
+    const response = await updateUserStaticIPNote(inst.id, normalized.value)
+    const updated = response.data.data
+    instances.value = instances.value.map((item) =>
+      item.id === inst.id
+        ? (updated ?? { ...item, user_note: normalized.value })
+        : item,
+    )
+    editingNoteId.value = null
+    noteDraft.value = ''
+    panelAlert.value = {
+      level: 'success',
+      message: normalized.value ? t('staticIp.note.saveSuccess') : t('staticIp.note.clearSuccess'),
+    }
+  } catch (err: any) {
+    noteError.value = err?.message || t('staticIp.note.saveFailed')
+    panelAlert.value = {
+      level: 'error',
+      message: noteError.value,
+    }
+    noteInputEl.value?.focus()
+  } finally {
+    savingNote.value = false
+  }
+}
+
+const clearNote = async (inst: StaticIPInstanceViewData) => {
+  if (savingNote.value) return
+  if (inst.user_note) {
+    await saveNote(inst, '')
+    return
+  }
+  noteDraft.value = ''
+  noteError.value = ''
+  noteInputEl.value?.focus()
 }
 
 const openRenewModal = (targetInstances: StaticIPInstanceViewData[], plans: StaticIPRenewPlanData[]) => {
