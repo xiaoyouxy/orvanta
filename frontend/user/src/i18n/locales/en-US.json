@@ -1830,9 +1830,18 @@
     },
     "fields": {
       "region": "Region",
+      "host": "Host",
       "exitIp": "Exit IP",
       "hostPort": "Host & Port",
+      "port": "Port",
+      "username": "Username",
+      "password": "Password",
+      "httpUrl": "HTTP URL",
+      "socks5Url": "SOCKS5 URL",
+      "proxyUri": "Proxy URI",
       "protocol": "Protocol",
+      "status": "Status",
+      "userNote": "Note",
       "bandwidth": "Bandwidth",
       "bandwidthValue": "{mbps} Mbps",
       "expireAt": "Expires At",
@@ -1854,9 +1863,15 @@
     "actions": {
       "copy": "Copy",
       "copyConnection": "Copy",
+      "copyFieldAria": "Copy {field}",
       "copied": "Copied",
       "copyAll": "Copy All",
       "copiedAll": "Copied All",
+      "batchCopy": "Batch Copy",
+      "batchCopied": "Copied {count}",
+      "exportTxt": "Export TXT",
+      "exportCsv": "Export CSV",
+      "setupGuide": "Setup Guide",
       "showPassword": "Show password",
       "hidePassword": "Hide password",
       "sync": "Sync",
@@ -1867,6 +1882,8 @@
       "renew": "Renew",
       "renewNow": "Renew Now",
       "batchRenew": "Batch Renew",
+      "selectAllOnPage": "Select All on Page",
+      "selectRenewableOnly": "Select Renewable Only",
       "selectAllRenewable": "Select Renewable (Same Connection)",
       "clearSelection": "Clear Selection",
       "showDetails": "Host & Capabilities",
@@ -1973,6 +1990,44 @@
       "clearSuccess": "Note cleared",
       "saveFailed": "Failed to save note. Please try again."
     },
+    "clientGuide": {
+      "title": "Proxy Client Setup Guide",
+      "subtitle": "Pre-filled with this instance's credentials. Passwords are masked in view; copy buttons always copy real credentials.",
+      "close": "Close",
+      "recommended": "Instance Protocol",
+      "tabs": {
+        "fingerprint": "Fingerprint Browsers",
+        "extension": "Browser Extension",
+        "client": "Proxy Clients",
+        "cli": "CLI & Scripts"
+      },
+      "fingerprint": {
+        "desc": "For AdsPower, BitBrowser, SuperBrowser, etc.: select the proxy type and paste the colon string or enter each field below.",
+        "quickPasteTitle": "Quick Paste (host:port:username:password)",
+        "fieldsTitle": "Configuration Fields",
+        "copyFields": "Copy Fields"
+      },
+      "extension": {
+        "desc": "For SwitchyOmega / ZeroOmega: create a Proxy Profile and enter the protocol, server, port, and credentials.",
+        "fieldsTitle": "Extension Fields",
+        "copyFields": "Copy Fields",
+        "httpUrlTitle": "HTTP Proxy URL",
+        "socks5UrlTitle": "SOCKS5 Proxy URL"
+      },
+      "client": {
+        "desc": "For Shadowrocket, Clash / Mihomo, and V2rayN: special characters in credentials are URL-encoded and IPv6 hosts are bracketed.",
+        "shadowrocketTitle": "Shadowrocket Import URI",
+        "clashTitle": "Clash / Mihomo YAML Node",
+        "v2raynTitle": "V2rayN Import URI"
+      },
+      "cli": {
+        "desc": "Verify the exit IP with curl or configure a proxy dictionary in Python requests.",
+        "curlHttpTitle": "cURL Connectivity Test (HTTP)",
+        "curlSocks5Title": "cURL Connectivity Test (SOCKS5)",
+        "pythonHttpTitle": "Python requests (HTTP)",
+        "pythonSocks5Title": "Python requests (SOCKS5)"
+      }
+    },
     "messages": {
       "loadFailed": "Failed to load static IPs. Please try again.",
       "syncSuccess": "Instance synced successfully",
@@ -1982,6 +2037,9 @@
       "bandwidthQuoteFailed": "Failed to quote bandwidth upgrade. Please check the target tier or try again.",
       "bandwidthOrderCreateFailed": "Failed to create bandwidth upgrade order. Please try again.",
       "copyFailed": "Copy failed. Please copy manually.",
+      "copiedFieldStatus": "Copied {field}",
+      "exportSuccess": "Exported {count} proxy record(s)",
+      "exportFailed": "Export failed. Please try again.",
       "renewCreateFailed": "Failed to create renewal order. Please try again.",
       "empty": "No static IP instances yet",
       "emptyDesc": "Your delivered static IP proxy assets will appear here for management and renewal.",

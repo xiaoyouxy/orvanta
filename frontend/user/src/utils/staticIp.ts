@@ -479,3 +479,545 @@ export function calculateRenewTotalAmount(unitPrice: string, quantity: number): 
     const fracPart = (scaledTotal % factor).toString().padStart(decimals, '0')
     return `${intPart.toString()}.${fracPart}`
 }
+
+export interface StaticIPExportableItem extends ProxyEndpointLike {
+    id?: number | string | null
+    instance_id?: number | string | null
+    external_instance_id?: string | null
+    user_note?: string | null
+    country_name?: string | null
+    country_code?: string | null
+    city_name?: string | null
+    city_code?: string | null
+    area_name?: string | null
+    area_code?: string | null
+    protocol?: string | null
+    expire_at?: string | null
+}
+
+export interface StaticIPCSVHeaders {
+    instanceId: string
+    userNote: string
+    location: string
+    protocol: string
+    host: string
+    exitIp: string
+    port: string
+    username: string
+    password: string
+    proxyUri: string
+    status: string
+    expireAt: string
+}
+
+export const DEFAULT_STATIC_IP_CSV_HEADERS: StaticIPCSVHeaders = {
+    instanceId: 'Instance ID',
+    userNote: 'Note',
+    location: 'Location',
+    protocol: 'Protocol',
+    host: 'Host',
+    exitIp: 'Exit IP',
+    port: 'Port',
+    username: 'Username',
+    password: 'Password',
+    proxyUri: 'Proxy URI',
+    status: 'Status',
+    expireAt: 'Expire At',
+}
+
+export type StaticIPCopyFieldKey =
+    | 'host'
+    | 'exit-ip'
+    | 'port'
+    | 'username'
+    | 'password'
+    | 'http-url'
+    | 'socks5-url'
+
+export interface StaticIPCopyFieldRow {
+    key: StaticIPCopyFieldKey
+    labelKey: string
+    value: string
+    maskedValue: string
+    isSecret: boolean
+    fullWidth: boolean
+}
+
+export type ProxyClientGuideCategory = 'fingerprint' | 'extension' | 'client' | 'cli'
+
+export interface ProxyGuideSnippetText {
+    value: string
+    maskedValue: string
+}
+
+export interface ProxyClientGuideSnippets {
+    protocol: 'http' | 'socks5'
+    protocolLabel: string
+    host: string
+    bracketedHost: string
+    exitIp: string
+    port: string
+    username: string
+    password: string
+    hasPassword: boolean
+    fingerprint: {
+        proxyType: string
+        host: string
+        port: string
+        username: string
+        password: string
+        colonLine: ProxyGuideSnippetText
+        fieldsBlock: ProxyGuideSnippetText
+    }
+    extension: {
+        protocol: string
+        server: string
+        port: string
+        username: string
+        password: string
+        httpUrl: ProxyGuideSnippetText
+        socks5Url: ProxyGuideSnippetText
+        fieldsBlock: ProxyGuideSnippetText
+    }
+    client: {
+        shadowrocketUri: ProxyGuideSnippetText
+        clashYaml: ProxyGuideSnippetText
+        v2raynUri: ProxyGuideSnippetText
+    }
+    cli: {
+        curlHttp: ProxyGuideSnippetText
+        curlSocks5: ProxyGuideSnippetText
+        pythonHttp: ProxyGuideSnippetText
+        pythonSocks5: ProxyGuideSnippetText
+    }
+}
+
+const PASSWORD_MASK = '••••••••'
+const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/
+const CSV_TRIMMED_FORMULA_PREFIX_RE = /^[=+\-@]/
+
+export function hasStaticIPCredentials(item: ProxyEndpointLike | null | undefined): boolean {
+    if (!item || isStaticIPReleased(item.status)) return false
+    return Boolean(cleanStr(item.host) || cleanStr(item.exit_ip))
+}
+
+export function formatBatchProxyText(
+    items: ReadonlyArray<ProxyEndpointLike & { protocol?: string | null }>,
+    formatMode: ProxyCopyFormatMode = 'auto',
+): string {
+    if (!Array.isArray(items) || items.length === 0) return ''
+    const lines: string[] = []
+    for (const item of items) {
+        if (!hasStaticIPCredentials(item)) continue
+        const format = resolveInstanceProxyFormat(formatMode, item.protocol)
+        const formatted = formatProxyString(item, format)
+        if (formatted) {
+            lines.push(formatted)
+        }
+    }
+    return lines.join('\n')
+}
+
+export function escapeCSVCell(value: unknown): string {
+    if (value === null || value === undefined) return ''
+    let text = String(value)
+    if (CSV_FORMULA_PREFIX_RE.test(text) || CSV_TRIMMED_FORMULA_PREFIX_RE.test(text.trimStart())) {
+        text = `'${text}`
+    }
+    if (text.includes(',') || text.includes('"') || text.includes('\n') || text.includes('\r')) {
+        return `"${text.replace(/"/g, '""')}"`
+    }
+    return text
+}
+
+export function formatStaticIPsCSV(
+    items: ReadonlyArray<StaticIPExportableItem>,
+    formatMode: ProxyCopyFormatMode = 'auto',
+    headers?: Partial<StaticIPCSVHeaders>,
+): string {
+    const resolvedHeaders: StaticIPCSVHeaders = {
+        ...DEFAULT_STATIC_IP_CSV_HEADERS,
+        ...headers,
+    }
+    const headerRow = [
+        resolvedHeaders.instanceId,
+        resolvedHeaders.userNote,
+        resolvedHeaders.location,
+        resolvedHeaders.protocol,
+        resolvedHeaders.host,
+        resolvedHeaders.exitIp,
+        resolvedHeaders.port,
+        resolvedHeaders.username,
+        resolvedHeaders.password,
+        resolvedHeaders.proxyUri,
+        resolvedHeaders.status,
+        resolvedHeaders.expireAt,
+    ].map(escapeCSVCell).join(',')
+
+    const rows: string[] = [headerRow]
+    if (Array.isArray(items)) {
+        for (const item of items) {
+            if (!hasStaticIPCredentials(item)) continue
+            const format = resolveInstanceProxyFormat(formatMode, item.protocol)
+            const proxyUri = formatProxyString(item, format)
+            if (!proxyUri) continue
+            const region = formatStaticIPRegion(item)
+            const location = region === '-' ? '' : region
+            const instanceId = cleanStr(item.external_instance_id) || cleanStr(item.id) || cleanStr(item.instance_id)
+            const host = cleanStr(item.host) || cleanStr(item.exit_ip)
+            rows.push([
+                instanceId,
+                cleanStr(item.user_note),
+                location,
+                cleanStr(item.protocol),
+                host,
+                cleanStr(item.exit_ip),
+                cleanStr(item.port),
+                cleanStr(item.username),
+                cleanStr(item.password),
+                proxyUri,
+                cleanStr(item.status),
+                cleanStr(item.expire_at),
+            ].map(escapeCSVCell).join(','))
+        }
+    }
+
+    return `\uFEFF${rows.join('\r\n')}`
+}
+
+export function buildStaticIPCopyFields(
+    item: (ProxyEndpointLike & { protocol?: string | null }) | null | undefined,
+): StaticIPCopyFieldRow[] {
+    if (!hasStaticIPCredentials(item) || !item) return []
+    const host = cleanStr(item.host) || cleanStr(item.exit_ip)
+    const exitIp = cleanStr(item.exit_ip)
+    const port = cleanStr(item.port)
+    const username = cleanStr(item.username)
+    const password = cleanStr(item.password)
+    const httpUrl = formatProxyString(item, 'http')
+    const socks5Url = formatProxyString(item, 'socks5')
+    const hasPassword = Boolean(password)
+
+    const rows: StaticIPCopyFieldRow[] = []
+    if (host) {
+        rows.push({
+            key: 'host',
+            labelKey: 'staticIp.fields.host',
+            value: host,
+            maskedValue: host,
+            isSecret: false,
+            fullWidth: false,
+        })
+    }
+    if (exitIp) {
+        rows.push({
+            key: 'exit-ip',
+            labelKey: 'staticIp.fields.exitIp',
+            value: exitIp,
+            maskedValue: exitIp,
+            isSecret: false,
+            fullWidth: false,
+        })
+    }
+    if (port) {
+        rows.push({
+            key: 'port',
+            labelKey: 'staticIp.fields.port',
+            value: port,
+            maskedValue: port,
+            isSecret: false,
+            fullWidth: false,
+        })
+    }
+    if (username) {
+        rows.push({
+            key: 'username',
+            labelKey: 'staticIp.fields.username',
+            value: username,
+            maskedValue: username,
+            isSecret: false,
+            fullWidth: false,
+        })
+    }
+    if (password) {
+        rows.push({
+            key: 'password',
+            labelKey: 'staticIp.fields.password',
+            value: password,
+            maskedValue: PASSWORD_MASK,
+            isSecret: true,
+            fullWidth: false,
+        })
+    }
+    if (httpUrl) {
+        rows.push({
+            key: 'http-url',
+            labelKey: 'staticIp.fields.httpUrl',
+            value: httpUrl,
+            maskedValue: maskProxyString(item, 'http'),
+            isSecret: hasPassword,
+            fullWidth: true,
+        })
+    }
+    if (socks5Url) {
+        rows.push({
+            key: 'socks5-url',
+            labelKey: 'staticIp.fields.socks5Url',
+            value: socks5Url,
+            maskedValue: maskProxyString(item, 'socks5'),
+            isSecret: hasPassword,
+            fullWidth: true,
+        })
+    }
+    return rows
+}
+
+function shellSingleQuote(value: string): string {
+    return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+function formatSchemeUri(
+    scheme: string,
+    host: string,
+    port: string,
+    username: string,
+    password: string,
+    maskPassword: boolean,
+    remark?: string,
+): string {
+    const hostPort = formatUrlHostPort(host, port)
+    const encodedUser = username ? encodeURIComponent(username) : ''
+    const renderedPass = password
+        ? (maskPassword ? PASSWORD_MASK : encodeURIComponent(password))
+        : ''
+    let auth = ''
+    if (encodedUser && renderedPass) {
+        auth = `${encodedUser}:${renderedPass}@`
+    } else if (encodedUser) {
+        auth = `${encodedUser}@`
+    } else if (renderedPass) {
+        auth = `:${renderedPass}@`
+    }
+    const fragment = remark ? `#${encodeURIComponent(remark)}` : ''
+    return `${scheme}://${auth}${hostPort}${fragment}`
+}
+
+function buildClashYamlNode(params: {
+    name: string
+    type: 'http' | 'socks5'
+    host: string
+    port: string
+    username: string
+    password: string
+    maskPassword: boolean
+}): string {
+    const lines: string[] = [
+        `- name: ${JSON.stringify(params.name)}`,
+        `  type: ${params.type}`,
+        `  server: ${params.host.includes(':') ? JSON.stringify(params.host) : params.host}`,
+    ]
+    if (params.port) {
+        const numericPort = /^\d+$/.test(params.port) ? Number(params.port) : null
+        lines.push(`  port: ${numericPort !== null ? numericPort : JSON.stringify(params.port)}`)
+    }
+    if (params.username) {
+        lines.push(`  username: ${JSON.stringify(params.username)}`)
+    }
+    if (params.password) {
+        const pw = params.maskPassword ? PASSWORD_MASK : params.password
+        lines.push(`  password: ${JSON.stringify(pw)}`)
+    }
+    if (params.type === 'socks5') {
+        lines.push('  udp: true')
+    }
+    return lines.join('\n')
+}
+
+function buildPythonRequestsSnippet(proxyUrl: string): string {
+    return [
+        'import requests',
+        '',
+        `proxy = ${JSON.stringify(proxyUrl)}`,
+        'proxies = {',
+        '    "http": proxy,',
+        '    "https": proxy,',
+        '}',
+        'resp = requests.get("https://api.ipify.org", proxies=proxies, timeout=15)',
+        'print(resp.text)',
+    ].join('\n')
+}
+
+export function buildProxyClientGuideSnippets(
+    item: StaticIPExportableItem | null | undefined,
+): ProxyClientGuideSnippets | null {
+    if (!hasStaticIPCredentials(item) || !item) return null
+
+    const host = cleanStr(item.host) || cleanStr(item.exit_ip)
+    const bracketedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+    const exitIp = cleanStr(item.exit_ip)
+    const port = cleanStr(item.port)
+    const username = cleanStr(item.username)
+    const password = cleanStr(item.password)
+    const hasPassword = Boolean(password)
+
+    const detected = detectInstanceProtocol(item.protocol)
+    const protocol: 'http' | 'socks5' = detected === 'http' ? 'http' : 'socks5'
+    const protocolLabel = protocol === 'http' ? 'HTTP' : 'SOCKS5'
+    const fingerprintProxyType = detected === 'mixed' ? 'SOCKS5 / HTTP' : protocolLabel
+
+    const region = formatStaticIPRegion(item)
+    const rawNodeName = cleanStr(item.user_note) || (region !== '-' ? region : '') || exitIp || host
+    const nodeName = rawNodeName.replace(/[\r\n]+/g, ' ').trim() || host
+
+    const colonValue = formatProxyString(item, 'colon')
+    const colonMasked = maskProxyString(item, 'colon')
+    const httpValue = formatProxyString(item, 'http')
+    const httpMasked = maskProxyString(item, 'http')
+    const socks5Value = formatProxyString(item, 'socks5')
+    const socks5Masked = maskProxyString(item, 'socks5')
+
+    const makeFieldsBlock = (kind: 'fingerprint' | 'extension', masked: boolean): string => {
+        const renderedPassword = password ? (masked ? PASSWORD_MASK : password) : ''
+        const rows = kind === 'fingerprint'
+            ? [
+                `Type: ${fingerprintProxyType}`,
+                `Host: ${host}`,
+                port ? `Port: ${port}` : '',
+                username ? `Username: ${username}` : '',
+                renderedPassword ? `Password: ${renderedPassword}` : '',
+            ]
+            : [
+                `Protocol: ${protocolLabel}`,
+                `Server: ${host}`,
+                port ? `Port: ${port}` : '',
+                username ? `Username: ${username}` : '',
+                renderedPassword ? `Password: ${renderedPassword}` : '',
+            ]
+        return rows.filter(Boolean).join('\n')
+    }
+
+    const shadowrocketScheme = protocol === 'http' ? 'http' : 'socks'
+
+    return {
+        protocol,
+        protocolLabel,
+        host,
+        bracketedHost,
+        exitIp,
+        port,
+        username,
+        password,
+        hasPassword,
+        fingerprint: {
+            proxyType: fingerprintProxyType,
+            host,
+            port,
+            username,
+            password,
+            colonLine: {
+                value: colonValue,
+                maskedValue: colonMasked,
+            },
+            fieldsBlock: {
+                value: makeFieldsBlock('fingerprint', false),
+                maskedValue: makeFieldsBlock('fingerprint', hasPassword),
+            },
+        },
+        extension: {
+            protocol: protocolLabel,
+            server: host,
+            port,
+            username,
+            password,
+            httpUrl: {
+                value: httpValue,
+                maskedValue: httpMasked,
+            },
+            socks5Url: {
+                value: socks5Value,
+                maskedValue: socks5Masked,
+            },
+            fieldsBlock: {
+                value: makeFieldsBlock('extension', false),
+                maskedValue: makeFieldsBlock('extension', hasPassword),
+            },
+        },
+        client: {
+            shadowrocketUri: {
+                value: formatSchemeUri(shadowrocketScheme, host, port, username, password, false, nodeName),
+                maskedValue: formatSchemeUri(shadowrocketScheme, host, port, username, password, hasPassword, nodeName),
+            },
+            clashYaml: {
+                value: buildClashYamlNode({
+                    name: nodeName,
+                    type: protocol,
+                    host,
+                    port,
+                    username,
+                    password,
+                    maskPassword: false,
+                }),
+                maskedValue: buildClashYamlNode({
+                    name: nodeName,
+                    type: protocol,
+                    host,
+                    port,
+                    username,
+                    password,
+                    maskPassword: hasPassword,
+                }),
+            },
+            v2raynUri: {
+                value: formatSchemeUri(protocol, host, port, username, password, false, nodeName),
+                maskedValue: formatSchemeUri(protocol, host, port, username, password, hasPassword, nodeName),
+            },
+        },
+        cli: {
+            curlHttp: {
+                value: `curl -x ${shellSingleQuote(httpValue)} https://api.ipify.org`,
+                maskedValue: `curl -x ${shellSingleQuote(httpMasked)} https://api.ipify.org`,
+            },
+            curlSocks5: {
+                value: `curl -x ${shellSingleQuote(socks5Value)} https://api.ipify.org`,
+                maskedValue: `curl -x ${shellSingleQuote(socks5Masked)} https://api.ipify.org`,
+            },
+            pythonHttp: {
+                value: buildPythonRequestsSnippet(httpValue),
+                maskedValue: buildPythonRequestsSnippet(httpMasked),
+            },
+            pythonSocks5: {
+                value: buildPythonRequestsSnippet(socks5Value),
+                maskedValue: buildPythonRequestsSnippet(socks5Masked),
+            },
+        },
+    }
+}
+
+export function downloadTextFile(
+    filename: string,
+    content: string,
+    mimeType: string = 'text/plain;charset=utf-8',
+): boolean {
+    if (
+        typeof document === 'undefined'
+        || typeof Blob === 'undefined'
+        || typeof URL === 'undefined'
+        || typeof URL.createObjectURL !== 'function'
+    ) {
+        return false
+    }
+    const blob = new Blob([content], { type: mimeType })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = filename
+    anchor.rel = 'noopener'
+    anchor.style.display = 'none'
+    document.body.appendChild(anchor)
+    anchor.click()
+    document.body.removeChild(anchor)
+    setTimeout(() => {
+        URL.revokeObjectURL(url)
+    }, 1000)
+    return true
+}

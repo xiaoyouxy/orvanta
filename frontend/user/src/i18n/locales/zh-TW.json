@@ -1830,9 +1830,18 @@
     },
     "fields": {
       "region": "地區",
+      "host": "主機",
       "exitIp": "出口 IP",
       "hostPort": "主機與連接埠",
+      "port": "連接埠",
+      "username": "使用者名稱",
+      "password": "密碼",
+      "httpUrl": "HTTP 連結",
+      "socks5Url": "SOCKS5 連結",
+      "proxyUri": "代理連結",
       "protocol": "協定",
+      "status": "狀態",
+      "userNote": "備註",
       "bandwidth": "頻寬",
       "bandwidthValue": "{mbps} Mbps",
       "expireAt": "到期時間",
@@ -1854,9 +1863,15 @@
     "actions": {
       "copy": "複製",
       "copyConnection": "複製連線",
+      "copyFieldAria": "複製 {field}",
       "copied": "已複製",
       "copyAll": "複製全部",
       "copiedAll": "已複製全部",
+      "batchCopy": "批次複製",
+      "batchCopied": "已複製 {count} 筆",
+      "exportTxt": "匯出 TXT",
+      "exportCsv": "匯出 CSV",
+      "setupGuide": "用戶端教學",
       "showPassword": "顯示密碼",
       "hidePassword": "隱藏密碼",
       "sync": "同步狀態",
@@ -1867,6 +1882,8 @@
       "renew": "續費",
       "renewNow": "立即續費",
       "batchRenew": "批次續費",
+      "selectAllOnPage": "全選本頁",
+      "selectRenewableOnly": "僅選可續費",
       "selectAllRenewable": "全選同連線可續費",
       "clearSelection": "清空選擇",
       "showDetails": "主機與能力",
@@ -1973,6 +1990,44 @@
       "clearSuccess": "備註已清除",
       "saveFailed": "儲存備註失敗，請稍後重試"
     },
+    "clientGuide": {
+      "title": "代理用戶端設定指南",
+      "subtitle": "以下設定已自動填入目前實例連線資訊，預設隱藏密碼，點擊複製即寫入真實憑證",
+      "close": "關閉",
+      "recommended": "目前協定",
+      "tabs": {
+        "fingerprint": "指紋瀏覽器",
+        "extension": "瀏覽器外掛",
+        "client": "代理用戶端",
+        "cli": "命令列 / 腳本"
+      },
+      "fingerprint": {
+        "desc": "適用於 AdsPower、BitBrowser、紫鳥瀏覽器等：在代理設定中選擇對應類型並貼上連線字串或逐項填入下方參數。",
+        "quickPasteTitle": "一鍵貼上字串（主機:連接埠:使用者名稱:密碼）",
+        "fieldsTitle": "逐項參數",
+        "copyFields": "複製參數區塊"
+      },
+      "extension": {
+        "desc": "適用於 SwitchyOmega / ZeroOmega：新增代理情境模式，依協定填入伺服器、連接埠及驗證資訊。",
+        "fieldsTitle": "外掛設定欄位",
+        "copyFields": "複製參數區塊",
+        "httpUrlTitle": "HTTP 代理位址",
+        "socks5UrlTitle": "SOCKS5 代理位址"
+      },
+      "client": {
+        "desc": "適用於 Shadowrocket、Clash / Mihomo、V2rayN：使用者名稱與密碼中的特殊字元已自動 URL 編碼，IPv6 主機已自動加方括號。",
+        "shadowrocketTitle": "Shadowrocket 匯入連結",
+        "clashTitle": "Clash / Mihomo YAML 節點",
+        "v2raynTitle": "V2rayN 匯入連結"
+      },
+      "cli": {
+        "desc": "使用 curl 驗證出口 IP，或在 Python requests 中直接設定代理字典。",
+        "curlHttpTitle": "cURL 連通性測試（HTTP）",
+        "curlSocks5Title": "cURL 連通性測試（SOCKS5）",
+        "pythonHttpTitle": "Python requests（HTTP）",
+        "pythonSocks5Title": "Python requests（SOCKS5）"
+      }
+    },
     "messages": {
       "loadFailed": "載入靜態 IP 列表失敗，請稍後重試",
       "syncSuccess": "實例狀態已同步",
@@ -1982,6 +2037,9 @@
       "bandwidthQuoteFailed": "試算頻寬差價失敗，請檢查目標檔位或稍後重試",
       "bandwidthOrderCreateFailed": "建立升級頻寬訂單失敗，請稍後重試",
       "copyFailed": "複製失敗，請手動複製",
+      "copiedFieldStatus": "已複製 {field}",
+      "exportSuccess": "已匯出 {count} 筆代理紀錄",
+      "exportFailed": "匯出失敗，請稍後重試",
       "renewCreateFailed": "建立續費訂單失敗，請稍後重試",
       "empty": "暫無靜態 IP 實例",
       "emptyDesc": "購買靜態 IP 商品並完成交付後，所有代理資產將集中顯示在這裡",

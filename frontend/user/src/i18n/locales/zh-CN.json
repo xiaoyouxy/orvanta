@@ -1830,9 +1830,18 @@
     },
     "fields": {
       "region": "地区",
+      "host": "主机",
       "exitIp": "出口 IP",
       "hostPort": "主机与端口",
+      "port": "端口",
+      "username": "用户名",
+      "password": "密码",
+      "httpUrl": "HTTP 链接",
+      "socks5Url": "SOCKS5 链接",
+      "proxyUri": "代理链接",
       "protocol": "协议",
+      "status": "状态",
+      "userNote": "备注",
       "bandwidth": "带宽",
       "bandwidthValue": "{mbps} Mbps",
       "expireAt": "到期时间",
@@ -1854,9 +1863,15 @@
     "actions": {
       "copy": "复制",
       "copyConnection": "复制连接",
+      "copyFieldAria": "复制 {field}",
       "copied": "已复制",
       "copyAll": "复制全部",
       "copiedAll": "已复制全部",
+      "batchCopy": "批量复制",
+      "batchCopied": "已复制 {count} 条",
+      "exportTxt": "导出 TXT",
+      "exportCsv": "导出 CSV",
+      "setupGuide": "客户端教程",
       "showPassword": "显示密码",
       "hidePassword": "隐藏密码",
       "sync": "同步状态",
@@ -1867,6 +1882,8 @@
       "renew": "续费",
       "renewNow": "立即续费",
       "batchRenew": "批量续费",
+      "selectAllOnPage": "全选本页",
+      "selectRenewableOnly": "仅选可续费",
       "selectAllRenewable": "全选同连接可续费",
       "clearSelection": "清空选择",
       "showDetails": "主机与能力",
@@ -1973,6 +1990,44 @@
       "clearSuccess": "备注已清空",
       "saveFailed": "保存备注失败，请稍后重试"
     },
+    "clientGuide": {
+      "title": "代理客户端配置指南",
+      "subtitle": "以下配置已自动填入当前实例连接信息，默认隐藏密码，点击复制即写入真实凭证",
+      "close": "关闭",
+      "recommended": "当前协议",
+      "tabs": {
+        "fingerprint": "指纹浏览器",
+        "extension": "浏览器插件",
+        "client": "代理客户端",
+        "cli": "命令行 / 脚本"
+      },
+      "fingerprint": {
+        "desc": "适用于 AdsPower、BitBrowser、紫鸟浏览器等：在代理配置中选择对应类型并粘贴连接串或逐项填入下方参数。",
+        "quickPasteTitle": "一键粘贴串（主机:端口:用户名:密码）",
+        "fieldsTitle": "逐项参数",
+        "copyFields": "复制参数块"
+      },
+      "extension": {
+        "desc": "适用于 SwitchyOmega / ZeroOmega：新建代理情景模式，按协议填入服务器、端口及认证信息。",
+        "fieldsTitle": "插件配置字段",
+        "copyFields": "复制参数块",
+        "httpUrlTitle": "HTTP 代理地址",
+        "socks5UrlTitle": "SOCKS5 代理地址"
+      },
+      "client": {
+        "desc": "适用于 Shadowrocket、Clash / Mihomo、V2rayN：用户名与密码中的特殊字符已自动 URL 编码，IPv6 主机已自动加方括号。",
+        "shadowrocketTitle": "Shadowrocket 导入链接",
+        "clashTitle": "Clash / Mihomo YAML 节点",
+        "v2raynTitle": "V2rayN 导入链接"
+      },
+      "cli": {
+        "desc": "使用 curl 验证出口 IP，或在 Python requests 中直接配置代理字典。",
+        "curlHttpTitle": "cURL 连通性测试（HTTP）",
+        "curlSocks5Title": "cURL 连通性测试（SOCKS5）",
+        "pythonHttpTitle": "Python requests（HTTP）",
+        "pythonSocks5Title": "Python requests（SOCKS5）"
+      }
+    },
     "messages": {
       "loadFailed": "加载静态 IP 列表失败，请稍后重试",
       "syncSuccess": "实例状态已同步",
@@ -1982,6 +2037,9 @@
       "bandwidthQuoteFailed": "试算带宽差价失败，请检查目标档位或稍后重试",
       "bandwidthOrderCreateFailed": "创建升级带宽订单失败，请稍后重试",
       "copyFailed": "复制失败，请手动复制",
+      "copiedFieldStatus": "已复制 {field}",
+      "exportSuccess": "已导出 {count} 条代理记录",
+      "exportFailed": "导出失败，请稍后重试",
       "renewCreateFailed": "创建续费订单失败，请稍后重试",
       "empty": "暂无静态 IP 实例",
       "emptyDesc": "购买静态 IP 商品并完成交付后，所有代理资产将集中显示在这里",

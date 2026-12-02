@@ -1,19 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   STATIC_IP_NOTE_MAX_LENGTH,
   STATIC_IP_STATUS_VARIANT_MAP,
+  buildProxyClientGuideSnippets,
+  buildStaticIPCopyFields,
   calculateRenewTotalAmount,
   countUnicodeRunes,
+  escapeCSVCell,
+  formatBatchProxyText,
   formatExpiryCountdown,
   formatProxyString,
   formatStaticIPHostPort,
   formatStaticIPRegion,
+  formatStaticIPsCSV,
   getStaticIPStatusVariant,
   getSupportedOperations,
+  hasStaticIPCredentials,
   isInstanceRenewable,
   isProxyFormatProtocolMismatch,
   isStaticIPFulfillment,
@@ -508,4 +515,353 @@ test('StaticIPPanel wires updateUserStaticIPNote with IME-safe inline editing co
   assert.ok(panelSrc.includes('data-testid="static-ip-note-save-btn"'))
   assert.ok(panelSrc.includes('data-testid="static-ip-note-cancel-btn"'))
   assert.ok(panelSrc.includes('data-testid="static-ip-note-clear-btn"'))
+})
+
+test('formatBatchProxyText filters released and credential-less instances and formats auto/colon/http/socks5', () => {
+  const socksInst = makeInstance({
+    id: 1,
+    host: 'socks.example.com',
+    port: '1080',
+    username: 'u1',
+    password: 'p@1',
+    protocol: 'socks5',
+    status: 'active',
+  })
+  const httpInst = makeInstance({
+    id: 2,
+    host: 'http.example.com',
+    port: '8080',
+    username: 'u2',
+    password: 'p:2',
+    protocol: 'http',
+    status: 'expiring_soon',
+  })
+  const mixedInst = makeInstance({
+    id: 3,
+    host: 'dual.example.com',
+    port: '9000',
+    username: 'u3',
+    password: 'p3',
+    protocol: 'http/socks5',
+    status: 'active',
+  })
+  const releasedInst = makeInstance({
+    id: 4,
+    host: 'released.example.com',
+    port: '1080',
+    username: 'u4',
+    password: 'p4',
+    protocol: 'socks5',
+    status: 'released',
+  })
+  const provisioningWithoutCreds = makeInstance({
+    id: 5,
+    host: '',
+    exit_ip: '',
+    port: '',
+    username: '',
+    password: '',
+    status: 'provisioning',
+  })
+
+  const items = [socksInst, httpInst, mixedInst, releasedInst, provisioningWithoutCreds]
+
+  assert.equal(hasStaticIPCredentials(socksInst), true)
+  assert.equal(hasStaticIPCredentials(releasedInst), false)
+  assert.equal(hasStaticIPCredentials(provisioningWithoutCreds), false)
+
+  assert.equal(
+    formatBatchProxyText(items, 'auto'),
+    [
+      'socks5://u1:p%401@socks.example.com:1080',
+      'http://u2:p%3A2@http.example.com:8080',
+      'dual.example.com:9000:u3:p3',
+    ].join('\n'),
+  )
+  assert.equal(
+    formatBatchProxyText(items, 'colon'),
+    [
+      'socks.example.com:1080:u1:p@1',
+      'http.example.com:8080:u2:p:2',
+      'dual.example.com:9000:u3:p3',
+    ].join('\n'),
+  )
+  assert.equal(
+    formatBatchProxyText(items, 'http'),
+    [
+      'http://u1:p%401@socks.example.com:1080',
+      'http://u2:p%3A2@http.example.com:8080',
+      'http://u3:p3@dual.example.com:9000',
+    ].join('\n'),
+  )
+  assert.equal(
+    formatBatchProxyText(items, 'socks5'),
+    [
+      'socks5://u1:p%401@socks.example.com:1080',
+      'socks5://u2:p%3A2@http.example.com:8080',
+      'socks5://u3:p3@dual.example.com:9000',
+    ].join('\n'),
+  )
+  assert.equal(formatBatchProxyText([releasedInst, provisioningWithoutCreds], 'auto'), '')
+})
+
+test('escapeCSVCell neutralizes spreadsheet formula prefixes and applies RFC 4180 quoting', () => {
+  assert.equal(escapeCSVCell(null), '')
+  assert.equal(escapeCSVCell(undefined), '')
+  assert.equal(escapeCSVCell('plain-text'), 'plain-text')
+  assert.equal(escapeCSVCell('=CMD()'), "'=CMD()")
+  assert.equal(escapeCSVCell('  =1+1'), "'  =1+1")
+  assert.equal(escapeCSVCell('+1'), "'+1")
+  assert.equal(escapeCSVCell('-2'), "'-2")
+  assert.equal(escapeCSVCell('@SUM(A1:A2)'), "'@SUM(A1:A2)")
+  assert.equal(escapeCSVCell('\tcalc'), "'\tcalc")
+  assert.equal(escapeCSVCell('\rcalc'), "\"'\rcalc\"")
+  assert.equal(escapeCSVCell('a,b'), '"a,b"')
+  assert.equal(escapeCSVCell('say "hi"'), '"say ""hi"""')
+  assert.equal(escapeCSVCell('line1\nline2'), '"line1\nline2"')
+  assert.equal(escapeCSVCell('=HYPERLINK("http://x","click")'), '"\'=HYPERLINK(""http://x"",""click"")"')
+})
+
+function parseCsvRows(csvWithoutBom: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let inQuotes = false
+  for (let i = 0; i < csvWithoutBom.length; i += 1) {
+    const ch = csvWithoutBom[i]!
+    if (inQuotes) {
+      if (ch === '"') {
+        if (csvWithoutBom[i + 1] === '"') {
+          cell += '"'
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else {
+        cell += ch
+      }
+    } else if (ch === '"') {
+      inQuotes = true
+    } else if (ch === ',') {
+      row.push(cell)
+      cell = ''
+    } else if (ch === '\r' && csvWithoutBom[i + 1] === '\n') {
+      row.push(cell)
+      rows.push(row)
+      row = []
+      cell = ''
+      i += 1
+    } else if (ch === '\n') {
+      row.push(cell)
+      rows.push(row)
+      row = []
+      cell = ''
+    } else {
+      cell += ch
+    }
+  }
+  row.push(cell)
+  rows.push(row)
+  return rows
+}
+
+test('formatStaticIPsCSV emits UTF-8 BOM, 12 aligned columns, skips released items, and neutralizes note formulas', () => {
+  const inst1 = makeInstance({
+    id: 11,
+    external_instance_id: 'ext-11',
+    user_note: 'Shop A, "Main"',
+    protocol: 'socks5',
+    status: 'active',
+  })
+  const inst2 = makeInstance({
+    id: 12,
+    external_instance_id: 'ext-12',
+    user_note: '=CMD()|note',
+    protocol: 'http',
+    status: 'expiring_soon',
+  })
+  const released = makeInstance({
+    id: 13,
+    external_instance_id: 'ext-13',
+    status: 'released',
+  })
+
+  const csv = formatStaticIPsCSV([inst1, inst2, released], 'auto')
+  assert.equal(csv.startsWith('\uFEFF'), true)
+
+  const parsed = parseCsvRows(csv.slice(1))
+  assert.equal(parsed.length, 3)
+  assert.equal(parsed[0]!.length, 12)
+  assert.equal(parsed[1]!.length, 12)
+  assert.equal(parsed[2]!.length, 12)
+
+  assert.equal(parsed[1]![0], 'ext-11')
+  assert.equal(parsed[1]![1], 'Shop A, "Main"')
+  assert.equal(parsed[1]![2], 'United States / New York')
+  assert.equal(parsed[1]![9], 'socks5://user01:p%40ss%3Aword%2F1@proxy.example.com:1080')
+  assert.equal(parsed[2]![0], 'ext-12')
+  assert.equal(parsed[2]![1], "'=CMD()|note")
+  assert.equal(parsed[2]![9], 'http://user01:p%40ss%3Aword%2F1@proxy.example.com:1080')
+})
+
+test('buildProxyClientGuideSnippets builds IPv4, IPv6, URL-encoded credentials, masked previews, and HTTP/SOCKS5 CLI snippets', () => {
+  const ipv4Inst = makeInstance({
+    host: 'proxy.example.com',
+    exit_ip: '203.0.113.10',
+    port: '1080',
+    username: 'user+1',
+    password: "p@ss:word/1'q",
+    protocol: 'socks5',
+    user_note: 'US Shop',
+  })
+
+  const guide = buildProxyClientGuideSnippets(ipv4Inst)
+  assert.ok(guide)
+  assert.equal(guide.protocol, 'socks5')
+  assert.equal(guide.hasPassword, true)
+  assert.equal(guide.fingerprint.proxyType, 'SOCKS5')
+  assert.equal(guide.fingerprint.colonLine.value, "proxy.example.com:1080:user+1:p@ss:word/1'q")
+  assert.equal(guide.fingerprint.colonLine.maskedValue, 'proxy.example.com:1080:user+1:••••••••')
+  assert.ok(guide.fingerprint.fieldsBlock.maskedValue.includes('Password: ••••••••'))
+  assert.ok(!guide.fingerprint.fieldsBlock.maskedValue.includes("p@ss:word/1'q"))
+
+  assert.equal(
+    guide.extension.httpUrl.value,
+    "http://user%2B1:p%40ss%3Aword%2F1'q@proxy.example.com:1080",
+  )
+  assert.equal(
+    guide.extension.socks5Url.value,
+    "socks5://user%2B1:p%40ss%3Aword%2F1'q@proxy.example.com:1080",
+  )
+  assert.equal(
+    guide.client.shadowrocketUri.value,
+    "socks://user%2B1:p%40ss%3Aword%2F1'q@proxy.example.com:1080#US%20Shop",
+  )
+  assert.equal(
+    guide.client.v2raynUri.value,
+    "socks5://user%2B1:p%40ss%3Aword%2F1'q@proxy.example.com:1080#US%20Shop",
+  )
+  assert.ok(guide.client.clashYaml.value.includes('type: socks5'))
+  assert.ok(guide.client.clashYaml.value.includes('server: proxy.example.com'))
+  assert.ok(guide.client.clashYaml.value.includes('port: 1080'))
+  assert.ok(guide.client.clashYaml.value.includes('udp: true'))
+  assert.ok(guide.client.clashYaml.maskedValue.includes('password: "••••••••"'))
+  assert.ok(!guide.client.clashYaml.maskedValue.includes("p@ss:word/1'q"))
+
+  assert.ok(guide.cli.curlHttp.value.includes("curl -x 'http://user%2B1:p%40ss%3Aword%2F1'\\''q@proxy.example.com:1080'"))
+  assert.ok(guide.cli.curlSocks5.value.includes("curl -x 'socks5://user%2B1:p%40ss%3Aword%2F1'\\''q@proxy.example.com:1080'"))
+  assert.ok(guide.cli.pythonHttp.value.includes('import requests'))
+  assert.ok(guide.cli.pythonHttp.value.includes('"http": proxy'))
+  assert.ok(guide.cli.pythonHttp.value.includes('http://user%2B1:p%40ss%3Aword%2F1'))
+  assert.ok(guide.cli.pythonSocks5.value.includes('socks5://user%2B1:p%40ss%3Aword%2F1'))
+  assert.ok(!guide.cli.pythonSocks5.maskedValue.includes("p@ss:word/1'q"))
+
+  const ipv6HttpInst = makeInstance({
+    host: '2001:db8::1',
+    exit_ip: '2001:db8::1',
+    port: '8080',
+    username: 'u:v',
+    password: 'p#w/1',
+    protocol: 'http',
+    user_note: '',
+  })
+  const ipv6Guide = buildProxyClientGuideSnippets(ipv6HttpInst)
+  assert.ok(ipv6Guide)
+  assert.equal(ipv6Guide.protocol, 'http')
+  assert.equal(ipv6Guide.bracketedHost, '[2001:db8::1]')
+  assert.ok(ipv6Guide.client.shadowrocketUri.value.startsWith('http://u%3Av:p%23w%2F1@[2001:db8::1]:8080#'))
+  assert.ok(ipv6Guide.client.v2raynUri.value.startsWith('http://u%3Av:p%23w%2F1@[2001:db8::1]:8080#'))
+  assert.ok(ipv6Guide.client.clashYaml.value.includes('server: "2001:db8::1"'))
+  assert.ok(!ipv6Guide.client.clashYaml.value.includes('udp: true'))
+  assert.ok(ipv6Guide.cli.curlHttp.value.includes('http://u%3Av:p%23w%2F1@[2001:db8::1]:8080'))
+  assert.ok(ipv6Guide.cli.curlSocks5.value.includes('socks5://u%3Av:p%23w%2F1@[2001:db8::1]:8080'))
+
+  assert.equal(buildProxyClientGuideSnippets(makeInstance({ status: 'released' })), null)
+  assert.equal(buildProxyClientGuideSnippets(makeInstance({ host: '', exit_ip: '' })), null)
+})
+
+test('buildStaticIPCopyFields emits 7 copy fields with masked secrets and real copy values', () => {
+  const fields = buildStaticIPCopyFields(makeInstance({
+    host: 'proxy.example.com',
+    exit_ip: '203.0.113.10',
+    port: '1080',
+    username: 'user01',
+    password: 'secret-value',
+  }))
+
+  assert.deepEqual(
+    fields.map((f) => f.key),
+    ['host', 'exit-ip', 'port', 'username', 'password', 'http-url', 'socks5-url'],
+  )
+  const passwordField = fields.find((f) => f.key === 'password')!
+  assert.equal(passwordField.value, 'secret-value')
+  assert.equal(passwordField.maskedValue, '••••••••')
+  assert.equal(passwordField.isSecret, true)
+
+  const httpField = fields.find((f) => f.key === 'http-url')!
+  assert.equal(httpField.value, 'http://user01:secret-value@proxy.example.com:1080')
+  assert.equal(httpField.maskedValue, 'http://user01:••••••••@proxy.example.com:1080')
+
+  assert.deepEqual(buildStaticIPCopyFields(makeInstance({ status: 'released' })), [])
+})
+
+test('200-instance TXT and CSV batch export completes under 50ms with verified output', () => {
+  const dataset: StaticIPInstanceData[] = Array.from({ length: 200 }, (_, idx) =>
+    makeInstance({
+      id: idx + 1,
+      external_instance_id: `ext-${idx + 1}`,
+      host: `node-${idx + 1}.proxy.example.com`,
+      exit_ip: `203.0.113.${(idx % 250) + 1}`,
+      port: String(10000 + idx),
+      username: `user_${idx + 1}`,
+      password: `p@ss_${idx + 1}/#`,
+      protocol: idx % 2 === 0 ? 'socks5' : 'http',
+      user_note: idx % 10 === 0 ? `=SHOP-${idx}, "VIP"` : `Shop-${idx}`,
+    }),
+  )
+
+  const txt = formatBatchProxyText(dataset, 'auto')
+  const txtLines = txt.split('\n')
+  assert.equal(txtLines.length, 200)
+
+  const startMs = performance.now()
+  const csv = formatStaticIPsCSV(dataset, 'auto')
+  const elapsedMs = performance.now() - startMs
+
+  assert.equal(csv.startsWith('\uFEFF'), true)
+  const rows = parseCsvRows(csv.slice(1))
+  assert.equal(rows.length, 201)
+  assert.equal(rows[0]!.length, 12)
+  assert.equal(rows[1]![1], '\'=SHOP-0, "VIP"')
+  assert.equal(rows[200]![0], 'ext-200')
+  assert.ok(elapsedMs < 50, `Expected 200-item CSV generation < 50ms, got ${elapsedMs.toFixed(2)}ms`)
+})
+
+test('P1-4 components satisfy native dialog and accessibility wiring contracts', () => {
+  const panelSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPPanel.vue'), 'utf8')
+  const cardSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPDeliveryCard.vue'), 'utf8')
+  const fieldsSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPCredentialFields.vue'), 'utf8')
+  const guideSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPClientGuideDialog.vue'), 'utf8')
+
+  assert.ok(panelSrc.includes('data-testid="static-ip-select-all-btn"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-select-renewable-btn"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-batch-copy-btn"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-batch-export-txt-btn"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-batch-export-csv-btn"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-client-guide-btn"'))
+  assert.ok(panelSrc.includes('StaticIPCredentialFields'))
+  assert.ok(cardSrc.includes('StaticIPCredentialFields'))
+  assert.ok(fieldsSrc.includes(':data-testid="`static-ip-copy-field-${field.key}`"'))
+  assert.ok(fieldsSrc.includes('role="status"'))
+
+  assert.ok(guideSrc.includes('<dialog'))
+  assert.ok(guideSrc.includes('data-testid="static-ip-client-guide-dialog"'))
+  assert.ok(guideSrc.includes('closedby="any"'))
+  assert.ok(guideSrc.includes('aria-labelledby="static-ip-client-guide-title"'))
+  assert.ok(guideSrc.includes('dialog.showModal()'))
+  assert.ok(guideSrc.includes("dialog.returnValue = ''"))
+  assert.ok(guideSrc.includes('overscroll-behavior: contain'))
+  assert.ok(!guideSrc.includes('role="dialog"'))
+  assert.ok(!guideSrc.includes('aria-modal'))
+  assert.ok(guideSrc.includes('role="status"'))
 })

@@ -107,9 +107,11 @@
       </Button>
     </div>
 
-    <div v-if="copyError" class="mt-2 text-xs text-destructive">
+    <div v-if="copyError" class="mt-2 text-xs text-destructive" role="alert">
       {{ copyError }}
     </div>
+
+    <span class="sr-only" role="status" aria-live="polite">{{ liveAnnouncement }}</span>
 
     <div
       v-if="delivery.items.length === 0"
@@ -152,12 +154,15 @@
           </div>
         </div>
 
-        <div class="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-2">
-          <div v-if="item.exit_ip && !isStaticIPReleased(item.status)" class="truncate">
+        <div
+          v-if="item.expire_at || item.previous_expire_at || (!hasStaticIPCredentials(item) && (item.exit_ip || hostPortText(item)))"
+          class="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-2"
+        >
+          <div v-if="!hasStaticIPCredentials(item) && item.exit_ip && !isStaticIPReleased(item.status)" class="truncate">
             <span>{{ t('staticIp.fields.exitIp') }}: </span>
             <span class="font-mono text-foreground">{{ item.exit_ip }}</span>
           </div>
-          <div v-if="hostPortText(item)" class="truncate">
+          <div v-if="!hasStaticIPCredentials(item) && hostPortText(item)" class="truncate">
             <span>{{ t('staticIp.fields.hostPort') }}: </span>
             <span class="font-mono text-foreground">{{ hostPortText(item) }}</span>
           </div>
@@ -185,8 +190,8 @@
             :aria-label="isPasswordVisible(item, idx) ? t('staticIp.actions.hidePassword') : t('staticIp.actions.showPassword')"
             @click="togglePassword(item, idx)"
           >
-            <EyeOff v-if="isPasswordVisible(item, idx)" class="h-3.5 w-3.5" />
-            <Eye v-else class="h-3.5 w-3.5" />
+            <EyeOff v-if="isPasswordVisible(item, idx)" class="h-3.5 w-3.5" aria-hidden="true" />
+            <Eye v-else class="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
           <Button
             type="button"
@@ -195,10 +200,19 @@
             class="h-8 px-2.5 text-xs"
             @click="handleCopyItem(item, idx)"
           >
-            <Check v-if="copiedKey === itemKey(item, idx)" class="h-3.5 w-3.5 text-success" />
-            <Copy v-else class="h-3.5 w-3.5" />
+            <Check v-if="copiedKey === itemKey(item, idx)" class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+            <Copy v-else class="h-3.5 w-3.5" aria-hidden="true" />
             {{ copiedKey === itemKey(item, idx) ? t('staticIp.actions.copied') : t('staticIp.actions.copy') }}
           </Button>
+        </div>
+
+        <div v-if="hasStaticIPCredentials(item)" class="mt-2.5">
+          <StaticIPCredentialFields
+            :item="item"
+            :password-visible="isPasswordVisible(item, idx)"
+            @toggle-password="togglePassword(item, idx)"
+            @copy-error="copyError = $event"
+          />
         </div>
       </div>
     </div>
@@ -219,12 +233,14 @@ import {
   formatStaticIPHostPort,
   formatStaticIPRegion,
   getStaticIPStatusVariant,
+  hasStaticIPCredentials,
   isStaticIPReleased,
   maskProxyString,
   parseStaticIPDelivery,
   type ProxyFormat,
   type StaticIPBadgeVariant,
 } from '../utils/staticIp'
+import StaticIPCredentialFields from './StaticIPCredentialFields.vue'
 
 const props = withDefaults(defineProps<{
   fulfillment: unknown
@@ -240,9 +256,17 @@ const revealedPasswords = ref<Record<string, boolean>>({})
 const copiedKey = ref<string | null>(null)
 const copiedAll = ref(false)
 const copyError = ref('')
+const liveAnnouncement = ref('')
 
+let lastAnnouncement = ''
 let copiedItemTimer: ReturnType<typeof setTimeout> | null = null
 let copiedAllTimer: ReturnType<typeof setTimeout> | null = null
+
+const announceStatus = (message: string) => {
+  const next = message === lastAnnouncement ? `${message}\u00A0` : message
+  lastAnnouncement = next
+  liveAnnouncement.value = next
+}
 
 const delivery = computed(() => parseStaticIPDelivery(props.fulfillment))
 
@@ -370,12 +394,16 @@ const handleCopyItem = async (item: StaticIPDeliveryItem, idx: number) => {
     await copyText(value)
     const key = itemKey(item, idx)
     copiedKey.value = key
+    announceStatus(t('staticIp.actions.copied'))
     if (copiedItemTimer) clearTimeout(copiedItemTimer)
     copiedItemTimer = setTimeout(() => {
       if (copiedKey.value === key) copiedKey.value = null
+      liveAnnouncement.value = ''
     }, 1500)
   } catch {
-    copyError.value = t('staticIp.messages.copyFailed')
+    const failedMessage = t('staticIp.messages.copyFailed')
+    copyError.value = failedMessage
+    announceStatus(failedMessage)
   }
 }
 
@@ -389,12 +417,16 @@ const handleCopyAll = async () => {
   try {
     await copyText(lines.join('\n'))
     copiedAll.value = true
+    announceStatus(t('staticIp.actions.copiedAll'))
     if (copiedAllTimer) clearTimeout(copiedAllTimer)
     copiedAllTimer = setTimeout(() => {
       copiedAll.value = false
+      liveAnnouncement.value = ''
     }, 1500)
   } catch {
-    copyError.value = t('staticIp.messages.copyFailed')
+    const failedMessage = t('staticIp.messages.copyFailed')
+    copyError.value = failedMessage
+    announceStatus(failedMessage)
   }
 }
 

@@ -124,10 +124,23 @@
             variant="outline"
             size="sm"
             class="h-9 text-xs"
+            data-testid="static-ip-select-all-btn"
+            :disabled="selectablePageInstances.length === 0"
+            @click="selectAllSelectableOnPage"
+          >
+            {{ t('staticIp.actions.selectAllOnPage') }}
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-9 text-xs"
+            data-testid="static-ip-select-renewable-btn"
             :disabled="renewablePageInstances.length === 0"
             @click="selectAllSameConnectionRenewable"
           >
-            {{ t('staticIp.actions.selectAllRenewable') }}
+            {{ t('staticIp.actions.selectRenewableOnly') }}
           </Button>
         </div>
       </div>
@@ -188,7 +201,7 @@
             <div class="pt-0.5">
               <Checkbox
                 :model-value="isSelected(inst.id)"
-                :disabled="!canRenewPanelInstance(inst)"
+                :disabled="!isSelectablePanelInstance(inst)"
                 :aria-label="inst.exit_ip || inst.host || String(inst.id)"
                 @update:model-value="toggleSelection(inst.id, $event === true)"
               />
@@ -448,6 +461,19 @@
 
           <div class="flex flex-wrap items-center gap-2">
             <Button
+              v-if="hasProxyString(inst)"
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 px-2.5 text-xs"
+              data-testid="static-ip-client-guide-btn"
+              @click="openClientGuideModal(inst)"
+            >
+              <BookOpen class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ t('staticIp.actions.setupGuide') }}
+            </Button>
+
+            <Button
               v-if="canSyncPanelInstance(inst)"
               type="button"
               variant="ghost"
@@ -521,10 +547,21 @@
 
         <div
           v-if="expandedIds[inst.id]"
-          class="mt-2.5 rounded-xl bg-secondary/45 px-3 py-2.5 text-xs space-y-2"
+          class="mt-2.5 rounded-xl bg-secondary/45 px-3 py-2.5 text-xs space-y-2.5"
         >
-          <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-muted-foreground">
-            <span v-if="hostPortText(inst)">
+          <StaticIPCredentialFields
+            v-if="hasProxyString(inst)"
+            :item="inst"
+            :password-visible="Boolean(revealedPasswords[inst.id])"
+            @toggle-password="togglePassword(inst.id)"
+            @copy-error="handleFieldCopyError"
+          />
+
+          <div
+            v-if="inst.last_synced_at || renewCutoffStatus(inst).cutoffAtIso || (!hasProxyString(inst) && hostPortText(inst))"
+            class="flex flex-wrap items-center gap-x-5 gap-y-1 text-muted-foreground"
+          >
+            <span v-if="!hasProxyString(inst) && hostPortText(inst)">
               {{ t('staticIp.fields.hostPort') }}:
               <span class="font-mono text-foreground">{{ hostPortText(inst) }}</span>
             </span>
@@ -564,29 +601,18 @@
       @change-page="changePage"
     />
 
+    <span class="sr-only" role="status" aria-live="polite">{{ copyLiveAnnouncement }}</span>
+
     <Transition name="fade">
       <div
         v-if="selectedIds.length > 0"
-        class="fixed inset-x-3 bottom-4 z-40 mx-auto max-w-2xl rounded-2xl border bg-card/95 p-3 shadow-2xl backdrop-blur-md space-y-2"
+        class="fixed inset-x-3 bottom-4 z-40 mx-auto max-w-3xl rounded-2xl border bg-card/95 p-3 shadow-2xl backdrop-blur-md space-y-2"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
             <Badge variant="info" size="sm">
               {{ t('staticIp.batch.selectedCount', { count: selectedIds.length }) }}
             </Badge>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              class="h-8 text-xs"
-              :disabled="renewablePageInstances.length === 0"
-              @click="selectAllSameConnectionRenewable"
-            >
-              {{ t('staticIp.actions.selectAllRenewable') }}
-            </Button>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="ghost"
@@ -596,14 +622,66 @@
             >
               {{ t('staticIp.actions.clearSelection') }}
             </Button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 text-xs font-medium"
+              :class="batchCopiedCount > 0 ? 'border-success/50 text-success' : ''"
+              :disabled="selectedCredentialedInstances.length === 0"
+              data-testid="static-ip-batch-copy-btn"
+              @click="handleBatchCopy"
+            >
+              <Check v-if="batchCopiedCount > 0" class="h-3.5 w-3.5" aria-hidden="true" />
+              <Copy v-else class="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {{
+                  batchCopiedCount > 0
+                    ? t('staticIp.actions.batchCopied', { count: batchCopiedCount })
+                    : t('staticIp.actions.batchCopy')
+                }}
+              </span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 text-xs font-medium"
+              :disabled="selectedCredentialedInstances.length === 0"
+              data-testid="static-ip-batch-export-txt-btn"
+              @click="handleBatchExportTxt"
+            >
+              <Download class="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{{ t('staticIp.actions.exportTxt') }}</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 text-xs font-medium"
+              :disabled="selectedCredentialedInstances.length === 0"
+              data-testid="static-ip-batch-export-csv-btn"
+              @click="handleBatchExportCsv"
+            >
+              <FileSpreadsheet class="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{{ t('staticIp.actions.exportCsv') }}</span>
+            </Button>
+
             <Button
               type="button"
               size="sm"
               class="h-8 font-semibold text-xs"
               :disabled="!batchEligibility.eligible"
+              :title="!batchEligibility.eligible && batchEligibility.reason ? t(`staticIp.batch.reasons.${batchEligibility.reason}`) : undefined"
+              data-testid="static-ip-batch-renew-btn"
               @click="openBatchRenewModal"
             >
-              <RotateCw class="h-3.5 w-3.5" />
+              <RotateCw class="h-3.5 w-3.5" aria-hidden="true" />
               {{ t('staticIp.actions.batchRenew') }}
             </Button>
           </div>
@@ -995,6 +1073,8 @@
         </div>
       </div>
     </dialog>
+
+    <StaticIPClientGuideDialog ref="clientGuideDialogRef" />
   </div>
 </template>
 
@@ -1222,13 +1302,16 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Copy,
+  Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   Gauge,
   Globe,
   KeyRound,
@@ -1249,11 +1332,15 @@ import {
   STATIC_IP_NOTE_MAX_LENGTH,
   calculateRenewTotalAmount,
   countUnicodeRunes,
+  downloadTextFile,
+  formatBatchProxyText,
   formatExpiryCountdown,
   formatProxyString,
   formatStaticIPHostPort,
   formatStaticIPRegion,
+  formatStaticIPsCSV,
   getStaticIPStatusVariant,
+  hasStaticIPCredentials,
   isProxyFormatProtocolMismatch,
   isStaticIPReleased,
   maskProxyString,
@@ -1271,6 +1358,8 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import EmptyState from './EmptyState.vue'
 import PaginationNav from './PaginationNav.vue'
+import StaticIPClientGuideDialog from './StaticIPClientGuideDialog.vue'
+import StaticIPCredentialFields from './StaticIPCredentialFields.vue'
 import PanelHeading from './shared/PanelHeading.vue'
 
 type PrimaryStatusTab = '' | 'active' | 'expiring_soon' | 'expired'
@@ -1305,6 +1394,8 @@ const expandedIds = ref<Record<number, boolean>>({})
 const syncingIds = ref<Record<number, boolean>>({})
 const resettingPasswordIds = ref<Record<number, boolean>>({})
 const copiedId = ref<number | null>(null)
+const batchCopiedCount = ref(0)
+const copyLiveAnnouncement = ref('')
 const selectedIds = ref<number[]>([])
 const nowMs = ref(Date.now())
 
@@ -1316,7 +1407,11 @@ const noteInputEl = ref<HTMLInputElement | null>(null)
 const noteDraftRuneCount = computed(() => countUnicodeRunes(noteDraft.value))
 
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
+let batchCopyTimer: ReturnType<typeof setTimeout> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
+let lastCopyAnnouncement = ''
+
+const clientGuideDialogRef = ref<InstanceType<typeof StaticIPClientGuideDialog> | null>(null)
 
 const showRenewModal = ref(false)
 const renewModalInstances = ref<StaticIPInstanceViewData[]>([])
@@ -1374,6 +1469,11 @@ const headerSummaryText = computed(() => {
   return t('staticIp.delivery.itemCount', { count: pagination.value.total })
 })
 
+const isSelectablePanelInstance = (inst: StaticIPInstanceViewData) =>
+  hasStaticIPCredentials(inst)
+
+const selectablePageInstances = computed(() => instances.value.filter((i) => isSelectablePanelInstance(i)))
+
 const renewablePageInstances = computed(() => instances.value.filter((i) => canRenewPanelInstance(i)))
 
 const selectedInstances = computed(() => {
@@ -1381,7 +1481,18 @@ const selectedInstances = computed(() => {
   return instances.value.filter((inst) => idSet.has(inst.id))
 })
 
-const batchEligibility = computed(() => resolveBatchRenewEligibility(selectedInstances.value))
+const selectedCredentialedInstances = computed(() =>
+  selectedInstances.value.filter((inst) => hasStaticIPCredentials(inst)),
+)
+
+const batchEligibility = computed(() =>
+  resolveBatchRenewEligibility(
+    selectedInstances.value.map((inst) => ({
+      ...inst,
+      can_renew: canRenewPanelInstance(inst),
+    })),
+  ),
+)
 
 const selectedRenewPlan = computed(
   () => renewModalPlans.value.find((p) => p.id === selectedRenewPlanId.value) || null,
@@ -1521,10 +1632,17 @@ const toggleSelection = (id: number, checked: boolean) => {
   }
 }
 
+const selectAllSelectableOnPage = () => {
+  const candidates = selectablePageInstances.value
+  if (candidates.length === 0) return
+  selectedIds.value = candidates.map((inst) => inst.id)
+}
+
 const selectAllSameConnectionRenewable = () => {
   const candidates = renewablePageInstances.value
   if (candidates.length === 0) return
-  const targetConnectionId = selectedInstances.value[0]?.connection_id ?? candidates[0]!.connection_id
+  const firstSelectedRenewable = selectedInstances.value.find((inst) => canRenewPanelInstance(inst))
+  const targetConnectionId = firstSelectedRenewable?.connection_id ?? candidates[0]!.connection_id
   selectedIds.value = candidates
     .filter((inst) => inst.connection_id === targetConnectionId)
     .map((inst) => inst.id)
@@ -1532,6 +1650,102 @@ const selectAllSameConnectionRenewable = () => {
 
 const clearSelection = () => {
   selectedIds.value = []
+}
+
+const announceCopyStatus = (message: string) => {
+  const next = message === lastCopyAnnouncement ? `${message}\u00A0` : message
+  lastCopyAnnouncement = next
+  copyLiveAnnouncement.value = next
+}
+
+const formatExportTimestamp = () => {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+}
+
+const handleBatchCopy = async () => {
+  const items = selectedCredentialedInstances.value
+  const text = formatBatchProxyText(items, selectedFormatMode.value)
+  if (!text) return
+  panelAlert.value = null
+  try {
+    await copyText(text)
+    const count = text.split('\n').length
+    batchCopiedCount.value = count
+    announceCopyStatus(t('staticIp.actions.batchCopied', { count }))
+    if (batchCopyTimer) clearTimeout(batchCopyTimer)
+    batchCopyTimer = setTimeout(() => {
+      batchCopiedCount.value = 0
+      copyLiveAnnouncement.value = ''
+    }, 1800)
+  } catch {
+    const message = t('staticIp.messages.copyFailed')
+    announceCopyStatus(message)
+    panelAlert.value = { level: 'error', message }
+  }
+}
+
+const handleBatchExportTxt = () => {
+  const items = selectedCredentialedInstances.value
+  const content = formatBatchProxyText(items, selectedFormatMode.value)
+  if (!content) return
+  const count = content.split('\n').length
+  const ok = downloadTextFile(
+    `static-ips-${formatExportTimestamp()}.txt`,
+    content,
+    'text/plain;charset=utf-8',
+  )
+  if (ok) {
+    const message = t('staticIp.messages.exportSuccess', { count })
+    announceCopyStatus(message)
+    panelAlert.value = { level: 'success', message }
+  } else {
+    const message = t('staticIp.messages.exportFailed')
+    announceCopyStatus(message)
+    panelAlert.value = { level: 'error', message }
+  }
+}
+
+const handleBatchExportCsv = () => {
+  const items = selectedCredentialedInstances.value
+  if (items.length === 0) return
+  const content = formatStaticIPsCSV(items, selectedFormatMode.value, {
+    instanceId: t('staticIp.fields.externalId'),
+    userNote: t('staticIp.fields.userNote'),
+    location: t('staticIp.fields.region'),
+    protocol: t('staticIp.fields.protocol'),
+    host: t('staticIp.fields.host'),
+    exitIp: t('staticIp.fields.exitIp'),
+    port: t('staticIp.fields.port'),
+    username: t('staticIp.fields.username'),
+    password: t('staticIp.fields.password'),
+    proxyUri: t('staticIp.fields.proxyUri'),
+    status: t('staticIp.fields.status'),
+    expireAt: t('staticIp.fields.expireAt'),
+  })
+  const ok = downloadTextFile(
+    `static-ips-${formatExportTimestamp()}.csv`,
+    content,
+    'text/csv;charset=utf-8',
+  )
+  if (ok) {
+    const message = t('staticIp.messages.exportSuccess', { count: items.length })
+    announceCopyStatus(message)
+    panelAlert.value = { level: 'success', message }
+  } else {
+    const message = t('staticIp.messages.exportFailed')
+    announceCopyStatus(message)
+    panelAlert.value = { level: 'error', message }
+  }
+}
+
+const handleFieldCopyError = (message: string) => {
+  panelAlert.value = { level: 'error', message }
+}
+
+const openClientGuideModal = (inst: StaticIPInstanceViewData) => {
+  void clientGuideDialogRef.value?.open(inst)
 }
 
 const isRenewUrgent = (inst: StaticIPInstanceViewData) =>
@@ -1654,14 +1868,18 @@ const handleCopyProxy = async (inst: StaticIPInstanceViewData) => {
   try {
     await copyText(value)
     copiedId.value = inst.id
+    announceCopyStatus(t('staticIp.actions.copied'))
     if (copiedTimer) clearTimeout(copiedTimer)
     copiedTimer = setTimeout(() => {
       if (copiedId.value === inst.id) copiedId.value = null
+      copyLiveAnnouncement.value = ''
     }, 1500)
   } catch {
+    const message = t('staticIp.messages.copyFailed')
+    announceCopyStatus(message)
     panelAlert.value = {
       level: 'error',
-      message: t('staticIp.messages.copyFailed'),
+      message,
     }
   }
 }
@@ -2049,6 +2267,7 @@ onMounted(() => {
 onUnmounted(() => {
   debouncedLoadInstances.cancel()
   if (copiedTimer) clearTimeout(copiedTimer)
+  if (batchCopyTimer) clearTimeout(batchCopyTimer)
   if (countdownTimer) clearInterval(countdownTimer)
   window.removeEventListener('keydown', handleKeydown)
 })
