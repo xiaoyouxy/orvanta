@@ -2022,6 +2022,15 @@
       "dedicatedLicense": "獨享靜態 IP 授權，不與他人共用出口",
       "memberOnly": "僅限註冊會員購買，支付後自動歸入個人中心資產"
     },
+    "purchaseNotice": {
+      "title": "買前須知",
+      "renewRuleLabel": "續費截止規則：",
+      "renewRuleDesc": "到期前 12 小時停止續費，過期後不可續費，請提前於「我的靜態 IP」完成續費（以北京時間 UTC+8 為準）。",
+      "billingRuleLabel": "計費與取消規則：",
+      "billingRuleDesc": "獨享靜態 IP 支付後自動開通即開始計費，上游已開通訂單不支援取消。",
+      "manageRuleLabel": "購買與管理方式：",
+      "manageRuleDesc": "僅限註冊會員購買，交付憑證與續費入口統一於個人中心「我的靜態 IP」查看。"
+    },
     "summary": {
       "title": "配置摘要",
       "line": "業務線路",

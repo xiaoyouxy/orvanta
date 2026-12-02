@@ -1050,3 +1050,191 @@ func TestStaticIPSupplyRenewPlansAdminEndpointsAndRBAC(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicCatalogNon81CityAndCountryFallbackNames(t *testing.T) {
+	f := newSupplyFixture(t)
+	connID := f.seedConnection(t, "secret-ipdeep-provider", constants.ConnectionProtocolIPDeep, 7, 20, true)
+
+	line, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_geo_fallback",
+		ProxyCategory: staticipsupplydomain.ProxyCategoryResidential,
+		Name:          jsonmap.JSON{"zh-CN": "静态住宅", "zh-TW": "靜態住宅", "en-US": "Residential"},
+		Status:        staticipsupplydomain.ProductLineStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("CreateProductLine: %v", err)
+	}
+
+	f.gateway.offers[connID] = []upstream.StaticProxyOffer{
+		{
+			Product: upstream.StaticProxyProduct{
+				ID:          "offer-lax",
+				ProxyType:   "static_residential",
+				CountryCode: "US",
+				CountryName: "美国",
+				CityCode:    "LAX",
+				CityName:    "自定义洛杉矶",
+				Price:       "5.00",
+				Currency:    "USD",
+				ProviderMeta: jsonmap.JSON{
+					"stock_status": staticipsupplydomain.StockStatusInStock,
+				},
+			},
+			Package:    upstream.StaticProxyPackage{ID: "pkg-30", Name: "30天", DurationDays: 30, Type: "static_residential"},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+		{
+			Product: upstream.StaticProxyProduct{
+				ID:          "offer-aus",
+				ProxyType:   "static_residential",
+				CountryCode: "US",
+				CountryName: "美国",
+				CityCode:    "AUS",
+				CityName:    "奥斯汀",
+				Price:       "5.50",
+				Currency:    "USD",
+				ProviderMeta: jsonmap.JSON{
+					"stock_status": staticipsupplydomain.StockStatusInStock,
+				},
+			},
+			Package:    upstream.StaticProxyPackage{ID: "pkg-30", Name: "30天", DurationDays: 30, Type: "static_residential"},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+		{
+			Product: upstream.StaticProxyProduct{
+				ID:          "offer-noname",
+				ProxyType:   "static_residential",
+				CountryCode: "US",
+				CountryName: "美国",
+				CityCode:    "ZZZ",
+				CityName:    "",
+				Price:       "6.00",
+				Currency:    "USD",
+				ProviderMeta: jsonmap.JSON{
+					"stock_status": staticipsupplydomain.StockStatusInStock,
+				},
+			},
+			Package:    upstream.StaticProxyPackage{ID: "pkg-30", Name: "30天", DurationDays: 30, Type: "static_residential"},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+		{
+			Product: upstream.StaticProxyProduct{
+				ID:          "offer-other-country",
+				ProxyType:   "static_residential",
+				CountryCode: "IS",
+				CountryName: "冰岛",
+				CityCode:    "REK",
+				CityName:    "雷克雅未克",
+				Price:       "8.00",
+				Currency:    "USD",
+				ProviderMeta: jsonmap.JSON{
+					"stock_status": staticipsupplydomain.StockStatusInStock,
+				},
+			},
+			Package:    upstream.StaticProxyPackage{ID: "pkg-30", Name: "30天", DurationDays: 30, Type: "static_residential"},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+	}
+
+	if _, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{
+		ConnectionID:  connID,
+		ProductLineID: line.ID,
+	}); err != nil {
+		t.Fatalf("SyncOffers: %v", err)
+	}
+
+	legacySKU := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   staticipsupplydomain.BuildSKUCode("US", "DEN", 10, 30),
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code":   "US",
+			"city_code":      "DEN",
+			"bandwidth_mbps": 10,
+			"duration_days":  30,
+			"renew_spec_key": staticipsupplydomain.BuildRenewSpecKey(line.Code, "US", "DEN", 10),
+		},
+		PriceAmount:      money.FromDecimal(decimal.RequireFromString("45.00")),
+		CostPriceAmount:  money.FromDecimal(decimal.RequireFromString("35.00")),
+		ManualStockTotal: constants.ManualStockUnlimited,
+		IsActive:         true,
+	}
+	if err := f.db.Create(legacySKU).Error; err != nil {
+		t.Fatalf("seed legacy sku: %v", err)
+	}
+	if err := f.db.Create(&staticipsupplydomain.SKURoute{
+		LocalSKUID:       legacySKU.ID,
+		ConnectionID:     connID,
+		ProviderOfferKey: "legacy:us:den:30",
+		RenewSpecKey:     staticipsupplydomain.BuildRenewSpecKey(line.Code, "US", "DEN", 10),
+		ProviderSpecJSON: jsonmap.JSON{"country_code": "US", "city_code": "DEN", "city_name": "丹佛"},
+		UpstreamPrice:    money.FromDecimal(decimal.RequireFromString("5.00")),
+		UpstreamCurrency: "USD",
+		StockStatus:      staticipsupplydomain.StockStatusInStock,
+		Priority:         100,
+		RouteStatus:      staticipsupplydomain.RouteStatusActive,
+	}).Error; err != nil {
+		t.Fatalf("seed legacy route: %v", err)
+	}
+
+	catalog, err := f.svc.GetPublicCatalog(context.Background(), staticipsupplycontract.CatalogQueryOptions{Now: f.now})
+	if err != nil {
+		t.Fatalf("GetPublicCatalog: %v", err)
+	}
+	rawJSON, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatalf("marshal catalog: %v", err)
+	}
+	payload := string(rawJSON)
+	for _, forbidden := range []string{"connection_id", "secret-ipdeep-provider", "ipdeep", "upstream_price"} {
+		if strings.Contains(strings.ToLower(payload), strings.ToLower(forbidden)) {
+			t.Fatalf("public catalog leaked %q: %s", forbidden, payload)
+		}
+	}
+
+	if len(catalog.ProductLines) != 1 {
+		t.Fatalf("expected 1 product line, got %d", len(catalog.ProductLines))
+	}
+	countriesByCode := map[string]staticipsupplycontract.PublicCountry{}
+	for _, c := range catalog.ProductLines[0].Countries {
+		countriesByCode[c.Code] = c
+	}
+
+	us, ok := countriesByCode["US"]
+	if !ok {
+		t.Fatalf("missing US country in catalog")
+	}
+	citiesByCode := map[string]staticipsupplycontract.PublicCity{}
+	for _, city := range us.Cities {
+		citiesByCode[city.Code] = city
+	}
+	if got := citiesByCode["LAX"].Name["zh-CN"]; got != "洛杉矶" {
+		t.Fatalf("81-city LAX zh-CN = %v, want standard 洛杉矶", got)
+	}
+	if got := citiesByCode["LAX"].Name["en-US"]; got != "Los Angeles" {
+		t.Fatalf("81-city LAX en-US = %v, want Los Angeles", got)
+	}
+	if got := citiesByCode["AUS"].Name["zh-CN"]; got != "奥斯汀" {
+		t.Fatalf("non-81 AUS zh-CN = %v, want 奥斯汀", got)
+	}
+	if got := citiesByCode["DEN"].Name["zh-CN"]; got != "丹佛" {
+		t.Fatalf("legacy route fallback DEN zh-CN = %v, want 丹佛", got)
+	}
+	if got := citiesByCode["ZZZ"].Name["zh-CN"]; got != "ZZZ" {
+		t.Fatalf("empty fallback ZZZ zh-CN = %v, want ZZZ", got)
+	}
+
+	isCountry, ok := countriesByCode["IS"]
+	if !ok {
+		t.Fatalf("missing IS country in catalog")
+	}
+	if got := isCountry.Name["zh-CN"]; got != "冰岛" {
+		t.Fatalf("non-29 country IS zh-CN = %v, want 冰岛", got)
+	}
+	if len(isCountry.Cities) != 1 || isCountry.Cities[0].Name["zh-CN"] != "雷克雅未克" {
+		t.Fatalf("non-81 city REK unexpected: %+v", isCountry.Cities)
+	}
+}

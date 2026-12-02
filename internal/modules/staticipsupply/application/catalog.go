@@ -10,6 +10,7 @@ import (
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
 )
@@ -153,19 +154,21 @@ func (s *Service) aggregateLineCountries(
 	}
 
 	type cityBucket struct {
-		code      string
-		sortOrder int
-		name      map[string]any
-		skus      []contract.PublicSKUOption
+		code             string
+		sortOrder        int
+		name             map[string]any
+		usedCodeFallback bool
+		skus             []contract.PublicSKUOption
 	}
 	type countryBucket struct {
-		code       string
-		regionCode string
-		sortOrder  int
-		isHot      bool
-		hotIdx     int
-		name       map[string]any
-		cities     map[string]*cityBucket
+		code             string
+		regionCode       string
+		sortOrder        int
+		isHot            bool
+		hotIdx           int
+		name             map[string]any
+		usedCodeFallback bool
+		cities           map[string]*cityBucket
 	}
 
 	countriesMap := make(map[string]*countryBucket)
@@ -212,31 +215,47 @@ func (s *Service) aggregateLineCountries(
 			WholesaleTiers:  extractWholesaleTiersForSKU(product.WholesalePrices, sku.ID, sku.SKUCode),
 		}
 
+		skuRoutes := routesBySKU[sku.ID]
+		fallbackCountryName := resolveGeoFallbackName(sku.SpecValuesJSON, skuRoutes, "country_name")
+		fallbackCityName := resolveGeoFallbackName(sku.SpecValuesJSON, skuRoutes, "city_name")
+
 		cBucket, exists := countriesMap[countryCode]
 		if !exists {
-			regionCode, cName, cSort := s.geo.ResolveCountryMeta(countryCode)
+			regionCode, cName, cSort := s.geo.ResolveCountryMeta(countryCode, fallbackCountryName)
+			_, inCatalog := s.geo.Country(countryCode)
 			usedRegions[regionCode] = struct{}{}
 			hotIdx, isHot := hotRank[countryCode]
 			cBucket = &countryBucket{
-				code:       countryCode,
-				regionCode: regionCode,
-				sortOrder:  cSort,
-				isHot:      isHot,
-				hotIdx:     hotIdx,
-				name:       cName,
-				cities:     make(map[string]*cityBucket),
+				code:             countryCode,
+				regionCode:       regionCode,
+				sortOrder:        cSort,
+				isHot:            isHot,
+				hotIdx:           hotIdx,
+				name:             cName,
+				usedCodeFallback: !inCatalog && fallbackCountryName == "",
+				cities:           make(map[string]*cityBucket),
 			}
 			countriesMap[countryCode] = cBucket
+		} else if cBucket.usedCodeFallback && fallbackCountryName != "" {
+			_, cName, _ := s.geo.ResolveCountryMeta(countryCode, fallbackCountryName)
+			cBucket.name = cName
+			cBucket.usedCodeFallback = false
 		}
 		cityB, exists := cBucket.cities[cityCode]
 		if !exists {
-			cityName, citySort := s.geo.ResolveCityMeta(countryCode, cityCode, "")
+			cityName, citySort := s.geo.ResolveCityMeta(countryCode, cityCode, fallbackCityName)
+			_, inCatalog := s.geo.City(countryCode, cityCode)
 			cityB = &cityBucket{
-				code:      cityCode,
-				sortOrder: citySort,
-				name:      cityName,
+				code:             cityCode,
+				sortOrder:        citySort,
+				name:             cityName,
+				usedCodeFallback: !inCatalog && fallbackCityName == "",
 			}
 			cBucket.cities[cityCode] = cityB
+		} else if cityB.usedCodeFallback && fallbackCityName != "" {
+			cityName, _ := s.geo.ResolveCityMeta(countryCode, cityCode, fallbackCityName)
+			cityB.name = cityName
+			cityB.usedCodeFallback = false
 		}
 		cityB.skus = append(cityB.skus, option)
 	}
@@ -320,6 +339,26 @@ func (s *Service) aggregateLineCountries(
 		return countries[i].Code < countries[j].Code
 	})
 	return countries
+}
+
+func resolveGeoFallbackName(spec jsonmap.JSON, routes []domain.SKURoute, key string) string {
+	if name := readJSONString(spec, key); name != "" {
+		return name
+	}
+	var fallback string
+	for i := range routes {
+		candidate := readJSONString(routes[i].ProviderSpecJSON, key)
+		if candidate == "" {
+			continue
+		}
+		if routes[i].RouteStatus == domain.RouteStatusActive {
+			return candidate
+		}
+		if fallback == "" {
+			fallback = candidate
+		}
+	}
+	return fallback
 }
 
 func aggregateSKUHealth(routes []domain.SKURoute, now time.Time) (available bool, stockStatus string) {

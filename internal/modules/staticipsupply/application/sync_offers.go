@@ -21,7 +21,9 @@ import (
 type preparedOfferSync struct {
 	line             domain.ProductLine
 	countryCode      string
+	countryName      string
 	cityCode         string
+	cityName         string
 	bandwidthMbps    int
 	durationDays     int
 	packageName      string
@@ -126,7 +128,9 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 		prepared = append(prepared, preparedOfferSync{
 			line:             line,
 			countryCode:      countryCode,
+			countryName:      strings.TrimSpace(offer.Product.CountryName),
 			cityCode:         cityCode,
+			cityName:         strings.TrimSpace(offer.Product.CityName),
 			bandwidthMbps:    bw,
 			durationDays:     offer.Package.DurationDays,
 			packageName:      strings.TrimSpace(offer.Package.Name),
@@ -177,17 +181,24 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 			isNewSKU := false
 			if sku == nil {
 				isNewSKU = true
+				specValues := jsonmap.JSON{
+					"country_code":   item.countryCode,
+					"city_code":      item.cityCode,
+					"bandwidth_mbps": item.bandwidthMbps,
+					"duration_days":  item.durationDays,
+					"renew_spec_key": item.renewSpecKey,
+					"pricing_mode":   pricingMode,
+				}
+				if item.countryName != "" {
+					specValues["country_name"] = item.countryName
+				}
+				if item.cityName != "" {
+					specValues["city_name"] = item.cityName
+				}
 				sku = &productdomain.ProductSKU{
-					ProductID: item.line.LocalProductID,
-					SKUCode:   item.skuCode,
-					SpecValuesJSON: jsonmap.JSON{
-						"country_code":   item.countryCode,
-						"city_code":      item.cityCode,
-						"bandwidth_mbps": item.bandwidthMbps,
-						"duration_days":  item.durationDays,
-						"renew_spec_key": item.renewSpecKey,
-						"pricing_mode":   pricingMode,
-					},
+					ProductID:        item.line.LocalProductID,
+					SKUCode:          item.skuCode,
+					SpecValuesJSON:   specValues,
 					PriceAmount:      money.FromDecimal(item.localRetail),
 					CostPriceAmount:  money.FromDecimal(item.localCost),
 					ManualStockTotal: constants.ManualStockUnlimited,
@@ -270,17 +281,31 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 					sku.SpecValuesJSON = jsonmap.JSON{}
 				}
 				sku.SpecValuesJSON["renew_spec_key"] = item.renewSpecKey
+				if item.countryName != "" {
+					sku.SpecValuesJSON["country_name"] = item.countryName
+				}
+				if item.cityName != "" {
+					sku.SpecValuesJSON["city_name"] = item.cityName
+				}
 				if err := tx.UpdateSKU(sku); err != nil {
 					return err
 				}
 				result.UpdatedSKUs++
-			} else if route.ID != primaryActiveID || skuPricingMode == domain.PricingModeFixed {
-				if sku.PriceAmount.Decimal.GreaterThan(decimal.Zero) && item.localCost.GreaterThan(sku.PriceAmount.Decimal) && route.RouteStatus == domain.RouteStatusActive {
-					route.RouteStatus = domain.RouteStatusPaused
-					if err := tx.UpdateRoute(route); err != nil {
+			} else {
+				if !isNewSKU && backfillSKUGeoNames(sku, item.countryName, item.cityName) {
+					if err := tx.UpdateSKU(sku); err != nil {
 						return err
 					}
-					result.PausedNegativeMargin++
+					result.UpdatedSKUs++
+				}
+				if route.ID != primaryActiveID || skuPricingMode == domain.PricingModeFixed {
+					if sku.PriceAmount.Decimal.GreaterThan(decimal.Zero) && item.localCost.GreaterThan(sku.PriceAmount.Decimal) && route.RouteStatus == domain.RouteStatusActive {
+						route.RouteStatus = domain.RouteStatusPaused
+						if err := tx.UpdateRoute(route); err != nil {
+							return err
+						}
+						result.PausedNegativeMargin++
+					}
 				}
 			}
 
@@ -294,6 +319,28 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 		return nil, err
 	}
 	return result, nil
+}
+
+func backfillSKUGeoNames(sku *productdomain.ProductSKU, countryName, cityName string) bool {
+	if sku == nil {
+		return false
+	}
+	changed := false
+	if countryName != "" && readJSONString(sku.SpecValuesJSON, "country_name") == "" {
+		if sku.SpecValuesJSON == nil {
+			sku.SpecValuesJSON = jsonmap.JSON{}
+		}
+		sku.SpecValuesJSON["country_name"] = countryName
+		changed = true
+	}
+	if cityName != "" && readJSONString(sku.SpecValuesJSON, "city_name") == "" {
+		if sku.SpecValuesJSON == nil {
+			sku.SpecValuesJSON = jsonmap.JSON{}
+		}
+		sku.SpecValuesJSON["city_name"] = cityName
+		changed = true
+	}
+	return changed
 }
 
 func upsertSyncedRenewPlan(

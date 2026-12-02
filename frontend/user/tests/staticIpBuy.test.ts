@@ -958,3 +958,18 @@ test('StaticIPPanel disables sync, password reset, bandwidth upgrade, and renew 
   assert.equal(activeActions.canChangePassword, true)
   assert.equal(activeActions.canChangeBandwidth, true)
 })
+
+test('StaticIPBuy renders purchase notice card with localized renewal cutoff and billing rules', () => {
+  const buyViewSrc = readFileSync(resolve(__dirname, '../src/views/StaticIPBuy.vue'), 'utf8')
+  assert.ok(
+    buyViewSrc.includes('data-testid="static-ip-purchase-notice"'),
+    'StaticIPBuy.vue must render static-ip-purchase-notice section',
+  )
+  assert.ok(
+    buyViewSrc.includes("t('staticIpBuy.purchaseNotice.renewRuleDesc')"),
+    'StaticIPBuy.vue must render localized renew cutoff rule description',
+  )
+  const zhCN = JSON.parse(readFileSync(resolve(__dirname, '../src/i18n/locales/zh-CN.json'), 'utf8'))
+  assert.ok(zhCN.staticIpBuy.purchaseNotice.renewRuleDesc.includes('12 小时'))
+  assert.ok(zhCN.staticIpBuy.purchaseNotice.renewRuleDesc.includes('北京时间'))
+})

@@ -413,6 +413,41 @@
                 </span>
               </div>
             </section>
+
+            <section
+              class="theme-float rounded-[22px] bg-card p-5 md:p-6 space-y-3"
+              data-testid="static-ip-purchase-notice"
+            >
+              <div class="flex items-center gap-2">
+                <Info class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                <h2 class="text-sm font-bold text-foreground">
+                  {{ t('staticIpBuy.purchaseNotice.title') }}
+                </h2>
+              </div>
+              <ul class="space-y-2 text-xs leading-relaxed text-muted-foreground">
+                <li class="flex items-start gap-2">
+                  <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" aria-hidden="true" />
+                  <span>
+                    <strong class="font-semibold text-foreground">{{ t('staticIpBuy.purchaseNotice.renewRuleLabel') }}</strong>
+                    {{ t('staticIpBuy.purchaseNotice.renewRuleDesc') }}
+                  </span>
+                </li>
+                <li class="flex items-start gap-2">
+                  <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" aria-hidden="true" />
+                  <span>
+                    <strong class="font-semibold text-foreground">{{ t('staticIpBuy.purchaseNotice.billingRuleLabel') }}</strong>
+                    {{ t('staticIpBuy.purchaseNotice.billingRuleDesc') }}
+                  </span>
+                </li>
+                <li class="flex items-start gap-2">
+                  <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" aria-hidden="true" />
+                  <span>
+                    <strong class="font-semibold text-foreground">{{ t('staticIpBuy.purchaseNotice.manageRuleLabel') }}</strong>
+                    {{ t('staticIpBuy.purchaseNotice.manageRuleDesc') }}
+                  </span>
+                </li>
+              </ul>
+            </section>
           </div>
 
           <aside
@@ -1058,6 +1093,7 @@ import {
   ChevronRight,
   Gauge,
   Globe,
+  Info,
   Lock,
   MapPin,
   Minus,

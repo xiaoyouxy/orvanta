@@ -208,12 +208,22 @@ func (g *GeoCatalog) NormalizeCityCode(countryCode, rawCityCode, rawCityName str
 }
 
 // ResolveCountryMeta returns region code, localized names, and sort order for a country code.
-func (g *GeoCatalog) ResolveCountryMeta(countryCode string) (regionCode string, name jsonmap.JSON, sortOrder int) {
+func (g *GeoCatalog) ResolveCountryMeta(countryCode string, fallbackName ...string) (regionCode string, name jsonmap.JSON, sortOrder int) {
 	cCode := strings.ToUpper(strings.TrimSpace(countryCode))
 	if info, ok := g.countryByCode[cCode]; ok {
 		return info.RegionCode, cloneJSONMap(info.Name), info.SortOrder
 	}
-	return "OTHER", fallbackLocalizedName(cCode), 999
+	label := ""
+	for _, candidate := range fallbackName {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			label = trimmed
+			break
+		}
+	}
+	if label == "" {
+		label = cCode
+	}
+	return "OTHER", fallbackLocalizedName(label), 999
 }
 
 // ResolveCityMeta returns localized names and sort order for a city code within a country.

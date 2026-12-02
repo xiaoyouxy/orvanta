@@ -2022,6 +2022,15 @@
       "dedicatedLicense": "Dedicated single-tenant static IP license",
       "memberOnly": "Registered members only — delivered directly to your Personal Center"
     },
+    "purchaseNotice": {
+      "title": "Before You Buy",
+      "renewRuleLabel": "Renewal Cutoff: ",
+      "renewRuleDesc": "Renewals close 12 hours before expiry and expired instances cannot be renewed. Please renew ahead of time in My Static IPs (Beijing Time UTC+8).",
+      "billingRuleLabel": "Billing & Cancellation: ",
+      "billingRuleDesc": "Dedicated static IPs begin billing immediately after automatic provisioning and cannot be canceled once provisioned upstream.",
+      "manageRuleLabel": "Account & Management: ",
+      "manageRuleDesc": "Registered members only. Credentials and renewal controls live in Personal Center > My Static IPs."
+    },
     "summary": {
       "title": "Order Summary",
       "line": "Product Line",

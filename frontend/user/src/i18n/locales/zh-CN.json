@@ -2022,6 +2022,15 @@
       "dedicatedLicense": "独享静态 IP 授权，不与他人共享出口",
       "memberOnly": "仅限注册会员购买，支付后自动归入个人中心资产"
     },
+    "purchaseNotice": {
+      "title": "买前须知",
+      "renewRuleLabel": "续费截止规则：",
+      "renewRuleDesc": "到期前 12 小时停止续费，过期后不可续费，请提前在「我的静态 IP」完成续费（以北京时间 UTC+8 为准）。",
+      "billingRuleLabel": "计费与取消规则：",
+      "billingRuleDesc": "独享静态 IP 支付后自动开通即开始计费，上游已开通订单不支持取消。",
+      "manageRuleLabel": "购买与管理方式：",
+      "manageRuleDesc": "仅限注册会员购买，交付凭证与续费入口统一在个人中心「我的静态 IP」查看。"
+    },
     "summary": {
       "title": "配置摘要",
       "line": "业务线路",
