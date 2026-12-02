@@ -1,15 +1,21 @@
-import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it } from 'vitest'
 import i18n from '@/i18n'
+import { useAdminAuthStore } from '@/stores/auth'
 import type { AdminStaticProxyAreaNode } from '@/api/types'
 import {
   CONNECTION_PROTOCOLS,
   IPDEEP_DEFAULT_BASE_URL,
   STATIC_IP_CAPABILITY_ITEMS,
+  STATIC_IP_PERMISSIONS,
   STATIC_IP_STATUSES,
   STATIC_IP_STATUS_META,
   buildBindSKUPayload,
   buildSaveRenewPlansPayload,
   calculateLocalPricePreview,
+  canQueryOrderProcurement,
   flattenStaticProxyAreas,
   formatExpiryRemaining,
   formatStaticIPConnectionString,
@@ -22,6 +28,8 @@ import {
   isStaticProxyProtocol,
   parseLowBalanceThreshold,
   resolveConnectionBalance,
+  resolveProcurementOrdersViewPermissions,
+  resolveStaticIPViewPermissions,
   supportsCategoryMarkups,
   validateConnectionExchangeRate,
 } from './staticIp'
@@ -436,5 +444,164 @@ describe('admin i18n 3-locale parity for siteConnections and staticIps', () => {
         expect(typeof label === 'string' && label.trim().length > 0).toBe(true)
       }
     }
+  })
+})
+
+describe('static IP and procurement RBAC permission gating', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+  })
+
+  const createStoreWithPermissions = (permissions: string[], isSuper = false) => {
+    const store = useAdminAuthStore()
+    store.isSuper = isSuper
+    store.permissions = permissions
+    return store
+  }
+
+  it('requires both POST /admin/static-ips/bindings and GET /admin/products for canBindSKU', () => {
+    const bindOnly = createStoreWithPermissions(['POST:/admin/static-ips/bindings'])
+    expect(resolveStaticIPViewPermissions((p) => bindOnly.hasPermission(p)).canBindSKU).toBe(false)
+
+    const productsOnly = createStoreWithPermissions(['GET:/admin/products'])
+    expect(resolveStaticIPViewPermissions((p) => productsOnly.hasPermission(p)).canBindSKU).toBe(false)
+
+    const both = createStoreWithPermissions(['POST:/admin/static-ips/bindings', 'GET:/admin/products'])
+    const resolved = resolveStaticIPViewPermissions((p) => both.hasPermission(p))
+    expect(resolved.canBindSKU).toBe(true)
+    expect(resolved.canViewProducts).toBe(true)
+    expect(resolved.canViewConnections).toBe(false)
+    expect(resolved.canViewOrders).toBe(false)
+    expect(resolved.canViewUsers).toBe(false)
+  })
+
+  it('resolves role matrices for support, integration, operations, and finance via useAdminAuthStore', () => {
+    const supportStore = createStoreWithPermissions([
+      'GET:/admin/orders',
+      'GET:/admin/orders/:id',
+      'GET:/admin/users/:id',
+      'GET:/admin/site-connections',
+      'GET:/admin/procurement-orders',
+      'GET:/admin/procurement-orders/:id',
+      'GET:/admin/static-ips',
+      'POST:/admin/static-ips/:id/sync',
+      'POST:/admin/static-ips/:id/reset-password',
+      'POST:/admin/static-ips/:id/release',
+    ])
+    const supportStaticIP = resolveStaticIPViewPermissions((p) => supportStore.hasPermission(p))
+    expect(supportStaticIP).toMatchObject({
+      canViewConnections: true,
+      canViewOrders: true,
+      canViewUsers: true,
+      canBindSKU: false,
+      canSyncInstance: true,
+      canResetPassword: true,
+      canReleaseInstance: true,
+      canRunExpiryScan: false,
+    })
+    const supportProcurement = resolveProcurementOrdersViewPermissions((p) => supportStore.hasPermission(p))
+    expect(supportProcurement).toEqual({
+      canViewConnections: true,
+      canViewOrders: true,
+      canViewStats: true,
+      canRetry: false,
+      canCancel: false,
+      canDownloadPayload: false,
+    })
+    expect(canQueryOrderProcurement((p) => supportStore.hasPermission(p))).toBe(true)
+
+    const integrationStore = createStoreWithPermissions([
+      'GET:/admin/products',
+      'GET:/admin/products/:id',
+      'GET:/admin/orders',
+      'GET:/admin/orders/:id',
+      'GET:/admin/users/:id',
+      '*:/admin/site-connections',
+      'GET:/admin/procurement-orders',
+      'GET:/admin/procurement-orders/stats',
+      'GET:/admin/procurement-orders/:id',
+      'GET:/admin/procurement-orders/:id/upstream-payload/download',
+      'POST:/admin/procurement-orders/:id/retry',
+      'POST:/admin/procurement-orders/:id/cancel',
+      'POST:/admin/static-ips/bindings',
+      'PUT:/admin/static-ips/renew-plans',
+      'POST:/admin/static-ips/expiry-scan',
+    ])
+    const integrationStaticIP = resolveStaticIPViewPermissions((p) => integrationStore.hasPermission(p))
+    expect(integrationStaticIP).toMatchObject({
+      canViewConnections: true,
+      canViewProducts: true,
+      canViewOrders: true,
+      canViewUsers: true,
+      canBindSKU: true,
+      canSaveRenewPlans: true,
+      canRunExpiryScan: true,
+    })
+    const integrationProcurement = resolveProcurementOrdersViewPermissions((p) => integrationStore.hasPermission(p))
+    expect(integrationProcurement).toEqual({
+      canViewConnections: true,
+      canViewOrders: true,
+      canViewStats: true,
+      canRetry: true,
+      canCancel: true,
+      canDownloadPayload: true,
+    })
+
+    const operationsStore = createStoreWithPermissions([
+      '*:/admin/products',
+      'GET:/admin/site-connections',
+      'GET:/admin/static-ips',
+      'GET:/admin/static-ips/:id',
+      'POST:/admin/static-ips/:id/release',
+    ])
+    const operationsStaticIP = resolveStaticIPViewPermissions((p) => operationsStore.hasPermission(p))
+    expect(operationsStaticIP).toMatchObject({
+      canViewConnections: true,
+      canViewProducts: true,
+      canViewOrders: false,
+      canViewUsers: false,
+      canBindSKU: false,
+      canReleaseInstance: true,
+    })
+    expect(canQueryOrderProcurement((p) => operationsStore.hasPermission(p))).toBe(false)
+
+    const financeStore = createStoreWithPermissions([
+      'GET:/admin/orders',
+      'GET:/admin/orders/:id',
+      'POST:/admin/orders/:id/refund-to-wallet',
+    ])
+    expect(canQueryOrderProcurement((p) => financeStore.hasPermission(p))).toBe(false)
+    expect(STATIC_IP_PERMISSIONS.viewProcurementOrders).toBe('GET:/admin/procurement-orders')
+  })
+
+  it('wires permission guards into StaticIPs, OrderDetailDialog, ProcurementOrders, and StaticIPSupply views', () => {
+    const readView = (relPath: string) =>
+      readFileSync(resolve(__dirname, '..', 'views', 'admin', relPath), 'utf-8')
+
+    const staticIpsSource = readView('StaticIPs.vue')
+    expect(staticIpsSource).toContain('resolveStaticIPViewPermissions')
+    expect(staticIpsSource).toContain('if (!canViewConnections.value)')
+    expect(staticIpsSource).toContain('if (!canViewProducts.value)')
+    expect(staticIpsSource).toContain('v-if="canViewConnections"')
+    expect(staticIpsSource).toContain('v-if="item.order_no && canViewOrders"')
+    expect(staticIpsSource).toContain('v-if="item.user_id && canViewUsers"')
+    expect(staticIpsSource).toContain('v-if="detailInstance.order_no && canViewOrders"')
+
+    const orderDetailSource = readView('components/OrderDetailDialog.vue')
+    expect(orderDetailSource).toContain('canQueryOrderProcurement')
+    expect(orderDetailSource).toContain('if (canQueryProcurementOrders.value && selectedOrder.value?.order_no)')
+
+    const procurementSource = readView('ProcurementOrders.vue')
+    expect(procurementSource).toContain('resolveProcurementOrdersViewPermissions')
+    expect(procurementSource).toContain('if (!permissions.value.canViewConnections)')
+    expect(procurementSource).toContain('v-if="permissions.canViewConnections"')
+    expect(procurementSource).toContain('v-if="order.local_order_no && permissions.canViewOrders"')
+    expect(procurementSource).toContain('v-if="detailOrder.local_order_no && permissions.canViewOrders"')
+
+    const supplySource = readView('StaticIPSupply.vue')
+    expect(supplySource).toContain("authStore.hasPermission('GET:/admin/site-connections')")
+    expect(supplySource).toContain('v-if="canViewConnections" v-model="routeFilters.connection_id"')
+    expect(supplySource).toContain('v-if="canViewConnections" v-model="syncForm.connection_id"')
   })
 })

@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useAdminAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
 import type { AdminOrder, AdminOrderItem } from '@/api/types'
 import IdCell from '@/components/IdCell.vue'
@@ -32,6 +33,7 @@ import OrderFulfillmentModal from './components/OrderFulfillmentModal.vue'
 import { adminUrl } from '@/utils/adminBase'
 
 const loading = ref(true)
+const authStore = useAdminAuthStore()
 const { refreshing, refreshList } = useListRefresh()
 const orders = ref<AdminOrder[]>([])
 const pagination = ref({
@@ -128,6 +130,10 @@ const fetchOrders = async (page = 1, options: ListFetchOptions = {}) => {
 }
 
 const fetchRefundConfig = async () => {
+  if (!authStore.hasPermission('GET:/admin/settings')) {
+    maxRefundDays.value = 30
+    return
+  }
   try {
     const res = await adminAPI.getSettings({ key: 'order_config' })
     maxRefundDays.value = normalizeMaxRefundDays(res.data?.data?.max_refund_days)

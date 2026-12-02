@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, Package } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
@@ -33,6 +33,8 @@ import {
   isOrderDirectlyFulfillable,
   procurementStatusLabel,
 } from '@/utils/orderFulfillment'
+import { useAdminAuthStore } from '@/stores/auth'
+import { canQueryOrderProcurement } from '@/utils/staticIp'
 
 const props = defineProps<{
   modelValue: boolean
@@ -48,6 +50,10 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const authStore = useAdminAuthStore()
+const canQueryProcurementOrders = computed(() =>
+  canQueryOrderProcurement((permission) => authStore.hasPermission(permission)),
+)
 
 const detailLoading = ref(false)
 const detailError = ref('')
@@ -504,14 +510,16 @@ const fetchOrderDetail = async (orderId: number) => {
     const response = await adminAPI.getOrder(orderId)
     selectedOrder.value = response.data.data
     ensureRefundTabAvailable(selectedOrder.value)
-    try {
-      const procRes = await adminAPI.getProcurementOrders({ order_no: selectedOrder.value?.order_no, page_size: 1 })
-      const procList = procRes.data.data
-      if (Array.isArray(procList) && procList.length > 0) {
-        procurementOrder.value = procList[0]
+    if (canQueryProcurementOrders.value && selectedOrder.value?.order_no) {
+      try {
+        const procRes = await adminAPI.getProcurementOrders({ order_no: selectedOrder.value.order_no, page_size: 1 })
+        const procList = procRes.data.data
+        if (Array.isArray(procList) && procList.length > 0) {
+          procurementOrder.value = procList[0]
+        }
+      } catch {
+        procurementOrder.value = null
       }
-    } catch {
-      // silently ignore - procurement order may not exist
     }
   } catch (err: any) {
     detailError.value = err?.message || t('admin.orders.detailFetchFailed')

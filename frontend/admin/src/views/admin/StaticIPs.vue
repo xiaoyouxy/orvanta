@@ -44,6 +44,7 @@ import {
   formatStaticIPRegion,
   getStaticIPStatusMeta,
   isStaticProxyProtocol,
+  resolveStaticIPViewPermissions,
   type StaticIPRenewPlanDraft,
 } from '@/utils/staticIp'
 
@@ -61,12 +62,19 @@ const DETAIL_BOOLEAN_CAPABILITY_ITEMS = [
 const { t } = useI18n()
 const authStore = useAdminAuthStore()
 
-const canBindSKU = computed(() => authStore.hasPermission('POST:/admin/static-ips/bindings'))
-const canSaveRenewPlans = computed(() => authStore.hasPermission('PUT:/admin/static-ips/renew-plans'))
-const canSyncInstance = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/sync'))
-const canResetPassword = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/reset-password'))
-const canReleaseInstance = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/release'))
-const canRunExpiryScan = computed(() => authStore.hasPermission('POST:/admin/static-ips/expiry-scan'))
+const viewPermissions = computed(() =>
+  resolveStaticIPViewPermissions((permission) => authStore.hasPermission(permission)),
+)
+const canViewConnections = computed(() => viewPermissions.value.canViewConnections)
+const canViewProducts = computed(() => viewPermissions.value.canViewProducts)
+const canViewOrders = computed(() => viewPermissions.value.canViewOrders)
+const canViewUsers = computed(() => viewPermissions.value.canViewUsers)
+const canBindSKU = computed(() => viewPermissions.value.canBindSKU)
+const canSaveRenewPlans = computed(() => viewPermissions.value.canSaveRenewPlans)
+const canSyncInstance = computed(() => viewPermissions.value.canSyncInstance)
+const canResetPassword = computed(() => viewPermissions.value.canResetPassword)
+const canReleaseInstance = computed(() => viewPermissions.value.canReleaseInstance)
+const canRunExpiryScan = computed(() => viewPermissions.value.canRunExpiryScan)
 
 const loading = ref(true)
 const instances = ref<AdminStaticIPInstance[]>([])
@@ -111,6 +119,10 @@ const notifyUnhandledError = (err: any) => {
 }
 
 const fetchConnections = async () => {
+  if (!canViewConnections.value) {
+    connections.value = []
+    return
+  }
   try {
     const res = await adminAPI.getSiteConnections({ page: 1, page_size: 200 })
     connections.value = (res.data?.data || []) as AdminSiteConnection[]
@@ -577,6 +589,10 @@ const applyBindingView = (view: AdminStaticIPBindingView) => {
 }
 
 const fetchProductsForBinding = async (page = 1) => {
+  if (!canViewProducts.value) {
+    products.value = []
+    return
+  }
   loadingProducts.value = true
   try {
     const keyword = productSearchKeyword.value.trim()
@@ -675,6 +691,7 @@ const handleSelectSku = async (skuIdStr: string) => {
 }
 
 const openBindingDialog = async () => {
+  if (!canBindSKU.value) return
   showBindingDialog.value = true
   selectedProductId.value = ''
   selectedSkuId.value = ''
@@ -904,7 +921,11 @@ const formatSkuOptionLabel = (sku: AdminProductSKU) => {
 }
 
 onMounted(async () => {
-  await Promise.all([fetchConnections(), fetchInstances(1)])
+  const tasks: Promise<unknown>[] = [fetchInstances(1)]
+  if (canViewConnections.value) {
+    tasks.unshift(fetchConnections())
+  }
+  await Promise.all(tasks)
 })
 </script>
 
@@ -935,7 +956,7 @@ onMounted(async () => {
     </div>
 
     <div class="rounded-xl border border-border bg-card p-4">
-      <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-6">
+      <div class="grid grid-cols-1 gap-3 md:grid-cols-2" :class="canViewConnections ? 'lg:grid-cols-6' : 'lg:grid-cols-5'">
         <div>
           <Select v-model="filters.status">
             <SelectTrigger class="h-9 w-full">
@@ -950,7 +971,7 @@ onMounted(async () => {
           </Select>
         </div>
 
-        <div>
+        <div v-if="canViewConnections">
           <Select v-model="filters.connection_id">
             <SelectTrigger class="h-9 w-full">
               <SelectValue :placeholder="t('staticIps.filters.connection')" />
@@ -1025,22 +1046,24 @@ onMounted(async () => {
             </TableCell>
             <TableCell class="px-4 py-3 text-xs font-mono">
               <RouterLink
-                v-if="item.order_no"
+                v-if="item.order_no && canViewOrders"
                 :to="{ path: '/orders', query: { order_no: item.order_no } }"
                 class="text-primary hover:underline"
               >
                 {{ item.order_no }}
               </RouterLink>
+              <span v-else-if="item.order_no" class="text-foreground">{{ item.order_no }}</span>
               <span v-else class="text-muted-foreground">-</span>
             </TableCell>
             <TableCell class="px-4 py-3 text-xs font-mono">
               <RouterLink
-                v-if="item.user_id"
+                v-if="item.user_id && canViewUsers"
                 :to="`/users/${item.user_id}`"
                 class="text-primary hover:underline"
               >
                 #{{ item.user_id }}
               </RouterLink>
+              <span v-else-if="item.user_id" class="text-foreground">#{{ item.user_id }}</span>
               <span v-else class="text-muted-foreground">-</span>
             </TableCell>
             <TableCell class="px-4 py-3">
@@ -1234,12 +1257,13 @@ onMounted(async () => {
               <div class="text-xs text-muted-foreground">{{ t('staticIps.detailDialog.orderNo') }}</div>
               <div class="mt-1 font-mono text-xs">
                 <RouterLink
-                  v-if="detailInstance.order_no"
+                  v-if="detailInstance.order_no && canViewOrders"
                   :to="{ path: '/orders', query: { order_no: detailInstance.order_no } }"
                   class="text-primary hover:underline"
                 >
                   {{ detailInstance.order_no }}
                 </RouterLink>
+                <span v-else-if="detailInstance.order_no" class="text-foreground">{{ detailInstance.order_no }}</span>
                 <span v-else>-</span>
               </div>
             </div>

@@ -41,6 +41,7 @@ const pageSizeOptions = [10, 20, 50, 100]
 const { t } = useI18n()
 const authStore = useAdminAuthStore()
 
+const canViewLines = computed(() => authStore.hasPermission('GET:/admin/static-ips/lines'))
 const canCreateLines = computed(() => authStore.hasPermission('POST:/admin/static-ips/lines'))
 const canEditLines = computed(() => authStore.hasPermission('PUT:/admin/static-ips/lines/:id'))
 const canViewHotCountries = computed(() => authStore.hasPermission('GET:/admin/static-ips/hot-countries'))
@@ -210,6 +211,10 @@ const fetchConnections = async () => {
 }
 
 const fetchLines = async () => {
+  if (!canViewLines.value) {
+    lines.value = []
+    return
+  }
   loadingLines.value = true
   try {
     const res = await staticIpSupplyAPI.listProductLines([403])
@@ -945,7 +950,7 @@ onMounted(async () => {
               </SelectContent>
             </Select>
 
-            <Select v-model="routeFilters.connection_id">
+            <Select v-if="canViewConnections" v-model="routeFilters.connection_id">
               <SelectTrigger class="h-9 w-full" data-testid="route-filter-connection">
                 <SelectValue :placeholder="t('staticIpSupply.routes.filters.connection')" />
               </SelectTrigger>
@@ -1643,7 +1648,7 @@ onMounted(async () => {
         <div class="space-y-4">
           <div class="space-y-1.5">
             <Label>{{ t('staticIpSupply.syncDialog.connection') }}</Label>
-            <Select v-model="syncForm.connection_id">
+            <Select v-if="canViewConnections" v-model="syncForm.connection_id">
               <SelectTrigger class="h-9 w-full">
                 <SelectValue :placeholder="t('staticIpSupply.syncDialog.connectionPlaceholder')" />
               </SelectTrigger>
@@ -1653,6 +1658,14 @@ onMounted(async () => {
                 </SelectItem>
               </SelectContent>
             </Select>
+            <Input
+              v-else
+              v-model="syncForm.connection_id"
+              type="number"
+              min="1"
+              class="h-9"
+              :placeholder="t('staticIpSupply.syncDialog.connectionPlaceholder')"
+            />
           </div>
           <div class="space-y-1.5">
             <Label>{{ t('staticIpSupply.syncDialog.productLine') }}</Label>

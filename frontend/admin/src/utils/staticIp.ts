@@ -599,3 +599,77 @@ export const formatStaticIPConnectionString = (
   }
   return `${scheme}://${endpoint}`
 }
+
+export const STATIC_IP_PERMISSIONS = {
+  viewConnections: 'GET:/admin/site-connections',
+  viewProducts: 'GET:/admin/products',
+  viewOrders: 'GET:/admin/orders',
+  viewUserDetail: 'GET:/admin/users/:id',
+  viewProcurementOrders: 'GET:/admin/procurement-orders',
+  viewProcurementStats: 'GET:/admin/procurement-orders/stats',
+  retryProcurementOrder: 'POST:/admin/procurement-orders/:id/retry',
+  cancelProcurementOrder: 'POST:/admin/procurement-orders/:id/cancel',
+  downloadProcurementPayload: 'GET:/admin/procurement-orders/:id/upstream-payload/download',
+  bindSKU: 'POST:/admin/static-ips/bindings',
+  saveRenewPlans: 'PUT:/admin/static-ips/renew-plans',
+  syncInstance: 'POST:/admin/static-ips/:id/sync',
+  resetPassword: 'POST:/admin/static-ips/:id/reset-password',
+  releaseInstance: 'POST:/admin/static-ips/:id/release',
+  runExpiryScan: 'POST:/admin/static-ips/expiry-scan',
+} as const
+
+export type PermissionChecker = (permission?: string) => boolean
+
+export interface StaticIPViewPermissions {
+  canViewConnections: boolean
+  canViewProducts: boolean
+  canViewOrders: boolean
+  canViewUsers: boolean
+  canBindSKU: boolean
+  canSaveRenewPlans: boolean
+  canSyncInstance: boolean
+  canResetPassword: boolean
+  canReleaseInstance: boolean
+  canRunExpiryScan: boolean
+}
+
+export const resolveStaticIPViewPermissions = (
+  hasPermission: PermissionChecker,
+): StaticIPViewPermissions => {
+  const canViewProducts = hasPermission(STATIC_IP_PERMISSIONS.viewProducts)
+  return {
+    canViewConnections: hasPermission(STATIC_IP_PERMISSIONS.viewConnections),
+    canViewProducts,
+    canViewOrders: hasPermission(STATIC_IP_PERMISSIONS.viewOrders),
+    canViewUsers: hasPermission(STATIC_IP_PERMISSIONS.viewUserDetail),
+    canBindSKU: hasPermission(STATIC_IP_PERMISSIONS.bindSKU) && canViewProducts,
+    canSaveRenewPlans: hasPermission(STATIC_IP_PERMISSIONS.saveRenewPlans),
+    canSyncInstance: hasPermission(STATIC_IP_PERMISSIONS.syncInstance),
+    canResetPassword: hasPermission(STATIC_IP_PERMISSIONS.resetPassword),
+    canReleaseInstance: hasPermission(STATIC_IP_PERMISSIONS.releaseInstance),
+    canRunExpiryScan: hasPermission(STATIC_IP_PERMISSIONS.runExpiryScan),
+  }
+}
+
+export interface ProcurementOrdersViewPermissions {
+  canViewConnections: boolean
+  canViewOrders: boolean
+  canViewStats: boolean
+  canRetry: boolean
+  canCancel: boolean
+  canDownloadPayload: boolean
+}
+
+export const resolveProcurementOrdersViewPermissions = (
+  hasPermission: PermissionChecker,
+): ProcurementOrdersViewPermissions => ({
+  canViewConnections: hasPermission(STATIC_IP_PERMISSIONS.viewConnections),
+  canViewOrders: hasPermission(STATIC_IP_PERMISSIONS.viewOrders),
+  canViewStats: hasPermission(STATIC_IP_PERMISSIONS.viewProcurementStats),
+  canRetry: hasPermission(STATIC_IP_PERMISSIONS.retryProcurementOrder),
+  canCancel: hasPermission(STATIC_IP_PERMISSIONS.cancelProcurementOrder),
+  canDownloadPayload: hasPermission(STATIC_IP_PERMISSIONS.downloadProcurementPayload),
+})
+
+export const canQueryOrderProcurement = (hasPermission: PermissionChecker): boolean =>
+  hasPermission(STATIC_IP_PERMISSIONS.viewProcurementOrders)

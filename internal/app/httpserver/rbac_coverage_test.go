@@ -120,6 +120,76 @@ func TestAdminAPITokenAllowlistMatchesRegisteredRoutes(t *testing.T) {
 	}
 }
 
+func TestStaticIPBuiltinRoleRBACMatrix(t *testing.T) {
+	originalDB, originalLog := gormdb.DB, logger.L
+	t.Cleanup(func() { gormdb.DB, logger.L = originalDB, originalLog })
+	logger.L = zap.NewNop()
+	require.NoError(t, gormdb.InitDB("sqlite", ":memory:", gormdb.DBPoolConfig{MaxOpenConns: 1, MaxIdleConns: 1}, "release"))
+	db, err := gormdb.DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	authzSvc, err := authz.NewService(gormdb.DB)
+	require.NoError(t, err)
+	require.NoError(t, authzSvc.BootstrapBuiltinRoles())
+
+	roleAdminIDs := map[string]uint{
+		"support":          101,
+		"integration":      102,
+		"operations":       103,
+		"readonly_auditor": 104,
+		"finance":          105,
+	}
+	for role, adminID := range roleAdminIDs {
+		require.NoError(t, authzSvc.SetAdminRoles(adminID, []string{role}))
+	}
+
+	cases := []struct {
+		role   string
+		method string
+		path   string
+		allow  bool
+	}{
+		{role: "support", method: "GET", path: "/admin/static-ips", allow: true},
+		{role: "support", method: "GET", path: "/admin/site-connections", allow: true},
+		{role: "support", method: "GET", path: "/admin/procurement-orders", allow: true},
+		{role: "support", method: "GET", path: "/admin/procurement-orders/42", allow: true},
+		{role: "support", method: "POST", path: "/admin/site-connections", allow: false},
+		{role: "support", method: "POST", path: "/admin/procurement-orders/42/cancel", allow: false},
+
+		{role: "integration", method: "GET", path: "/admin/products", allow: true},
+		{role: "integration", method: "GET", path: "/admin/products/42", allow: true},
+		{role: "integration", method: "GET", path: "/admin/orders", allow: true},
+		{role: "integration", method: "GET", path: "/admin/orders/42", allow: true},
+		{role: "integration", method: "GET", path: "/admin/users/42", allow: true},
+		{role: "integration", method: "POST", path: "/admin/static-ips/bindings", allow: true},
+		{role: "integration", method: "POST", path: "/admin/orders/42/refund-to-wallet", allow: false},
+
+		{role: "operations", method: "GET", path: "/admin/static-ips", allow: true},
+		{role: "operations", method: "GET", path: "/admin/static-ips/42", allow: true},
+		{role: "operations", method: "GET", path: "/admin/static-ips/routes", allow: true},
+		{role: "operations", method: "GET", path: "/admin/site-connections", allow: true},
+		{role: "operations", method: "POST", path: "/admin/static-ips/supply/renew-plans", allow: true},
+		{role: "operations", method: "POST", path: "/admin/procurement-orders/42/retry", allow: false},
+
+		{role: "readonly_auditor", method: "POST", path: "/admin/static-ips/bindings", allow: false},
+		{role: "readonly_auditor", method: "POST", path: "/admin/static-ips/1/release", allow: false},
+		{role: "readonly_auditor", method: "POST", path: "/admin/static-ips/expiry-scan", allow: false},
+		{role: "readonly_auditor", method: "POST", path: "/admin/static-ips/supply/renew-plans", allow: false},
+
+		{role: "finance", method: "GET", path: "/admin/orders/42", allow: true},
+		{role: "finance", method: "GET", path: "/admin/procurement-orders", allow: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%s_%s_%s", tc.role, tc.method, tc.path), func(t *testing.T) {
+			allowed, enforceErr := authzSvc.EnforceAdmin(roleAdminIDs[tc.role], tc.path, tc.method)
+			require.NoError(t, enforceErr)
+			require.Equal(t, tc.allow, allowed, "role=%s %s %s", tc.role, tc.method, tc.path)
+		})
+	}
+}
+
 type adminRoute struct {
 	method string
 	object string // 例如 "/admin/users/:id"
