@@ -25,6 +25,7 @@ import {
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
 import { useFormValidation } from './useFormValidation'
+import { normalizeSafeInternalRedirect } from '../utils/staticIp'
 
 /**
  * 用户登录页共享逻辑（classic + vault 双模板共用）。
@@ -91,11 +92,20 @@ export function useLogin() {
   const googleRedirectAvailable = googleIdentityUXMode === 'popup' || googleRedirectLoginURI !== ''
   const registrationEnabled = computed(() => appStore.config?.registration_enabled !== false)
   const inviteOnlyEnabled = computed(() => appStore.config?.invite_only_enabled === true)
-  // 透传 ?invite=，方便站长分发的邀请链接在登录/注册间切换时不丢失
-  const registerLink = computed(() => ({
-    path: '/auth/register',
-    query: typeof route.query.invite === 'string' ? { invite: route.query.invite } : {},
-  }))
+  const registerLink = computed(() => {
+    const query: Record<string, string> = {}
+    if (typeof route.query.invite === 'string' && route.query.invite.trim() !== '') {
+      query.invite = route.query.invite
+    }
+    const safeRedirect = normalizeSafeInternalRedirect(route.query.redirect)
+    if (safeRedirect) {
+      query.redirect = safeRedirect
+    }
+    return {
+      path: '/auth/register',
+      query,
+    }
+  })
   const emailVerificationEnabled = computed(() => appStore.config?.email_verification_enabled !== false)
   const isTelegramUrlEnv = isTelegramUrlEnvironment()
   const isTelegramMiniApp = computed(() => (telegramMiniAppStore.isMiniApp && telegramMiniAppStore.isReady) || isTelegramUrlEnv)
@@ -143,7 +153,7 @@ export function useLogin() {
   }
 
   const redirectAfterLogin = () => {
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/me/orders'
+    const redirect = normalizeSafeInternalRedirect(route.query.redirect) || '/me/orders'
     return router.push(redirect)
   }
 
@@ -385,7 +395,7 @@ export function useLogin() {
     error.value = ''
     try {
       sessionStorage.removeItem('tg_oidc_intent')
-      const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+      const redirect = normalizeSafeInternalRedirect(route.query.redirect) || ''
       if (redirect) {
         sessionStorage.setItem('tg_oidc_redirect', redirect)
       } else {

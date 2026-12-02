@@ -1115,6 +1115,12 @@ import { useCartStore, type CartItem } from '../stores/cart'
 import { useBuyNowStore } from '../stores/buyNow'
 import { useUserAuthStore } from '../stores/userAuth'
 import { getActiveTemplate } from '../templates/registry'
+import {
+  buildStaticIPBuyRedirectPath,
+  consumeStaticIPBuySelectionDraft,
+  parseStaticIPBuySelectionQuery,
+  saveStaticIPBuySelectionDraft,
+} from '../utils/staticIp'
 import { useLocalized } from '../composables/useProduct'
 import { usePageSeo } from '../composables/usePageSeo'
 import { toast } from '../composables/useToast'
@@ -1399,8 +1405,10 @@ const buildCartItemPayload = (): CartItem | null => {
 
 const ensureAuthenticatedForPurchase = (): boolean => {
   if (!requiresLogin.value) return true
+  saveStaticIPBuySelectionDraft(selection.value)
+  const redirectPath = buildStaticIPBuyRedirectPath(selection.value, route.query)
   toast.info(t('staticIpBuy.summary.loginRequiredNotice'))
-  void router.push(`/auth/login?redirect=${encodeURIComponent(route.fullPath)}`)
+  void router.push({ path: '/auth/login', query: { redirect: redirectPath } })
   return false
 }
 
@@ -1428,7 +1436,13 @@ const loadCatalog = async () => {
   try {
     const response = await getPublicStaticIPCatalog()
     catalog.value = response.data.data ?? null
-    selection.value = resolveCatalogSelection(catalog.value)
+    const draftSelection = consumeStaticIPBuySelectionDraft()
+    const querySelection = parseStaticIPBuySelectionQuery(route.query)
+    const restoredSelection = {
+      ...(draftSelection ?? {}),
+      ...querySelection,
+    }
+    selection.value = resolveCatalogSelection(catalog.value, restoredSelection)
   } catch (err: any) {
     catalog.value = null
     loadError.value = err?.message || t('staticIpBuy.loadFailed')

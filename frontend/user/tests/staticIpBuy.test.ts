@@ -1037,3 +1037,30 @@ test('StaticIPBuy and StaticIPPanel compute template-aware mobile bottom bar cle
     'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-24',
   )
 })
+
+test('StaticIPBuy degrades gracefully when restored city is delisted and auth flows preserve redirect', async () => {
+  const buy = await loadSfcModuleExports('../src/views/StaticIPBuy.vue')
+  const catalog = makeSampleCatalog(2)
+
+  const degraded = buy.resolveCatalogSelection(catalog, {
+    lineId: 1,
+    regionCode: 'ALL',
+    countryCode: 'US',
+    cityCode: 'DELISTED_CITY',
+    bandwidthMbps: 10,
+    durationDays: 90,
+    quantity: 2,
+  })
+  assert.equal(degraded.lineId, 1)
+  assert.equal(degraded.countryCode, 'US')
+  assert.equal(degraded.cityCode, 'LAX')
+  assert.equal(degraded.durationDays, 90)
+  assert.equal(degraded.quantity, 2)
+
+  const loginSrc = readFileSync(resolve(__dirname, '../src/composables/useLogin.ts'), 'utf8')
+  const registerSrc = readFileSync(resolve(__dirname, '../src/composables/useRegister.ts'), 'utf8')
+  const routerSrc = readFileSync(resolve(__dirname, '../src/router/index.ts'), 'utf8')
+  assert.ok(loginSrc.includes('normalizeSafeInternalRedirect'))
+  assert.ok(registerSrc.includes('normalizeSafeInternalRedirect'))
+  assert.ok(routerSrc.includes('normalizeSafeInternalRedirect'))
+})

@@ -9,6 +9,7 @@ import type { CaptchaPayload } from '../api'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
 import { useFormValidation, getPasswordStrength } from './useFormValidation'
+import { normalizeSafeInternalRedirect } from '../utils/staticIp'
 
 /**
  * 用户注册页共享逻辑（classic + vault 双模板共用）。
@@ -50,10 +51,20 @@ export function useRegister() {
   const registrationEnabled = computed(() => appStore.config?.registration_enabled !== false)
   const emailVerificationEnabled = computed(() => appStore.config?.email_verification_enabled !== false)
   const inviteOnlyEnabled = computed(() => appStore.config?.invite_only_enabled === true)
-  const loginLink = computed(() => ({
-    path: '/auth/login',
-    query: inviteCode.value ? { invite: inviteCode.value } : {},
-  }))
+  const loginLink = computed(() => {
+    const query: Record<string, string> = {}
+    if (inviteCode.value) {
+      query.invite = inviteCode.value
+    }
+    const safeRedirect = normalizeSafeInternalRedirect(route.query.redirect)
+    if (safeRedirect) {
+      query.redirect = safeRedirect
+    }
+    return {
+      path: '/auth/login',
+      query,
+    }
+  })
   const emailDomainAllowlistEnabled = computed(() => appStore.config?.email_domain_allowlist_enabled === true)
   const allowedEmailDomains = computed(() => {
     const raw = appStore.config?.allowed_email_domains
@@ -226,7 +237,8 @@ export function useRegister() {
         agreement_accepted: agreed.value,
         invite_code: inviteOnlyEnabled.value ? inviteCode.value.trim() : undefined,
       })
-      router.push('/me/orders')
+      const redirect = normalizeSafeInternalRedirect(route.query.redirect) || '/me/orders'
+      await router.push(redirect)
     } catch (err: any) {
       error.value = err.message || t('auth.register.errors.registerFailed')
     }

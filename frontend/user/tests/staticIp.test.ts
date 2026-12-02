@@ -900,3 +900,76 @@ test('P1-4 components satisfy native dialog and accessibility wiring contracts',
   assert.ok(!guideSrc.includes('aria-modal'))
   assert.ok(guideSrc.includes('role="status"'))
 })
+
+test('P1-9 selection query serialization, draft TTL, and safe internal redirect normalization', async () => {
+  const {
+    STATIC_IP_BUY_DRAFT_KEY,
+    STATIC_IP_BUY_DRAFT_TTL_MS,
+    buildStaticIPBuyRedirectPath,
+    consumeStaticIPBuySelectionDraft,
+    normalizeSafeInternalRedirect,
+    parseStaticIPBuySelectionQuery,
+    saveStaticIPBuySelectionDraft,
+    serializeStaticIPBuySelectionQuery,
+  } = await import('../src/utils/staticIp.ts')
+
+  const original = {
+    lineId: 2,
+    regionCode: 'AP',
+    countryCode: 'JP',
+    cityCode: 'OSA',
+    bandwidthMbps: 20,
+    durationDays: 90,
+    quantity: 3,
+  }
+  const encoded = serializeStaticIPBuySelectionQuery(original)
+  assert.deepEqual(encoded, {
+    line: '2',
+    region: 'AP',
+    country: 'JP',
+    city: 'OSA',
+    bw: '20',
+    duration: '90',
+    qty: '3',
+  })
+  assert.deepEqual(parseStaticIPBuySelectionQuery(encoded), original)
+
+  const sanitized = parseStaticIPBuySelectionQuery({
+    line: '-1',
+    bw: '0',
+    duration: 'abc',
+    qty: '999999',
+    country: ' us ',
+  })
+  assert.deepEqual(sanitized, { countryCode: 'US' })
+
+  assert.equal(
+    buildStaticIPBuyRedirectPath(original, { template: 'vault', qty: '1' }),
+    '/static-ips/buy?template=vault&line=2&region=AP&country=JP&city=OSA&bw=20&duration=90&qty=3',
+  )
+
+  const backing = new Map<string, string>()
+  const fakeStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => { backing.set(k, v) },
+    removeItem: (k: string) => { backing.delete(k) },
+  }
+  const t0 = 1_700_000_000_000
+  assert.equal(saveStaticIPBuySelectionDraft(original, fakeStorage, t0), true)
+  assert.ok(backing.has(STATIC_IP_BUY_DRAFT_KEY))
+  assert.deepEqual(consumeStaticIPBuySelectionDraft(t0 + 5_000, fakeStorage), original)
+  assert.equal(backing.has(STATIC_IP_BUY_DRAFT_KEY), false)
+  assert.equal(consumeStaticIPBuySelectionDraft(t0 + 6_000, fakeStorage), null)
+
+  saveStaticIPBuySelectionDraft(original, fakeStorage, t0)
+  assert.equal(consumeStaticIPBuySelectionDraft(t0 + STATIC_IP_BUY_DRAFT_TTL_MS + 1, fakeStorage), null)
+  assert.equal(backing.has(STATIC_IP_BUY_DRAFT_KEY), false)
+
+  assert.equal(normalizeSafeInternalRedirect('/static-ips/buy?line=1&country=US'), '/static-ips/buy?line=1&country=US')
+  assert.equal(normalizeSafeInternalRedirect('https://evil.com/phish'), null)
+  assert.equal(normalizeSafeInternalRedirect('http://evil.com/phish'), null)
+  assert.equal(normalizeSafeInternalRedirect('//evil.com/phish'), null)
+  assert.equal(normalizeSafeInternalRedirect('/\\evil.com/phish'), null)
+  assert.equal(normalizeSafeInternalRedirect('javascript:alert(1)'), null)
+  assert.equal(normalizeSafeInternalRedirect(''), null)
+})

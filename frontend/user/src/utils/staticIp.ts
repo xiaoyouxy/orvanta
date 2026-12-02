@@ -1024,3 +1024,208 @@ export function downloadTextFile(
     }, 1000)
     return true
 }
+
+export const STATIC_IP_BUY_DRAFT_KEY = 'static_ip_buy_draft_v1'
+export const STATIC_IP_BUY_DRAFT_TTL_MS = 30 * 60 * 1000
+const STATIC_IP_BUY_MAX_QUERY_QTY = 9999
+
+export interface StaticIPBuySelectionDraft {
+    lineId?: number | null
+    regionCode?: string
+    countryCode?: string | null
+    cityCode?: string | null
+    bandwidthMbps?: number | null
+    durationDays?: number | null
+    quantity?: number
+}
+
+type QueryInputValue = string | number | null | undefined | ReadonlyArray<string | null | undefined>
+type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+
+function firstQueryScalar(value: QueryInputValue): string {
+    if (Array.isArray(value)) {
+        for (const item of value) {
+            if (typeof item === 'string' && item.trim() !== '') {
+                return item.trim()
+            }
+        }
+        return ''
+    }
+    if (typeof value === 'number') {
+        return Number.isFinite(value) ? String(value) : ''
+    }
+    return typeof value === 'string' ? value.trim() : ''
+}
+
+function parsePositiveInt(raw: string, max: number = Number.MAX_SAFE_INTEGER): number | null {
+    if (!/^\d+$/.test(raw)) return null
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > max) return null
+    return parsed
+}
+
+export function normalizeSafeInternalRedirect(raw: QueryInputValue): string | null {
+    const candidate = firstQueryScalar(raw)
+    if (!candidate) return null
+    if (!candidate.startsWith('/') || candidate.startsWith('//')) return null
+    if (candidate.includes('\\') || /[\u0000-\u001f\u007f]/.test(candidate)) return null
+    try {
+        const parsed = new URL(candidate, 'https://internal.invalid')
+        if (parsed.origin !== 'https://internal.invalid') return null
+        if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) return null
+    } catch (err) {
+        return err ? null : null
+    }
+    return candidate
+}
+
+export function serializeStaticIPBuySelectionQuery(
+    selection: StaticIPBuySelectionDraft | null | undefined,
+): Record<string, string> {
+    const out: Record<string, string> = {}
+    if (!selection) return out
+    if (typeof selection.lineId === 'number' && Number.isSafeInteger(selection.lineId) && selection.lineId > 0) {
+        out.line = String(selection.lineId)
+    }
+    const region = cleanStr(selection.regionCode).toUpperCase()
+    if (region) {
+        out.region = region
+    }
+    const country = cleanStr(selection.countryCode).toUpperCase()
+    if (country) {
+        out.country = country
+    }
+    const city = cleanStr(selection.cityCode).toUpperCase()
+    if (city) {
+        out.city = city
+    }
+    if (typeof selection.bandwidthMbps === 'number' && Number.isSafeInteger(selection.bandwidthMbps) && selection.bandwidthMbps > 0) {
+        out.bw = String(selection.bandwidthMbps)
+    }
+    if (typeof selection.durationDays === 'number' && Number.isSafeInteger(selection.durationDays) && selection.durationDays > 0) {
+        out.duration = String(selection.durationDays)
+    }
+    if (
+        typeof selection.quantity === 'number'
+        && Number.isSafeInteger(selection.quantity)
+        && selection.quantity > 0
+        && selection.quantity <= STATIC_IP_BUY_MAX_QUERY_QTY
+    ) {
+        out.qty = String(selection.quantity)
+    }
+    return out
+}
+
+export function parseStaticIPBuySelectionQuery(
+    query: Record<string, QueryInputValue> | null | undefined,
+): StaticIPBuySelectionDraft {
+    const out: StaticIPBuySelectionDraft = {}
+    if (!query) return out
+
+    const lineId = parsePositiveInt(firstQueryScalar(query.line))
+    if (lineId !== null) out.lineId = lineId
+
+    const region = firstQueryScalar(query.region).toUpperCase()
+    if (region) out.regionCode = region
+
+    const country = firstQueryScalar(query.country).toUpperCase()
+    if (country) out.countryCode = country
+
+    const city = firstQueryScalar(query.city).toUpperCase()
+    if (city) out.cityCode = city
+
+    const bw = parsePositiveInt(firstQueryScalar(query.bw))
+    if (bw !== null) out.bandwidthMbps = bw
+
+    const duration = parsePositiveInt(firstQueryScalar(query.duration))
+    if (duration !== null) out.durationDays = duration
+
+    const qty = parsePositiveInt(firstQueryScalar(query.qty), STATIC_IP_BUY_MAX_QUERY_QTY)
+    if (qty !== null) out.quantity = qty
+
+    return out
+}
+
+export function buildStaticIPBuyRedirectPath(
+    selection: StaticIPBuySelectionDraft | null | undefined,
+    currentQuery?: Record<string, QueryInputValue> | null,
+): string {
+    const params = new URLSearchParams()
+    const managedKeys = new Set(['line', 'region', 'country', 'city', 'bw', 'duration', 'qty'])
+    if (currentQuery) {
+        for (const [key, val] of Object.entries(currentQuery)) {
+            if (managedKeys.has(key)) continue
+            const scalar = firstQueryScalar(val)
+            if (scalar) params.set(key, scalar)
+        }
+    }
+    const serialized = serializeStaticIPBuySelectionQuery(selection)
+    for (const [key, val] of Object.entries(serialized)) {
+        params.set(key, val)
+    }
+    const qs = params.toString()
+    return qs ? `/static-ips/buy?${qs}` : '/static-ips/buy'
+}
+
+function resolveSessionStorage(explicit?: StorageLike | null): StorageLike | null {
+    if (explicit !== undefined) return explicit
+    if (typeof window === 'undefined') return null
+    try {
+        return window.sessionStorage
+    } catch (err) {
+        return err ? null : null
+    }
+}
+
+export function saveStaticIPBuySelectionDraft(
+    selection: StaticIPBuySelectionDraft | null | undefined,
+    storage?: StorageLike | null,
+    nowMs: number = Date.now(),
+): boolean {
+    const target = resolveSessionStorage(storage)
+    if (!target || !selection) return false
+    const serialized = serializeStaticIPBuySelectionQuery(selection)
+    if (Object.keys(serialized).length === 0) return false
+    try {
+        target.setItem(
+            STATIC_IP_BUY_DRAFT_KEY,
+            JSON.stringify({
+                savedAt: nowMs,
+                selection: parseStaticIPBuySelectionQuery(serialized),
+            }),
+        )
+        return true
+    } catch (err) {
+        return err ? false : false
+    }
+}
+
+export function consumeStaticIPBuySelectionDraft(
+    nowMs: number = Date.now(),
+    storage?: StorageLike | null,
+): StaticIPBuySelectionDraft | null {
+    const target = resolveSessionStorage(storage)
+    if (!target) return null
+    let raw: string | null = null
+    try {
+        raw = target.getItem(STATIC_IP_BUY_DRAFT_KEY)
+        target.removeItem(STATIC_IP_BUY_DRAFT_KEY)
+    } catch (err) {
+        return err ? null : null
+    }
+    if (!raw) return null
+    try {
+        const parsed = JSON.parse(raw) as { savedAt?: unknown; selection?: Record<string, unknown> }
+        const savedAt = Number(parsed?.savedAt)
+        if (!Number.isFinite(savedAt) || nowMs - savedAt > STATIC_IP_BUY_DRAFT_TTL_MS || nowMs < savedAt - 60_000) {
+            return null
+        }
+        const sel = parsed?.selection
+        if (!sel || typeof sel !== 'object') return null
+        const normalized = serializeStaticIPBuySelectionQuery(sel as StaticIPBuySelectionDraft)
+        if (Object.keys(normalized).length === 0) return null
+        return parseStaticIPBuySelectionQuery(normalized)
+    } catch (err) {
+        return err ? null : null
+    }
+}

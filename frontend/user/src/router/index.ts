@@ -5,6 +5,7 @@ import { useTelegramMiniAppStore } from '../stores/telegramMiniApp'
 import { captureAffiliateFromRoute } from '../utils/affiliate'
 import { templateView } from '../templates/registry'
 import { GOOGLE_REDIRECT_FRONTEND_CALLBACK_PATH } from '../utils/googleRedirect'
+import { normalizeSafeInternalRedirect } from '../utils/staticIp'
 import { waitForListScrollSignal } from '../utils/listScrollSignal'
 
 type RouteComponentLoader = () => Promise<unknown>
@@ -371,7 +372,8 @@ router.beforeEach(async (to, _from, next) => {
     }
     else if (to.meta.userGuest) {
         if (userAuthStore.isAuthenticated) {
-            next('/me/orders')
+            const safeRedirect = normalizeSafeInternalRedirect(to.query.redirect)
+            next(safeRedirect && !safeRedirect.startsWith('/auth/') ? safeRedirect : '/me/orders')
         } else {
             next()
         }
