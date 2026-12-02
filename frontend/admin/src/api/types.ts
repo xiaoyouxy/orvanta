@@ -621,6 +621,11 @@ export interface AdminSiteConnection {
   last_ping_at?: string
   last_ping_ok?: boolean
   last_ping_status?: string
+  last_balance?: string | null
+  last_balance_currency?: string
+  last_balance_synced_at?: string | null
+  low_balance_threshold?: string | number
+  last_balance_alert_at?: string | null
   exchange_rate?: number
   price_markup_percent?: number
   price_rounding_mode?: string

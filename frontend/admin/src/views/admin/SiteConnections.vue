@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { AlertTriangle } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type {
   AdminSiteConnection,
@@ -18,7 +19,18 @@ import ListPagination from '@/components/ListPagination.vue'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { getLocalizedText } from '@/utils/format'
-import { CONNECTION_PROTOCOLS, isStaticProxyProtocol, supportsCategoryMarkups } from '@/utils/staticIp'
+import {
+  CONNECTION_PROTOCOLS,
+  IPDEEP_BILLING_CURRENCY,
+  IPDEEP_DEFAULT_BASE_URL,
+  isIpdeepProtocol,
+  isStaticProxyProtocol,
+  parseLowBalanceThreshold,
+  resolveConnectionBalance,
+  supportsCategoryMarkups,
+  validateConnectionExchangeRate,
+  type ConnectionBalanceDisplay,
+} from '@/utils/staticIp'
 import { confirmAction } from '@/utils/confirm'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import { useFormValidation, rules } from '@/composables/useFormValidation'
@@ -30,6 +42,7 @@ interface DurationMultiplierRow {
 
 const { t } = useI18n()
 const loading = ref(true)
+const siteCurrency = ref('CNY')
 const connections = ref<AdminSiteConnection[]>([])
 const pingResults = reactive<Record<number, AdminSiteConnectionPingResult>>({})
 const pagination = reactive({
@@ -52,12 +65,13 @@ const form = reactive({
   callback_url: '',
   retry_max: 3,
   retry_intervals: '30,60,120',
-  exchange_rate: 1,
-  price_markup_percent: 0,
+  exchange_rate: 1 as number | string,
+  price_markup_percent: 0 as number | string,
   price_rounding_mode: 'none',
   auto_sync_price: 'false',
   allow_new_purchase: true,
   allow_renew: true,
+  low_balance_threshold: 0 as number | string,
 })
 const pricingForm = reactive({
   min_margin_percent: '',
@@ -70,8 +84,21 @@ const pricingErrors = reactive<Record<string, string>>({})
 let preservedExtraConfig: Record<string, unknown> = {}
 
 const reapplyingId = ref<number | null>(null)
+const isIpdeep = computed(() => isIpdeepProtocol(form.protocol))
 const showCategoryMarkups = computed(() => supportsCategoryMarkups(form.protocol))
 const showStaticIpPricing = computed(() => isStaticProxyProtocol(form.protocol))
+const showIpdeepExchangeRateCallout = computed(
+  () => isIpdeep.value && siteCurrency.value !== IPDEEP_BILLING_CURRENCY,
+)
+const showZeroMarkupWarning = computed(() => {
+  if (!isIpdeep.value) return false
+  if (form.price_markup_percent === '' || form.price_markup_percent === null) return true
+  const n = Number(form.price_markup_percent)
+  return !Number.isFinite(n) || n <= 0
+})
+const lowBalanceCurrencyLabel = computed(() =>
+  isIpdeep.value ? IPDEEP_BILLING_CURRENCY : siteCurrency.value,
+)
 
 const clearPricingErrors = () => {
   for (const key of Object.keys(pricingErrors)) {
@@ -293,8 +320,75 @@ const siteConnectionSchema = {
       return true
     },
   ],
+  exchange_rate: [
+    (value: unknown) => {
+      const err = validateConnectionExchangeRate(form.protocol, value, siteCurrency.value)
+      if (err === 'non_positive') {
+        return t('siteConnections.form.exchangeRateInvalid')
+      }
+      if (err === 'ipdeep_same_rate_mismatch') {
+        return t('siteConnections.form.exchangeRateIpdeepMismatch', { currency: siteCurrency.value })
+      }
+      return true
+    },
+  ],
+  low_balance_threshold: [
+    (value: unknown) => {
+      if (parseLowBalanceThreshold(value) === null) {
+        return t('siteConnections.form.lowBalanceThresholdInvalid')
+      }
+      return true
+    },
+  ],
 }
-const { errors, validate, clearErrors } = useFormValidation(siteConnectionSchema)
+const { errors, validate, validateField, clearErrors } = useFormValidation(siteConnectionSchema)
+
+const fetchSiteCurrency = async () => {
+  try {
+    const res = await adminAPI.getPublicConfig()
+    const raw = String((res.data?.data as Record<string, unknown> | undefined)?.currency || '').trim().toUpperCase()
+    siteCurrency.value = /^[A-Z]{3}$/.test(raw) ? raw : 'CNY'
+  } catch {
+    siteCurrency.value = 'CNY'
+  }
+}
+
+const handleProtocolChange = (nextProtocol: string) => {
+  form.protocol = nextProtocol
+  if (isIpdeepProtocol(nextProtocol)) {
+    if (!isEditing.value) {
+      if (!form.base_url.trim()) {
+        form.base_url = IPDEEP_DEFAULT_BASE_URL
+        errors.base_url = ''
+      }
+      if (siteCurrency.value !== IPDEEP_BILLING_CURRENCY && Number(form.exchange_rate) === 1) {
+        form.exchange_rate = ''
+      }
+    }
+  } else {
+    errors.exchange_rate = ''
+  }
+}
+
+const handleExchangeRateBlur = () => {
+  validateField('exchange_rate', form.exchange_rate)
+}
+
+const handleExchangeRateInput = () => {
+  if (errors.exchange_rate) {
+    validateField('exchange_rate', form.exchange_rate)
+  }
+}
+
+const handleLowBalanceThresholdBlur = () => {
+  validateField('low_balance_threshold', form.low_balance_threshold)
+}
+
+const handleLowBalanceThresholdInput = () => {
+  if (errors.low_balance_threshold) {
+    validateField('low_balance_threshold', form.low_balance_threshold)
+  }
+}
 
 const fetchConnections = async (page = 1) => {
   loading.value = true
@@ -347,6 +441,7 @@ const resetForm = () => {
     auto_sync_price: 'false',
     allow_new_purchase: true,
     allow_renew: true,
+    low_balance_threshold: 0,
   })
   resetCategoryMarkups()
   resetStaticIpPricing(null)
@@ -390,6 +485,10 @@ const openEditModal = (conn: AdminSiteConnection) => {
     auto_sync_price: conn.auto_sync_price ? 'true' : 'false',
     allow_new_purchase: conn.allow_new_purchase !== false,
     allow_renew: conn.allow_renew !== false,
+    low_balance_threshold:
+      conn.low_balance_threshold !== undefined && conn.low_balance_threshold !== null
+        ? Number(conn.low_balance_threshold)
+        : 0,
   })
   resetCategoryMarkups(conn.category_markups)
   resetStaticIpPricing(conn.extra_config)
@@ -418,15 +517,16 @@ const buildPayload = (staticIpPricing?: AdminStaticIPPricingConfig) => {
     api_key: form.api_key,
     api_secret: form.api_secret,
     protocol: form.protocol,
-    callback_url: form.callback_url,
+    callback_url: isIpdeep.value ? '' : form.callback_url,
     retry_max: Number(form.retry_max) || 3,
     retry_intervals: JSON.stringify(intervals),
     exchange_rate: Number(form.exchange_rate) || 1,
     price_markup_percent: Number(form.price_markup_percent) || 0,
     price_rounding_mode: form.price_rounding_mode,
-    auto_sync_price: form.auto_sync_price === 'true',
+    auto_sync_price: isIpdeep.value ? false : form.auto_sync_price === 'true',
     allow_new_purchase: Boolean(form.allow_new_purchase),
     allow_renew: Boolean(form.allow_renew),
+    low_balance_threshold: parseLowBalanceThreshold(form.low_balance_threshold) ?? 0,
     category_markups: supportsCategoryMarkups(form.protocol) ? buildCategoryMarkups() : {},
   }
   if (showStaticIpPricing.value || Object.keys(extraConfig).length > 0) {
@@ -502,6 +602,27 @@ const formatPingBalance = (result?: AdminSiteConnectionPingResult | null) => {
   return [result.balance, result.currency].filter(Boolean).join(' ').trim()
 }
 
+const connectionBalances = computed<Record<number, ConnectionBalanceDisplay>>(() => {
+  const map: Record<number, ConnectionBalanceDisplay> = {}
+  for (const conn of connections.value) {
+    map[conn.id] = resolveConnectionBalance(conn, pingResults[conn.id])
+  }
+  return map
+})
+
+const balanceTooltip = (conn: AdminSiteConnection, info: ConnectionBalanceDisplay): string => {
+  const parts: string[] = []
+  if (info.syncedAt) {
+    parts.push(t('siteConnections.balance.syncedAtTooltip', { time: formatTime(info.syncedAt) }))
+  }
+  const threshold = parseLowBalanceThreshold(conn.low_balance_threshold)
+  if (threshold !== null && threshold > 0) {
+    const thresholdText = [String(threshold), info.currency || conn.last_balance_currency || ''].filter(Boolean).join(' ')
+    parts.push(t('siteConnections.balance.thresholdTooltip', { threshold: thresholdText }))
+  }
+  return parts.join(' · ')
+}
+
 const handlePing = async (conn: AdminSiteConnection) => {
   pingingId.value = conn.id
   try {
@@ -509,6 +630,13 @@ const handlePing = async (conn: AdminSiteConnection) => {
     const result = (res.data?.data || null) as AdminSiteConnectionPingResult | null
     if (result) {
       pingResults[conn.id] = result
+      if (result.balance !== undefined && result.balance !== null && String(result.balance).trim() !== '') {
+        conn.last_balance = String(result.balance).trim()
+        if (result.currency) {
+          conn.last_balance_currency = result.currency
+        }
+        conn.last_balance_synced_at = new Date().toISOString()
+      }
     }
     const balance = formatPingBalance(result)
     const siteName = String(result?.site_name || '').trim()
@@ -602,6 +730,7 @@ const formatTime = (raw?: string) => {
 
 onMounted(() => {
   fetchConnections()
+  fetchSiteCurrency()
 })
 </script>
 
@@ -691,12 +820,36 @@ onMounted(() => {
                   </span>
                 </div>
                 <div
-                  v-if="formatPingBalance(pingResults[conn.id])"
-                  :data-testid="`connection-ping-balance-${conn.id}`"
-                  class="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[11px] text-sky-700 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                  v-if="connectionBalances[conn.id]?.formatted"
+                  class="flex flex-wrap items-center gap-1.5"
                 >
-                  <span>{{ t('siteConnections.ping.balanceLabel') }}:</span>
-                  <span class="font-semibold">{{ formatPingBalance(pingResults[conn.id]) }}</span>
+                  <div
+                    :data-testid="`connection-ping-balance-${conn.id}`"
+                    :title="balanceTooltip(conn, connectionBalances[conn.id]!)"
+                    class="inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 font-mono text-[11px]"
+                    :class="
+                      connectionBalances[conn.id]?.isLow
+                        ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
+                        : 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300'
+                    "
+                  >
+                    <span>{{ t('siteConnections.ping.balanceLabel') }}:</span>
+                    <span class="font-semibold">{{ connectionBalances[conn.id]?.formatted }}</span>
+                  </div>
+                  <span
+                    v-if="connectionBalances[conn.id]?.isLow"
+                    :data-testid="`connection-low-balance-badge-${conn.id}`"
+                    class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-rose-300 bg-rose-100 px-2 py-0.5 text-[11px] font-medium text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-200"
+                  >
+                    <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{{ t('siteConnections.balance.lowBadge') }}</span>
+                  </span>
+                </div>
+                <div
+                  v-if="connectionBalances[conn.id]?.syncedAt"
+                  class="whitespace-nowrap text-[11px] text-muted-foreground"
+                >
+                  {{ t('siteConnections.balance.syncedAtTooltip', { time: formatTime(connectionBalances[conn.id]?.syncedAt || undefined) }) }}
                 </div>
                 <div
                   v-if="pingResults[conn.id]?.site_name"
@@ -763,7 +916,7 @@ onMounted(() => {
           <DialogTitle>{{ isEditing ? t('siteConnections.editTitle') : t('siteConnections.createTitle') }}</DialogTitle>
         </DialogHeader>
 
-        <form class="space-y-6" @submit.prevent="handleSubmit">
+        <form class="space-y-6" novalidate @submit.prevent="handleSubmit">
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div class="md:col-span-2">
               <label for="conn-name" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.name') }}</label>
@@ -798,9 +951,9 @@ onMounted(() => {
               <p v-if="errors.api_secret" class="text-xs text-destructive mt-1">{{ errors.api_secret }}</p>
             </div>
             <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.protocol') }}</label>
-              <Select v-model="form.protocol">
-                <SelectTrigger class="h-9 w-full">
+              <label for="conn-protocol" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.protocol') }}</label>
+              <Select :model-value="form.protocol" @update:model-value="handleProtocolChange(String($event))">
+                <SelectTrigger id="conn-protocol" class="h-9 w-full">
                   <SelectValue :placeholder="t('siteConnections.form.protocolPlaceholder')" />
                 </SelectTrigger>
                 <SelectContent>
@@ -814,17 +967,17 @@ onMounted(() => {
                 </SelectContent>
               </Select>
             </div>
-            <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.callbackUrl') }}</label>
-              <Input v-model="form.callback_url" :placeholder="t('siteConnections.form.callbackUrlPlaceholder')" />
+            <div v-if="!isIpdeep">
+              <label for="conn-callback-url" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.callbackUrl') }}</label>
+              <Input id="conn-callback-url" v-model="form.callback_url" :placeholder="t('siteConnections.form.callbackUrlPlaceholder')" />
             </div>
             <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.retryMax') }}</label>
-              <Input v-model.number="form.retry_max" type="number" min="0" placeholder="3" />
+              <label for="conn-retry-max" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.retryMax') }}</label>
+              <Input id="conn-retry-max" v-model.number="form.retry_max" type="number" min="0" placeholder="3" />
             </div>
             <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.retryIntervals') }}</label>
-              <Input v-model="form.retry_intervals" placeholder="30,60,120" />
+              <label for="conn-retry-intervals" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.retryIntervals') }}</label>
+              <Input id="conn-retry-intervals" v-model="form.retry_intervals" placeholder="30,60,120" />
             </div>
           </div>
 
@@ -854,24 +1007,77 @@ onMounted(() => {
 
           <div class="border-t border-border pt-4">
             <h3 class="mb-3 text-sm font-medium text-foreground">{{ t('siteConnections.form.markupSection') }}</h3>
+            <div
+              v-if="showIpdeepExchangeRateCallout"
+              role="note"
+              data-testid="ipdeep-exchange-rate-callout"
+              class="mb-4 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+            >
+              <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <p class="leading-relaxed">
+                {{ t('siteConnections.form.ipdeepExchangeRateCallout', { currency: siteCurrency }) }}
+              </p>
+            </div>
             <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
-                <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.exchangeRate') }}</label>
-                <Input v-model.number="form.exchange_rate" type="number" step="0.000001" min="0" placeholder="1" />
-                <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.exchangeRateHint') }}</p>
+                <label for="conn-exchange-rate" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                  {{ t('siteConnections.form.exchangeRate') }}
+                  <span v-if="isIpdeep" aria-hidden="true" class="text-destructive">*</span>
+                </label>
+                <Input
+                  id="conn-exchange-rate"
+                  v-model="form.exchange_rate"
+                  type="number"
+                  step="0.000001"
+                  min="0"
+                  data-testid="conn-exchange-rate-input"
+                  :aria-invalid="Boolean(errors.exchange_rate)"
+                  :aria-describedby="errors.exchange_rate ? 'conn-exchange-rate-error conn-exchange-rate-hint' : 'conn-exchange-rate-hint'"
+                  :placeholder="showIpdeepExchangeRateCallout ? t('siteConnections.form.exchangeRatePlaceholderIpdeep') : '1'"
+                  @blur="handleExchangeRateBlur"
+                  @input="handleExchangeRateInput"
+                />
+                <p id="conn-exchange-rate-hint" class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.exchangeRateHint') }}</p>
+                <p
+                  v-if="errors.exchange_rate"
+                  id="conn-exchange-rate-error"
+                  role="alert"
+                  class="mt-1 flex items-start gap-1.5 text-xs text-destructive"
+                >
+                  <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{{ errors.exchange_rate }}</span>
+                </p>
               </div>
               <div>
-                <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.priceMarkupPercent') }}</label>
+                <label for="conn-price-markup" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.priceMarkupPercent') }}</label>
                 <div class="relative">
-                  <Input v-model.number="form.price_markup_percent" type="number" step="0.01" min="0" placeholder="0" />
+                  <Input
+                    id="conn-price-markup"
+                    v-model="form.price_markup_percent"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    class="pr-8"
+                    placeholder="0"
+                    :aria-describedby="showZeroMarkupWarning ? 'conn-price-markup-warning conn-price-markup-hint' : 'conn-price-markup-hint'"
+                  />
                   <span class="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">%</span>
                 </div>
-                <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.priceMarkupPercentHint') }}</p>
+                <p id="conn-price-markup-hint" class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.priceMarkupPercentHint') }}</p>
+                <p
+                  v-if="showZeroMarkupWarning"
+                  id="conn-price-markup-warning"
+                  data-testid="ipdeep-zero-markup-warning"
+                  class="mt-1 flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300"
+                >
+                  <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{{ t('siteConnections.form.zeroMarkupWarning') }}</span>
+                </p>
               </div>
               <div>
-                <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.priceRoundingMode') }}</label>
+                <label for="conn-price-rounding" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.priceRoundingMode') }}</label>
                 <Select v-model="form.price_rounding_mode">
-                  <SelectTrigger class="h-9 w-full">
+                  <SelectTrigger id="conn-price-rounding" class="h-9 w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -881,10 +1087,10 @@ onMounted(() => {
                   </SelectContent>
                 </Select>
               </div>
-              <div>
-                <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.autoSyncPrice') }}</label>
+              <div v-if="!isIpdeep">
+                <label for="conn-auto-sync-price" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.autoSyncPrice') }}</label>
                 <Select v-model="form.auto_sync_price">
-                  <SelectTrigger class="h-9 w-full">
+                  <SelectTrigger id="conn-auto-sync-price" class="h-9 w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -893,6 +1099,40 @@ onMounted(() => {
                   </SelectContent>
                 </Select>
                 <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.autoSyncPriceHint') }}</p>
+              </div>
+              <div :class="isIpdeep ? '' : 'md:col-span-2'">
+                <label for="conn-low-balance-threshold" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                  {{ t('siteConnections.form.lowBalanceThreshold') }}
+                </label>
+                <div class="relative">
+                  <Input
+                    id="conn-low-balance-threshold"
+                    v-model="form.low_balance_threshold"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    class="pr-14"
+                    data-testid="conn-low-balance-threshold-input"
+                    :aria-invalid="Boolean(errors.low_balance_threshold)"
+                    :aria-describedby="errors.low_balance_threshold ? 'conn-low-balance-threshold-error conn-low-balance-threshold-hint' : 'conn-low-balance-threshold-hint'"
+                    :placeholder="t('siteConnections.form.lowBalanceThresholdPlaceholder')"
+                    @blur="handleLowBalanceThresholdBlur"
+                    @input="handleLowBalanceThresholdInput"
+                  />
+                  <span class="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">{{ lowBalanceCurrencyLabel }}</span>
+                </div>
+                <p id="conn-low-balance-threshold-hint" class="mt-1 text-xs text-muted-foreground">
+                  {{ t('siteConnections.form.lowBalanceThresholdHint', { currency: lowBalanceCurrencyLabel }) }}
+                </p>
+                <p
+                  v-if="errors.low_balance_threshold"
+                  id="conn-low-balance-threshold-error"
+                  role="alert"
+                  class="mt-1 flex items-start gap-1.5 text-xs text-destructive"
+                >
+                  <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{{ errors.low_balance_threshold }}</span>
+                </p>
               </div>
             </div>
 

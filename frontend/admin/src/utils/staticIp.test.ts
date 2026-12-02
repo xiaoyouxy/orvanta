@@ -3,6 +3,7 @@ import i18n from '@/i18n'
 import type { AdminStaticProxyAreaNode } from '@/api/types'
 import {
   CONNECTION_PROTOCOLS,
+  IPDEEP_DEFAULT_BASE_URL,
   STATIC_IP_CAPABILITY_ITEMS,
   STATIC_IP_STATUSES,
   STATIC_IP_STATUS_META,
@@ -16,8 +17,13 @@ import {
   formatStaticIPRegion,
   getStaticIPStatusMeta,
   getStaticIPCountryName,
+  isConnectionLowBalance,
+  isIpdeepProtocol,
   isStaticProxyProtocol,
+  parseLowBalanceThreshold,
+  resolveConnectionBalance,
   supportsCategoryMarkups,
+  validateConnectionExchangeRate,
 } from './staticIp'
 
 const collectLeafKeys = (node: Record<string, unknown>, prefix = ''): string[] => {
@@ -70,6 +76,88 @@ describe('staticIp domain tables', () => {
 
     expect(supportsCategoryMarkups('dujiao-next')).toBe(true)
     expect(supportsCategoryMarkups('ipdeep')).toBe(false)
+    expect(isIpdeepProtocol('ipdeep')).toBe(true)
+    expect(isIpdeepProtocol('dujiao-next')).toBe(false)
+    expect(IPDEEP_DEFAULT_BASE_URL).toBe('https://openapi.ipdeep.com')
+  })
+})
+
+describe('validateConnectionExchangeRate', () => {
+  it('rejects non-positive and empty exchange rates on ipdeep', () => {
+    expect(validateConnectionExchangeRate('ipdeep', 0, 'CNY')).toBe('non_positive')
+    expect(validateConnectionExchangeRate('ipdeep', -1.5, 'USD')).toBe('non_positive')
+    expect(validateConnectionExchangeRate('ipdeep', '', 'CNY')).toBe('non_positive')
+    expect(validateConnectionExchangeRate('ipdeep', 'abc', 'CNY')).toBe('non_positive')
+  })
+
+  it('rejects rate 1 on ipdeep when site currency is not USD', () => {
+    expect(validateConnectionExchangeRate('ipdeep', 1, 'CNY')).toBe('ipdeep_same_rate_mismatch')
+    expect(validateConnectionExchangeRate('ipdeep', '1', 'EUR')).toBe('ipdeep_same_rate_mismatch')
+    expect(validateConnectionExchangeRate('ipdeep', 1, undefined)).toBe('ipdeep_same_rate_mismatch')
+  })
+
+  it('allows rate 1 on USD sites, realistic FX rates on CNY sites, and skips non-ipdeep protocols', () => {
+    expect(validateConnectionExchangeRate('ipdeep', 1, 'USD')).toBeNull()
+    expect(validateConnectionExchangeRate('ipdeep', '1', 'usd')).toBeNull()
+    expect(validateConnectionExchangeRate('ipdeep', 7.2, 'CNY')).toBeNull()
+    expect(validateConnectionExchangeRate('ipdeep', '7.25', 'CNY')).toBeNull()
+    expect(validateConnectionExchangeRate('dujiao-next', 1, 'CNY')).toBeNull()
+  })
+})
+
+describe('low-balance threshold and persisted balance helpers', () => {
+  it('parses valid thresholds and rejects negative or non-numeric values', () => {
+    expect(parseLowBalanceThreshold('')).toBe(0)
+    expect(parseLowBalanceThreshold(null)).toBe(0)
+    expect(parseLowBalanceThreshold(0)).toBe(0)
+    expect(parseLowBalanceThreshold('25.5')).toBe(25.5)
+    expect(parseLowBalanceThreshold(-1)).toBeNull()
+    expect(parseLowBalanceThreshold('invalid')).toBeNull()
+  })
+
+  it('detects low balance only when threshold is positive and balance is strictly below threshold', () => {
+    expect(isConnectionLowBalance('9.99', 10)).toBe(true)
+    expect(isConnectionLowBalance('0', '10')).toBe(true)
+    expect(isConnectionLowBalance('10.00', 10)).toBe(false)
+    expect(isConnectionLowBalance('15.50', 10)).toBe(false)
+    expect(isConnectionLowBalance('5.00', 0)).toBe(false)
+    expect(isConnectionLowBalance('5.00', -5)).toBe(false)
+    expect(isConnectionLowBalance(null, 10)).toBe(false)
+    expect(isConnectionLowBalance(undefined, 10)).toBe(false)
+    expect(isConnectionLowBalance('', 10)).toBe(false)
+  })
+
+  it('resolves persisted connection balance with low-balance flag and falls back to live ping result', () => {
+    const persisted = resolveConnectionBalance({
+      last_balance: '8.50',
+      last_balance_currency: 'USD',
+      last_balance_synced_at: '2026-12-02T08:00:00Z',
+      low_balance_threshold: 20,
+    })
+    expect(persisted).toEqual({
+      amount: '8.50',
+      currency: 'USD',
+      formatted: '8.50 USD',
+      syncedAt: '2026-12-02T08:00:00Z',
+      isLow: true,
+    })
+
+    const fallback = resolveConnectionBalance(
+      {
+        last_balance: null,
+        last_balance_currency: '',
+        last_balance_synced_at: null,
+        low_balance_threshold: 10,
+      },
+      { balance: '42.00', currency: 'USD' },
+    )
+    expect(fallback).toEqual({
+      amount: '42.00',
+      currency: 'USD',
+      formatted: '42.00 USD',
+      syncedAt: null,
+      isLow: false,
+    })
   })
 })
 

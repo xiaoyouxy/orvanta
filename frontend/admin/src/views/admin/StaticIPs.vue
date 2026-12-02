@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { AlertTriangle, Ban, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type {
   AdminProduct,
@@ -26,6 +26,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
 import { useAdminAuthStore } from '@/stores/auth'
 import { formatDate, formatMoney, getLocalizedText } from '@/utils/format'
 import { notifyError, notifySuccess } from '@/utils/notify'
@@ -64,6 +65,7 @@ const canBindSKU = computed(() => authStore.hasPermission('POST:/admin/static-ip
 const canSaveRenewPlans = computed(() => authStore.hasPermission('PUT:/admin/static-ips/renew-plans'))
 const canSyncInstance = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/sync'))
 const canResetPassword = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/reset-password'))
+const canReleaseInstance = computed(() => authStore.hasPermission('POST:/admin/static-ips/:id/release'))
 const canRunExpiryScan = computed(() => authStore.hasPermission('POST:/admin/static-ips/expiry-scan'))
 
 const loading = ref(true)
@@ -73,6 +75,10 @@ const syncingId = ref<number | null>(null)
 const resettingPasswordId = ref<number | null>(null)
 const showResetPasswordDialog = ref(false)
 const resetPasswordTarget = ref<AdminStaticIPInstance | null>(null)
+const releasingId = ref<number | null>(null)
+const showReleaseDialog = ref(false)
+const releaseTarget = ref<AdminStaticIPInstance | null>(null)
+const releaseReason = ref('')
 const scanningExpiry = ref(false)
 
 const pagination = reactive({
@@ -166,7 +172,11 @@ const changePageSize = (size: number) => {
   fetchInstances(1)
 }
 
+const isInstanceReleased = (item: AdminStaticIPInstance | null | undefined): boolean =>
+  item?.status === 'released'
+
 const handleSyncInstance = async (item: AdminStaticIPInstance) => {
+  if (isInstanceReleased(item)) return
   syncingId.value = item.id
   try {
     const res = await adminAPI.syncStaticIPInstance(item.id)
@@ -212,14 +222,14 @@ const handleConfirmResetPassword = async () => {
   resettingPasswordId.value = target.id
   try {
     const res = await adminAPI.resetStaticIPPassword(target.id)
-    const updated = res.data?.data as AdminStaticIPInstance | undefined
+    const updated = res.data?.data as Partial<AdminStaticIPInstance> | undefined
     if (updated) {
       const idx = instances.value.findIndex((row) => row.id === target.id)
       if (idx >= 0) {
-        instances.value[idx] = updated
+        instances.value[idx] = { ...instances.value[idx], ...updated } as AdminStaticIPInstance
       }
       if (detailInstance.value?.id === target.id) {
-        detailInstance.value = updated
+        detailInstance.value = { ...detailInstance.value, ...updated } as AdminStaticIPInstance
       }
     }
     showResetPasswordDialog.value = false
@@ -229,6 +239,58 @@ const handleConfirmResetPassword = async () => {
     notifyUnhandledError(err)
   } finally {
     resettingPasswordId.value = null
+  }
+}
+
+const openReleaseDialog = (item: AdminStaticIPInstance) => {
+  if (isInstanceReleased(item)) return
+  releaseTarget.value = item
+  releaseReason.value = ''
+  showReleaseDialog.value = true
+}
+
+const closeReleaseDialog = () => {
+  if (releasingId.value !== null) return
+  showReleaseDialog.value = false
+  releaseTarget.value = null
+  releaseReason.value = ''
+}
+
+const handleConfirmRelease = async () => {
+  const target = releaseTarget.value
+  if (!target || isInstanceReleased(target) || releasingId.value !== null) return
+  releasingId.value = target.id
+  try {
+    const trimmedReason = releaseReason.value.trim()
+    const res = await adminAPI.releaseStaticIP(
+      target.id,
+      trimmedReason ? { reason: trimmedReason } : {},
+    )
+    const updated = res.data?.data as Partial<AdminStaticIPInstance> | undefined
+    if (updated) {
+      const idx = instances.value.findIndex((row) => row.id === target.id)
+      if (idx >= 0) {
+        instances.value[idx] = { ...instances.value[idx], ...updated } as AdminStaticIPInstance
+      }
+      if (detailInstance.value?.id === target.id) {
+        detailInstance.value = { ...detailInstance.value, ...updated } as AdminStaticIPInstance
+      }
+    }
+    showReleaseDialog.value = false
+    releaseTarget.value = null
+    releaseReason.value = ''
+    notifySuccess(t('staticIps.messages.releaseSuccess'))
+    await fetchInstances(pagination.page)
+    if (detailInstance.value?.id === target.id) {
+      const refreshed = instances.value.find((row) => row.id === target.id)
+      if (refreshed) {
+        detailInstance.value = refreshed
+      }
+    }
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    releasingId.value = null
   }
 }
 
@@ -1047,21 +1109,24 @@ onMounted(async () => {
               </div>
             </TableCell>
             <TableCell class="px-4 py-3 text-right">
-              <div class="flex items-center justify-end gap-2">
-                <Button size="sm" variant="outline" @click="openDetailDialog(item)">
+              <div class="flex flex-wrap items-center justify-end gap-2">
+                <Button type="button" size="sm" variant="outline" @click="openDetailDialog(item)">
                   {{ t('staticIps.detail') }}
                 </Button>
                 <Button
                   v-if="canSyncInstance"
+                  type="button"
                   size="sm"
                   variant="outline"
-                  :disabled="syncingId === item.id"
+                  :disabled="syncingId === item.id || isInstanceReleased(item)"
+                  data-testid="admin-static-ip-sync-btn"
                   @click="handleSyncInstance(item)"
                 >
                   {{ syncingId === item.id ? t('staticIps.syncing') : t('staticIps.sync') }}
                 </Button>
                 <Button
                   v-if="canResetInstancePassword(item)"
+                  type="button"
                   size="sm"
                   variant="outline"
                   :disabled="resettingPasswordId === item.id"
@@ -1070,6 +1135,18 @@ onMounted(async () => {
                 >
                   <KeyRound class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                   {{ resettingPasswordId === item.id ? t('staticIps.resettingPassword') : t('staticIps.resetPassword') }}
+                </Button>
+                <Button
+                  v-if="canReleaseInstance && !isInstanceReleased(item)"
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  :disabled="releasingId === item.id"
+                  data-testid="admin-static-ip-release-btn"
+                  @click="openReleaseDialog(item)"
+                >
+                  <Ban class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ releasingId === item.id ? t('staticIps.releasing') : t('staticIps.release') }}
                 </Button>
               </div>
             </TableCell>
@@ -1091,8 +1168,16 @@ onMounted(async () => {
     <Dialog v-model:open="showDetailDialog">
       <DialogScrollContent class="w-[calc(100vw-1rem)] max-w-3xl p-4 sm:p-6">
         <DialogHeader>
-          <DialogTitle>
-            {{ t('staticIps.detailDialog.title', { id: detailInstance?.id ?? '' }) }}
+          <DialogTitle class="flex flex-wrap items-center gap-2">
+            <span>{{ t('staticIps.detailDialog.title', { id: detailInstance?.id ?? '' }) }}</span>
+            <span
+              v-if="detailInstance"
+              class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium"
+              :class="getStaticIPStatusMeta(detailInstance.status).badgeClass"
+              data-testid="admin-detail-status-badge"
+            >
+              {{ t(getStaticIPStatusMeta(detailInstance.status).labelKey) }}
+            </span>
           </DialogTitle>
         </DialogHeader>
 
@@ -1105,6 +1190,7 @@ onMounted(async () => {
               <div class="flex flex-wrap items-center gap-1.5">
                 <Button
                   v-if="canResetInstancePassword(detailInstance)"
+                  type="button"
                   size="sm"
                   variant="outline"
                   class="h-7 text-xs"
@@ -1115,7 +1201,20 @@ onMounted(async () => {
                   <KeyRound class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                   {{ resettingPasswordId === detailInstance.id ? t('staticIps.resettingPassword') : t('staticIps.resetPassword') }}
                 </Button>
-                <Button size="sm" variant="outline" class="h-7 text-xs" @click="copyText(detailConnectionString)">
+                <Button
+                  v-if="canReleaseInstance && !isInstanceReleased(detailInstance)"
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  class="h-7 text-xs"
+                  :disabled="releasingId === detailInstance.id"
+                  data-testid="admin-detail-release-btn"
+                  @click="openReleaseDialog(detailInstance)"
+                >
+                  <Ban class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ releasingId === detailInstance.id ? t('staticIps.releasing') : t('staticIps.release') }}
+                </Button>
+                <Button type="button" size="sm" variant="outline" class="h-7 text-xs" @click="copyText(detailConnectionString)">
                   <Copy class="mr-1 h-3.5 w-3.5" />
                   {{ t('staticIps.copy') }}
                 </Button>
@@ -1794,6 +1893,75 @@ onMounted(async () => {
                 resettingPasswordId !== null
                   ? t('staticIps.resetPasswordDialog.submitting')
                   : t('staticIps.resetPasswordDialog.confirm')
+              }}
+            </Button>
+          </div>
+        </div>
+      </DialogScrollContent>
+    </Dialog>
+
+    <Dialog v-model:open="showReleaseDialog" @update:open="(value: boolean) => { if (!value) closeReleaseDialog() }">
+      <DialogScrollContent
+        class="w-[calc(100vw-1rem)] max-w-md p-4 sm:p-6"
+        data-testid="admin-release-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{{ t('staticIps.releaseDialog.title') }}</DialogTitle>
+          <DialogDescription v-if="releaseTarget" class="text-xs leading-relaxed">
+            {{
+              t('staticIps.releaseDialog.description', {
+                id: releaseTarget.id,
+                endpoint: formatStaticIPEndpoint(releaseTarget),
+              })
+            }}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div v-if="releaseTarget" class="space-y-4 text-sm">
+          <div
+            role="note"
+            class="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+          >
+            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <p class="leading-relaxed">{{ t('staticIps.releaseDialog.upstreamNotice') }}</p>
+          </div>
+
+          <div>
+            <label for="release-static-ip-reason" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+              {{ t('staticIps.releaseDialog.reasonLabel') }}
+            </label>
+            <Textarea
+              id="release-static-ip-reason"
+              v-model="releaseReason"
+              rows="3"
+              maxlength="255"
+              data-testid="admin-release-reason-input"
+              :placeholder="t('staticIps.releaseDialog.reasonPlaceholder')"
+              :disabled="releasingId !== null"
+            />
+          </div>
+
+          <div class="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              autofocus
+              :disabled="releasingId !== null"
+              @click="closeReleaseDialog"
+            >
+              {{ t('staticIps.releaseDialog.cancel') }}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              :disabled="releasingId !== null"
+              data-testid="admin-release-confirm"
+              @click="handleConfirmRelease"
+            >
+              {{
+                releasingId !== null
+                  ? t('staticIps.releaseDialog.submitting')
+                  : t('staticIps.releaseDialog.confirm')
               }}
             </Button>
           </div>

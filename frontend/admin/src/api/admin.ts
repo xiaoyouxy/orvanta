@@ -677,6 +677,8 @@ export const adminAPI = {
   getStaticIPInstance: (id: number) => api.get(`/admin/static-ips/${id}`),
   syncStaticIPInstance: (id: number) => api.post(`/admin/static-ips/${id}/sync`, {}),
   resetStaticIPPassword: (id: number) => api.post(`/admin/static-ips/${id}/reset-password`, {}),
+  releaseStaticIP: (id: number, data?: { reason?: string }) =>
+    api.post(`/admin/static-ips/${id}/release`, data ?? {}),
   triggerStaticIPExpiryScan: () => api.post('/admin/static-ips/expiry-scan', {}),
 
   // 对账管理

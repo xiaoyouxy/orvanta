@@ -1,4 +1,6 @@
 import type {
+  AdminSiteConnection,
+  AdminSiteConnectionPingResult,
   AdminStaticIPBindSKUPayload,
   AdminStaticIPCapabilities,
   AdminStaticIPInstance,
@@ -492,6 +494,96 @@ export const formatStaticIPEndpoint = (
   const port = String(item.port || '').trim()
   if (!host) return '-'
   return port ? `${host}:${port}` : host
+}
+
+export const IPDEEP_DEFAULT_BASE_URL = 'https://openapi.ipdeep.com'
+export const IPDEEP_BILLING_CURRENCY = 'USD'
+
+export const isIpdeepProtocol = (protocol?: string): boolean =>
+  String(protocol || '').trim().toLowerCase() === 'ipdeep'
+
+export type ExchangeRateValidationError = 'non_positive' | 'ipdeep_same_rate_mismatch'
+
+export const validateConnectionExchangeRate = (
+  protocol: string | undefined,
+  exchangeRate: unknown,
+  siteCurrency: string | undefined,
+): ExchangeRateValidationError | null => {
+  if (!isIpdeepProtocol(protocol)) return null
+  const rate = parseFiniteNumber(exchangeRate)
+  if (rate === null || rate <= 0) {
+    return 'non_positive'
+  }
+  const currency = String(siteCurrency || 'CNY').trim().toUpperCase() || 'CNY'
+  if (currency !== IPDEEP_BILLING_CURRENCY && rate === 1) {
+    return 'ipdeep_same_rate_mismatch'
+  }
+  return null
+}
+
+export const parseLowBalanceThreshold = (raw: unknown): number | null => {
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return 0
+  }
+  const num = parseFiniteNumber(raw)
+  if (num === null || num < 0) {
+    return null
+  }
+  return num
+}
+
+export const isConnectionLowBalance = (
+  balance: string | number | null | undefined,
+  threshold: string | number | null | undefined,
+): boolean => {
+  const thresholdVal = parseFiniteNumber(threshold)
+  if (thresholdVal === null || thresholdVal <= 0) {
+    return false
+  }
+  const balanceVal = parseFiniteNumber(balance)
+  if (balanceVal === null) {
+    return false
+  }
+  return balanceVal < thresholdVal
+}
+
+export interface ConnectionBalanceDisplay {
+  amount: string | null
+  currency: string
+  formatted: string
+  syncedAt: string | null
+  isLow: boolean
+}
+
+export const resolveConnectionBalance = (
+  conn: Pick<
+    AdminSiteConnection,
+    'last_balance' | 'last_balance_currency' | 'last_balance_synced_at' | 'low_balance_threshold'
+  >,
+  livePing?: AdminSiteConnectionPingResult | null,
+): ConnectionBalanceDisplay => {
+  const persistedAmount =
+    conn.last_balance !== null && conn.last_balance !== undefined && String(conn.last_balance).trim() !== ''
+      ? String(conn.last_balance).trim()
+      : null
+  const liveAmount =
+    livePing?.balance !== null && livePing?.balance !== undefined && String(livePing.balance).trim() !== ''
+      ? String(livePing.balance).trim()
+      : null
+  const amount = persistedAmount ?? liveAmount
+  const currency = (
+    (persistedAmount !== null ? conn.last_balance_currency : livePing?.currency || conn.last_balance_currency) || ''
+  ).trim()
+  const formatted = amount !== null ? [amount, currency].filter(Boolean).join(' ').trim() : ''
+  const syncedAt = conn.last_balance_synced_at ? String(conn.last_balance_synced_at) : null
+  const isLow = isConnectionLowBalance(amount, conn.low_balance_threshold)
+  return {
+    amount,
+    currency,
+    formatted,
+    syncedAt,
+    isLow,
+  }
 }
 
 export const formatStaticIPConnectionString = (
