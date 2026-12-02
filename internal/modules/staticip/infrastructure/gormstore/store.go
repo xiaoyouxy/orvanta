@@ -253,10 +253,26 @@ func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Insta
 		query = query.Where("order_id = ?", filter.OrderID)
 	}
 	if orderNo := strings.TrimSpace(filter.OrderNo); orderNo != "" {
-		query = query.Where("order_no = ?", orderNo)
+		opInstanceIDs, err := s.listOperationTargetInstanceIDs("local_order_no = ?", orderNo)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(opInstanceIDs) > 0 {
+			query = query.Where("(order_no = ? OR id IN ?)", orderNo, opInstanceIDs)
+		} else {
+			query = query.Where("order_no = ?", orderNo)
+		}
 	}
 	if filter.ProcurementOrderID > 0 {
-		query = query.Where("procurement_order_id = ?", filter.ProcurementOrderID)
+		opInstanceIDs, err := s.listOperationTargetInstanceIDs("procurement_order_id = ?", filter.ProcurementOrderID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(opInstanceIDs) > 0 {
+			query = query.Where("(procurement_order_id = ? OR id IN ?)", filter.ProcurementOrderID, opInstanceIDs)
+		} else {
+			query = query.Where("procurement_order_id = ?", filter.ProcurementOrderID)
+		}
 	}
 	if upstreamOrderNo := strings.TrimSpace(filter.UpstreamOrderNo); upstreamOrderNo != "" {
 		query = query.Where("LOWER(upstream_order_no) LIKE ?", "%"+strings.ToLower(upstreamOrderNo)+"%")
@@ -306,6 +322,24 @@ func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Insta
 		return nil, 0, err
 	}
 	return items, total, nil
+}
+
+func (s *Store) listOperationTargetInstanceIDs(whereClause string, arg any) ([]uint, error) {
+	var ops []domain.Operation
+	if err := s.db.Model(&domain.Operation{}).
+		Select("target_instance_ids").
+		Where("deleted_at IS NULL AND "+whereClause, arg).
+		Find(&ops).Error; err != nil {
+		return nil, err
+	}
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	ids := make([]uint, 0, len(ops))
+	for _, op := range ops {
+		ids = append(ids, op.TargetInstanceIDs...)
+	}
+	return dedupeUintSlice(ids), nil
 }
 
 func (s *Store) ListUserBriefsByIDs(userIDs []uint) (map[uint]staticipcontract.UserBrief, error) {

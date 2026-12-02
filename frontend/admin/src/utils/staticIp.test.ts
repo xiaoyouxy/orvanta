@@ -798,13 +798,25 @@ describe('static IP order detection and cross-page deep-link helpers', () => {
         {
           id: 3,
           order_no: 'ORD-PARENT',
+          items: [{ sku_snapshot: { spec_values: { proxy_type: 'static_residential' } } } as any],
           children: [
-            { id: 4, order_no: 'ORD-CHILD-IP', items: [{ sku_snapshot: { action: 'renew' } } as any] } as any,
+            { id: 4, order_no: 'ORD-CHILD-IP', items: [{ sku_snapshot: { spec_values: { proxy_type: 'static_residential' } } } as any] } as any,
           ],
         },
         null,
       ),
     ).toBe('ORD-CHILD-IP')
+    expect(
+      resolveAdminOrderStaticIPOrderNo(
+        {
+          id: 31,
+          order_no: 'ORD-STANDALONE-RENEW',
+          items: [{ sku_snapshot: { action: 'renew' } } as any],
+          children: [],
+        },
+        null,
+      ),
+    ).toBe('ORD-STANDALONE-RENEW')
     expect(isAdminStaticIPOrder({ id: 5, order_no: 'ORD-NORMAL', items: [] }, null)).toBe(false)
   })
 

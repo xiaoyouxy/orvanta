@@ -678,6 +678,7 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			Password:           password,
 			Protocol:           inst.Protocol,
 			Status:             inst.Status,
+			PendingOperationID: inst.PendingOperationID,
 			UserNote:           inst.UserNote,
 			NativeType:         inst.NativeType,
 			Mbps:               inst.Mbps,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, Ban, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
@@ -208,12 +208,20 @@ const applyRouteQuery = (query: Record<string, unknown>): boolean => {
   return changed
 }
 
+let suppressRouteQueryWatch = false
+
 const clearScopedFilter = async (field: 'procurement_order_id' | 'order_id' | 'user_id') => {
   filters[field] = ''
   if (route.query[field] !== undefined) {
     const nextQuery = { ...route.query }
     delete nextQuery[field]
-    await router.replace({ query: nextQuery })
+    suppressRouteQueryWatch = true
+    try {
+      await router.replace({ query: nextQuery })
+      await nextTick()
+    } finally {
+      suppressRouteQueryWatch = false
+    }
   }
   fetchInstances(1)
 }
@@ -235,7 +243,13 @@ const handleResetFilters = async () => {
   filters.exit_ip = ''
   filters.keyword = ''
   if (Object.keys(route.query).length > 0) {
-    await router.replace({ query: {} })
+    suppressRouteQueryWatch = true
+    try {
+      await router.replace({ query: {} })
+      await nextTick()
+    } finally {
+      suppressRouteQueryWatch = false
+    }
   }
   fetchInstances(1)
 }
@@ -990,6 +1004,7 @@ const formatSkuOptionLabel = (sku: AdminProductSKU) => {
 watch(
   () => route.query,
   (nextQuery) => {
+    if (suppressRouteQueryWatch) return
     if (!applyRouteQuery(nextQuery as Record<string, unknown>)) return
     fetchInstances(1)
   },

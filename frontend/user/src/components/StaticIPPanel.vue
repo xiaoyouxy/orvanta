@@ -1574,11 +1574,11 @@ const loadSummary = async (): Promise<boolean> => {
   }
 }
 
-const loadInstances = async (page = 1, includeSummary = false, silent = false) => {
+const loadInstances = async (page = 1, includeSummary = false, silent = false): Promise<boolean> => {
   if (!silent) {
     loading.value = true
+    panelAlert.value = null
   }
-  panelAlert.value = null
   const isUnfiltered = !filters.status && !filters.keyword.trim()
   const summaryPromise = includeSummary ? loadSummary() : null
   try {
@@ -1607,12 +1607,16 @@ const loadInstances = async (page = 1, includeSummary = false, silent = false) =
       noteDraft.value = ''
       noteError.value = ''
     }
+    return true
   } catch (err: any) {
-    instances.value = []
-    panelAlert.value = {
-      level: 'error',
-      message: err?.message || t('staticIp.messages.loadFailed'),
+    if (!silent) {
+      instances.value = []
+      panelAlert.value = {
+        level: 'error',
+        message: err?.message || t('staticIp.messages.loadFailed'),
+      }
     }
+    return false
   } finally {
     loading.value = false
   }
@@ -2313,11 +2317,12 @@ const startPostPaymentRefresh = (fromOrder: string) => {
 
   postPaymentPoller = createStaticIPPostPaymentPoller({
     poll: async () => {
-      await loadInstances(pagination.value.page || 1, true, instances.value.length > 0)
+      const ok = await loadInstances(pagination.value.page || 1, true, instances.value.length > 0)
+      if (!ok) return false
       return !instances.value.some((inst) => Number(inst.pending_operation_id || 0) > 0)
     },
-    onSettled: () => {
-      postPaymentStatus.value = 'synced'
+    onSettled: (completed) => {
+      postPaymentStatus.value = completed ? 'synced' : null
     },
   })
   postPaymentPoller.start()

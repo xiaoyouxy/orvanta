@@ -345,6 +345,7 @@ type UserInstanceView struct {
 	Password           string              `json:"password"`
 	Protocol           string              `json:"protocol"`
 	Status             string              `json:"status"`
+	PendingOperationID uint                `json:"pending_operation_id"`
 	UserNote           string              `json:"user_note"`
 	NativeType         int                 `json:"native_type"`
 	Mbps               int                 `json:"mbps"`

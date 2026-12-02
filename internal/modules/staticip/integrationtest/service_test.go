@@ -2663,3 +2663,141 @@ func TestAdminStaticIPFiltersUserEmailEnrichmentAndQueryBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestUserInstanceViewPendingOperationIDAndAdminOperationFilters(t *testing.T) {
+	db, _ := setupStaticIPTestDB(t)
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key")
+	conn := seedConnection(t, db, "ipdeep-op-filter", constants.ConnectionProtocolIPDeep, 7.2, 10, "none", true)
+	prod, sku := seedProductAndSKU(t, db, "op-filter-ip", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+
+	gw := &fakeProviderGateway{
+		connections: map[uint]*staticipcontract.ConnectionSummary{
+			conn.ID: {
+				ID:               conn.ID,
+				Name:             conn.Name,
+				Protocol:         conn.Protocol,
+				Status:           constants.ConnectionStatusActive,
+				AllowNewPurchase: true,
+				AllowRenew:       true,
+			},
+		},
+	}
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  gw,
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+	})
+
+	inst1 := &staticipdomain.Instance{
+		UserID:             601,
+		OrderID:            6101,
+		OrderNo:            "DJ-OP-BUY-01",
+		ProcurementOrderID: 6201,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		ExternalInstanceID: "ext-op-1",
+		Host:               "op1.example.net",
+		ExitIP:             "198.51.100.211",
+		Port:               "1080",
+		Status:             constants.StaticIPStatusActive,
+		PendingOperationID: 77,
+	}
+	inst2 := &staticipdomain.Instance{
+		UserID:             601,
+		OrderID:            6102,
+		OrderNo:            "DJ-OP-BUY-02",
+		ProcurementOrderID: 6202,
+		ConnectionID:       conn.ID,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		LocalProductID:     prod.ID,
+		LocalSKUID:         sku.ID,
+		ExternalInstanceID: "ext-op-2",
+		Host:               "op2.example.net",
+		ExitIP:             "198.51.100.212",
+		Port:               "1080",
+		Status:             constants.StaticIPStatusActive,
+	}
+	if err := store.UpsertBatch([]*staticipdomain.Instance{inst1, inst2}); err != nil {
+		t.Fatalf("seed instances: %v", err)
+	}
+	if err := db.Model(&staticipdomain.Instance{}).Where("id = ?", inst1.ID).Update("pending_operation_id", 77).Error; err != nil {
+		t.Fatalf("set pending_operation_id: %v", err)
+	}
+
+	userList, total, err := svc.ListUserInstances(601, staticipcontract.InstanceListFilter{Page: 1, PageSize: 20})
+	if err != nil || total != 2 {
+		t.Fatalf("ListUserInstances failed: total=%d err=%v", total, err)
+	}
+	var seenPending uint
+	for _, v := range userList {
+		if v.ID == inst1.ID {
+			seenPending = v.PendingOperationID
+		}
+	}
+	if seenPending != 77 {
+		t.Fatalf("ListUserInstances PendingOperationID=%d, want 77", seenPending)
+	}
+	userDetail, err := svc.GetUserInstance(601, inst1.ID)
+	if err != nil || userDetail == nil || userDetail.PendingOperationID != 77 {
+		t.Fatalf("GetUserInstance PendingOperationID=%+v err=%v", userDetail, err)
+	}
+
+	rawJSON, err := json.Marshal(userDetail)
+	if err != nil || !strings.Contains(string(rawJSON), `"pending_operation_id":77`) {
+		t.Fatalf("UserInstanceView JSON missing pending_operation_id: %s err=%v", string(rawJSON), err)
+	}
+
+	renewOp := &staticipdomain.Operation{
+		UserID:             601,
+		LocalOrderID:       6301,
+		LocalOrderNo:       "DJ-OP-RENEW-BATCH",
+		ProcurementOrderID: 6401,
+		ConnectionID:       conn.ID,
+		ActionType:         constants.ProcurementActionRenew,
+		DurationDays:       30,
+		TargetInstanceIDs:  staticipdomain.UintSlice{inst1.ID, inst2.ID},
+		Status:             constants.StaticIPOperationStatusCompleted,
+	}
+	bwOp := &staticipdomain.Operation{
+		UserID:             601,
+		LocalOrderID:       6302,
+		LocalOrderNo:       "DJ-OP-BW-01",
+		ProcurementOrderID: 6402,
+		ConnectionID:       conn.ID,
+		ActionType:         constants.ProcurementActionChangeBandwidth,
+		TargetInstanceIDs:  staticipdomain.UintSlice{inst1.ID},
+		Status:             constants.StaticIPOperationStatusCompleted,
+	}
+	for _, op := range []*staticipdomain.Operation{renewOp, bwOp} {
+		if err := db.Create(op).Error; err != nil {
+			t.Fatalf("create operation %s: %v", op.LocalOrderNo, err)
+		}
+	}
+
+	byRenewOrder, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{OrderNo: "DJ-OP-RENEW-BATCH"})
+	if err != nil || total != 2 || len(byRenewOrder) != 2 {
+		t.Fatalf("filter by renew order_no want 2 instances, got total=%d len=%d err=%v", total, len(byRenewOrder), err)
+	}
+	byRenewProc, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{ProcurementOrderID: 6401})
+	if err != nil || total != 2 || len(byRenewProc) != 2 {
+		t.Fatalf("filter by renew procurement_order_id want 2 instances, got total=%d len=%d err=%v", total, len(byRenewProc), err)
+	}
+	byBwOrder, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{OrderNo: "DJ-OP-BW-01"})
+	if err != nil || total != 1 || len(byBwOrder) != 1 || byBwOrder[0].ID != inst1.ID {
+		t.Fatalf("filter by change_bandwidth order_no want inst1, got total=%d items=%+v err=%v", total, byBwOrder, err)
+	}
+	byBwProc, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{ProcurementOrderID: 6402})
+	if err != nil || total != 1 || len(byBwProc) != 1 || byBwProc[0].ID != inst1.ID {
+		t.Fatalf("filter by change_bandwidth procurement_order_id want inst1, got total=%d items=%+v err=%v", total, byBwProc, err)
+	}
+	byBuyOrder, total, err := svc.ListAdminInstances(staticipcontract.InstanceListFilter{OrderNo: "DJ-OP-BUY-01"})
+	if err != nil || total != 1 || len(byBuyOrder) != 1 || byBuyOrder[0].ID != inst1.ID {
+		t.Fatalf("filter by initial buy order_no want inst1, got total=%d items=%+v err=%v", total, byBuyOrder, err)
+	}
+}

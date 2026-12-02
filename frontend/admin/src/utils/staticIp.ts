@@ -783,14 +783,16 @@ export const resolveAdminOrderStaticIPOrderNo = (
   procurementOrder?: Partial<AdminProcurementOrder> | null,
 ): string => {
   if (!order) return ''
-  if (isStaticIPProcurementOrder(procurementOrder) || isSingleAdminOrderStaticIP(order)) {
-    return String(order.order_no || '').trim()
-  }
-  if (Array.isArray(order.children)) {
-    const matchedChild = order.children.find((child) => isSingleAdminOrderStaticIP(child) && String(child.order_no || '').trim())
+  if (Array.isArray(order.children) && order.children.length > 0) {
+    const matchedChild = order.children.find(
+      (child) => isSingleAdminOrderStaticIP(child) && String(child.order_no || '').trim(),
+    )
     if (matchedChild?.order_no) {
       return String(matchedChild.order_no).trim()
     }
+  }
+  if (isStaticIPProcurementOrder(procurementOrder) || isSingleAdminOrderStaticIP(order)) {
+    return String(order.order_no || '').trim()
   }
   return String(order.order_no || '').trim()
 }

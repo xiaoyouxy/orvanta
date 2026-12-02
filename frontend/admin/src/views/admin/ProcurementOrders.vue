@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useDebounceFn } from '@vueuse/core'
@@ -486,12 +486,20 @@ const applyRouteQuery = (query: Record<string, unknown>): boolean => {
   return changed
 }
 
+let suppressRouteQueryWatch = false
+
 const clearIdFilter = async () => {
   filters.id = ''
   if (route.query.id !== undefined) {
     const nextQuery = { ...route.query }
     delete nextQuery.id
-    await router.replace({ query: nextQuery })
+    suppressRouteQueryWatch = true
+    try {
+      await router.replace({ query: nextQuery })
+      await nextTick()
+    } finally {
+      suppressRouteQueryWatch = false
+    }
   }
   handleSearch()
 }
@@ -505,7 +513,13 @@ const handleResetFilters = async () => {
   filters.created_from = ''
   filters.created_to = ''
   if (Object.keys(route.query).length > 0) {
-    await router.replace({ query: {} })
+    suppressRouteQueryWatch = true
+    try {
+      await router.replace({ query: {} })
+      await nextTick()
+    } finally {
+      suppressRouteQueryWatch = false
+    }
   }
   fetchOrders(1)
   if (permissions.value.canViewStats) {
@@ -516,6 +530,7 @@ const handleResetFilters = async () => {
 watch(
   () => route.query,
   (nextQuery) => {
+    if (suppressRouteQueryWatch) return
     if (!applyRouteQuery(nextQuery as Record<string, unknown>)) return
     fetchOrders(1)
     if (permissions.value.canViewStats) {
