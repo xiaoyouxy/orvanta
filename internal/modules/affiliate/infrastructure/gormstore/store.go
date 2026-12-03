@@ -558,9 +558,10 @@ func (r *Store) GetProfileStatsBatch(profileIDs []uint) (map[uint]affiliatecontr
 			continue
 		}
 		result[id] = affiliatecontract.ProfileStatsAggregate{
-			PendingCommission:   decimal.Zero,
-			AvailableCommission: decimal.Zero,
-			WithdrawnCommission: decimal.Zero,
+			PendingCommission:     decimal.Zero,
+			AvailableCommission:   decimal.Zero,
+			WithdrawingCommission: decimal.Zero,
+			WithdrawnCommission:   decimal.Zero,
 		}
 	}
 
@@ -581,74 +582,40 @@ func (r *Store) GetProfileStatsBatch(profileIDs []uint) (map[uint]affiliatecontr
 		result[row.AffiliateProfileID] = item
 	}
 
-	var validRows []struct {
-		AffiliateProfileID uint  `gorm:"column:affiliate_profile_id"`
-		Total              int64 `gorm:"column:total"`
-	}
-	if err := r.db.Model(&affiliatedomain.Commission{}).
-		Select("affiliate_profile_id, COUNT(DISTINCT order_id) AS total").
-		Where("affiliate_profile_id IN ? AND status <> ? AND deleted_at IS NULL", profileIDs, constants.AffiliateCommissionStatusRejected).
-		Group("affiliate_profile_id").
-		Scan(&validRows).Error; err != nil {
-		return nil, err
-	}
-	for _, row := range validRows {
-		item := result[row.AffiliateProfileID]
-		item.ValidOrderCount = row.Total
-		result[row.AffiliateProfileID] = item
-	}
-
-	var pendingRows []struct {
+	var commRows []struct {
 		AffiliateProfileID uint            `gorm:"column:affiliate_profile_id"`
-		Total              decimal.Decimal `gorm:"column:total"`
+		ValidOrders        int64           `gorm:"column:valid_orders"`
+		PendingTotal       decimal.Decimal `gorm:"column:pending_total"`
+		AvailableTotal     decimal.Decimal `gorm:"column:available_total"`
+		WithdrawingTotal   decimal.Decimal `gorm:"column:withdrawing_total"`
+		WithdrawnTotal     decimal.Decimal `gorm:"column:withdrawn_total"`
 	}
 	if err := r.db.Model(&affiliatedomain.Commission{}).
-		Select("affiliate_profile_id, COALESCE(SUM(commission_amount), 0) AS total").
-		Where("affiliate_profile_id IN ? AND status = ? AND deleted_at IS NULL", profileIDs, constants.AffiliateCommissionStatusPendingConfirm).
-		Group("affiliate_profile_id").
-		Scan(&pendingRows).Error; err != nil {
-		return nil, err
-	}
-	for _, row := range pendingRows {
-		item := result[row.AffiliateProfileID]
-		item.PendingCommission = row.Total.Round(2)
-		result[row.AffiliateProfileID] = item
-	}
-
-	var availableRows []struct {
-		AffiliateProfileID uint            `gorm:"column:affiliate_profile_id"`
-		Total              decimal.Decimal `gorm:"column:total"`
-	}
-	if err := r.db.Model(&affiliatedomain.Commission{}).
-		Select("affiliate_profile_id, COALESCE(SUM(commission_amount), 0) AS total").
-		Where("affiliate_profile_id IN ? AND status = ? AND withdraw_request_id IS NULL AND deleted_at IS NULL",
-			profileIDs,
+		Select(
+			`affiliate_profile_id,
+			COUNT(DISTINCT CASE WHEN status <> ? THEN order_id END) AS valid_orders,
+			COALESCE(SUM(CASE WHEN status = ? THEN commission_amount ELSE 0 END), 0) AS pending_total,
+			COALESCE(SUM(CASE WHEN status = ? AND withdraw_request_id IS NULL THEN commission_amount ELSE 0 END), 0) AS available_total,
+			COALESCE(SUM(CASE WHEN status = ? AND withdraw_request_id IS NOT NULL THEN commission_amount ELSE 0 END), 0) AS withdrawing_total,
+			COALESCE(SUM(CASE WHEN status = ? THEN commission_amount ELSE 0 END), 0) AS withdrawn_total`,
+			constants.AffiliateCommissionStatusRejected,
+			constants.AffiliateCommissionStatusPendingConfirm,
 			constants.AffiliateCommissionStatusAvailable,
+			constants.AffiliateCommissionStatusAvailable,
+			constants.AffiliateCommissionStatusWithdrawn,
 		).
+		Where("affiliate_profile_id IN ? AND deleted_at IS NULL", profileIDs).
 		Group("affiliate_profile_id").
-		Scan(&availableRows).Error; err != nil {
+		Scan(&commRows).Error; err != nil {
 		return nil, err
 	}
-	for _, row := range availableRows {
+	for _, row := range commRows {
 		item := result[row.AffiliateProfileID]
-		item.AvailableCommission = row.Total.Round(2)
-		result[row.AffiliateProfileID] = item
-	}
-
-	var withdrawnRows []struct {
-		AffiliateProfileID uint            `gorm:"column:affiliate_profile_id"`
-		Total              decimal.Decimal `gorm:"column:total"`
-	}
-	if err := r.db.Model(&affiliatedomain.Commission{}).
-		Select("affiliate_profile_id, COALESCE(SUM(commission_amount), 0) AS total").
-		Where("affiliate_profile_id IN ? AND status = ? AND deleted_at IS NULL", profileIDs, constants.AffiliateCommissionStatusWithdrawn).
-		Group("affiliate_profile_id").
-		Scan(&withdrawnRows).Error; err != nil {
-		return nil, err
-	}
-	for _, row := range withdrawnRows {
-		item := result[row.AffiliateProfileID]
-		item.WithdrawnCommission = row.Total.Round(2)
+		item.ValidOrderCount = row.ValidOrders
+		item.PendingCommission = row.PendingTotal.Round(2)
+		item.AvailableCommission = row.AvailableTotal.Round(2)
+		item.WithdrawingCommission = row.WithdrawingTotal.Round(2)
+		item.WithdrawnCommission = row.WithdrawnTotal.Round(2)
 		result[row.AffiliateProfileID] = item
 	}
 

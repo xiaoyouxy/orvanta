@@ -56,7 +56,7 @@ func TestResolveOrderAffiliateSnapshotPreferLatestVisitorClick(t *testing.T) {
 	createAffiliateTestClick(t, db, profileA.ID, visitorKey, now.Add(-2*time.Hour))
 	createAffiliateTestClick(t, db, profileB.ID, visitorKey, now.Add(-1*time.Hour))
 
-	profileID, code, err := svc.ResolveOrderAffiliateSnapshot(0, profileA.AffiliateCode, visitorKey)
+	profileID, code, err := svc.ResolveOrderAffiliateSnapshot(0, profileA.AffiliateCode, visitorKey, "")
 	if err != nil {
 		t.Fatalf("resolve snapshot failed: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestResolveOrderAffiliateSnapshotFallbackToCodeWhenNoVisitorClick(t *testin
 	promoter := createAffiliateTestUser(t, db, "affiliate-fallback@example.com")
 	profile := createAffiliateTestProfile(t, db, promoter.ID, "AFFF0003", constants.AffiliateProfileStatusActive)
 
-	profileID, code, err := svc.ResolveOrderAffiliateSnapshot(0, profile.AffiliateCode, "visitor-key-not-found")
+	profileID, code, err := svc.ResolveOrderAffiliateSnapshot(0, profile.AffiliateCode, "visitor-key-not-found", "")
 	if err != nil {
 		t.Fatalf("resolve snapshot failed: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestResolveOrderAffiliateSnapshotRejectSelfByVisitorClick(t *testing.T) {
 	profile := createAffiliateTestProfile(t, db, promoter.ID, "AFFS0004", constants.AffiliateProfileStatusActive)
 	createAffiliateTestClick(t, db, profile.ID, "visitor-key-self", time.Now().Add(-10*time.Minute))
 
-	profileID, code, err := svc.ResolveOrderAffiliateSnapshot(promoter.ID, "AFFF9999", "visitor-key-self")
+	profileID, code, err := svc.ResolveOrderAffiliateSnapshot(promoter.ID, "AFFF9999", "visitor-key-self", "")
 	if err != nil {
 		t.Fatalf("resolve snapshot failed: %v", err)
 	}
@@ -1266,5 +1266,181 @@ func TestPR02PostgresConcurrentHandleOrderPaidAndRefund(t *testing.T) {
 		if got.CommissionAmount.String() != "6.00" {
 			t.Fatalf("round %d race detected: CommissionAmount=%s, want 6.00", r, got.CommissionAmount.String())
 		}
+	}
+}
+
+func TestPR03GetProfileStatsBatchPerf(t *testing.T) {
+	if os.Getenv("RUN_AFFILIATE_PERF") != "1" {
+		t.Skip("set RUN_AFFILIATE_PERF=1 to run PR-03 GetProfileStatsBatch perf test")
+	}
+	db, _ := openPostgresTestSchema(t, "pr03_stats_perf")
+	prevDB := gormdb.DB
+	gormdb.DB = db
+	t.Cleanup(func() { gormdb.DB = prevDB })
+	if err := migrations.AutoMigrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	const profileCount = 100
+	const commPerProfile = 100
+	users := make([]userdomain.User, profileCount)
+	for i := 0; i < profileCount; i++ {
+		users[i] = userdomain.User{
+			Email:        fmt.Sprintf("pr03-stats-%03d@example.com", i),
+			PasswordHash: "h",
+			Status:       constants.UserStatusActive,
+		}
+	}
+	if err := db.CreateInBatches(&users, 100).Error; err != nil {
+		t.Fatalf("seed users: %v", err)
+	}
+	profiles := make([]affiliatedomain.Profile, profileCount)
+	profileIDs := make([]uint, profileCount)
+	for i := 0; i < profileCount; i++ {
+		profiles[i] = affiliatedomain.Profile{
+			UserID:        users[i].ID,
+			AffiliateCode: fmt.Sprintf("PR03S%03d", i),
+			Status:        constants.AffiliateProfileStatusActive,
+		}
+	}
+	if err := db.CreateInBatches(&profiles, 100).Error; err != nil {
+		t.Fatalf("seed profiles: %v", err)
+	}
+	for i := range profiles {
+		profileIDs[i] = profiles[i].ID
+	}
+
+	orders := make([]orderdomain.Order, profileCount*commPerProfile)
+	for i := range orders {
+		orders[i] = orderdomain.Order{
+			OrderNo:     fmt.Sprintf("PR03-ORD-%05d", i),
+			Status:      constants.OrderStatusPaid,
+			Currency:    "CNY",
+			TotalAmount: money.FromDecimal(decimal.NewFromInt(100)),
+		}
+	}
+	if err := db.CreateInBatches(&orders, 500).Error; err != nil {
+		t.Fatalf("seed orders: %v", err)
+	}
+	withdraws := make([]affiliatedomain.WithdrawRequest, profileCount)
+	for i := range withdraws {
+		withdraws[i] = affiliatedomain.WithdrawRequest{
+			AffiliateProfileID: profiles[i].ID,
+			Amount:             money.FromDecimal(decimal.NewFromInt(100)),
+			Channel:            "usdt",
+			Account:            "A",
+			Status:             constants.AffiliateWithdrawStatusPendingReview,
+		}
+	}
+	if err := db.CreateInBatches(&withdraws, 100).Error; err != nil {
+		t.Fatalf("seed withdraws: %v", err)
+	}
+
+	commissions := make([]affiliatedomain.Commission, 0, profileCount*commPerProfile)
+	for p := 0; p < profileCount; p++ {
+		for j := 0; j < commPerProfile; j++ {
+			ordIdx := p*commPerProfile + j
+			c := affiliatedomain.Commission{
+				AffiliateProfileID: profiles[p].ID,
+				OrderID:            orders[ordIdx].ID,
+				CommissionType:     constants.AffiliateCommissionTypeOrder,
+				BaseAmount:         money.FromDecimal(decimal.NewFromInt(100)),
+				RatePercent:        money.FromDecimal(decimal.NewFromInt(10)),
+				CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+			}
+			switch j % 5 {
+			case 0:
+				c.Status = constants.AffiliateCommissionStatusPendingConfirm
+			case 1:
+				c.Status = constants.AffiliateCommissionStatusAvailable
+			case 2:
+				c.Status = constants.AffiliateCommissionStatusAvailable
+				wid := withdraws[p].ID
+				c.WithdrawRequestID = &wid
+			case 3:
+				c.Status = constants.AffiliateCommissionStatusWithdrawn
+			default:
+				c.Status = constants.AffiliateCommissionStatusRejected
+			}
+			commissions = append(commissions, c)
+		}
+	}
+	if err := db.CreateInBatches(&commissions, 500).Error; err != nil {
+		t.Fatalf("seed commissions: %v", err)
+	}
+
+	store := affiliategormstore.New(db)
+	if _, err := store.GetProfileStatsBatch(profileIDs); err != nil {
+		t.Fatalf("warmup: %v", err)
+	}
+	durations := make([]time.Duration, 0, 7)
+	for r := 0; r < 7; r++ {
+		start := time.Now()
+		res, err := store.GetProfileStatsBatch(profileIDs)
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("run %d: %v", r, err)
+		}
+		if len(res) != profileCount {
+			t.Fatalf("expected %d stats, got %d", profileCount, len(res))
+		}
+		durations = append(durations, elapsed)
+	}
+	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+	t.Logf("GetProfileStatsBatch (100 profiles, 10000 commissions, 7 runs): median=%v min=%v max=%v",
+		durations[len(durations)/2], durations[0], durations[len(durations)-1])
+	if durations[len(durations)/2] > 50*time.Millisecond {
+		t.Fatalf("GetProfileStatsBatch median %v exceeded 50ms threshold", durations[len(durations)/2])
+	}
+}
+
+func TestPR03GuestSameEmailSelfReferralBlockedAndDashboardFourBuckets(t *testing.T) {
+	svc, db, _ := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(&orderdomain.Order{}, &affiliatedomain.Commission{}, &affiliatedomain.WithdrawRequest{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	promoter := createAffiliateTestUser(t, db, "Partner.Self@Example.com")
+	profile := createAffiliateTestProfile(t, db, promoter.ID, "SELFG001", constants.AffiliateProfileStatusActive)
+	createAffiliateTestClick(t, db, profile.ID, "vk-self-guest", time.Now().Add(-5*time.Minute))
+
+	if pid, code, err := svc.ResolveOrderAffiliateSnapshot(0, profile.AffiliateCode, "vk-self-guest", "partner.self@example.com"); err != nil || pid != nil || code != "" {
+		t.Fatalf("same-email guest click must be blocked, got pid=%v code=%q err=%v", pid, code, err)
+	}
+	if pid, code, err := svc.ResolveOrderAffiliateSnapshot(0, profile.AffiliateCode, "", "PARTNER.SELF@example.com"); err != nil || pid != nil || code != "" {
+		t.Fatalf("same-email guest code must be blocked, got pid=%v code=%q err=%v", pid, code, err)
+	}
+	if pid, code, err := svc.ResolveOrderAffiliateSnapshot(0, profile.AffiliateCode, "", "other-guest@example.com"); err != nil || pid == nil || *pid != profile.ID || code != profile.AffiliateCode {
+		t.Fatalf("other-email guest must succeed, got pid=%v code=%q err=%v", pid, code, err)
+	}
+
+	req := affiliatedomain.WithdrawRequest{
+		AffiliateProfileID: profile.ID,
+		Amount:             money.FromDecimal(decimal.NewFromInt(12)),
+		Channel:            "usdt",
+		Account:            "A",
+		Status:             constants.AffiliateWithdrawStatusPendingReview,
+	}
+	if err := db.Create(&req).Error; err != nil {
+		t.Fatalf("create withdraw: %v", err)
+	}
+	for _, c := range []affiliatedomain.Commission{
+		{AffiliateProfileID: profile.ID, OrderID: 1, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(5)), Status: constants.AffiliateCommissionStatusPendingConfirm},
+		{AffiliateProfileID: profile.ID, OrderID: 2, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(8)), Status: constants.AffiliateCommissionStatusAvailable},
+		{AffiliateProfileID: profile.ID, OrderID: 3, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(12)), Status: constants.AffiliateCommissionStatusAvailable, WithdrawRequestID: &req.ID},
+		{AffiliateProfileID: profile.ID, OrderID: 4, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(20)), Status: constants.AffiliateCommissionStatusWithdrawn},
+	} {
+		if err := db.Create(&c).Error; err != nil {
+			t.Fatalf("seed comm: %v", err)
+		}
+	}
+	dash, err := svc.GetUserDashboard(promoter.ID)
+	if err != nil {
+		t.Fatalf("GetUserDashboard: %v", err)
+	}
+	if dash.PendingCommission.String() != "5.00" ||
+		dash.AvailableCommission.String() != "8.00" ||
+		dash.WithdrawingCommission.String() != "12.00" ||
+		dash.WithdrawnCommission.String() != "20.00" {
+		t.Fatalf("four-bucket dashboard mismatch: %+v", dash)
 	}
 }

@@ -1,12 +1,30 @@
 package presenter
 
 import (
+	"strings"
 	"time"
 
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 
 	"github.com/dujiao-next/internal/shared/money"
 )
+
+// MaskOrderNo masks the middle portion of an order number so promoters can reconcile without seeing plaintext order numbers.
+func MaskOrderNo(orderNo string) string {
+	trimmed := strings.TrimSpace(orderNo)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	n := len(runes)
+	if n <= 2 {
+		return "****"
+	}
+	if n <= 8 {
+		return string(runes[:2]) + "****" + string(runes[n-2:])
+	}
+	return string(runes[:4]) + "****" + string(runes[n-4:])
+}
 
 // Profile 推广用户资料响应
 type Profile struct {
@@ -30,11 +48,16 @@ func NewProfile(p *affiliatedomain.Profile) Profile {
 // Commission 佣金记录响应
 type Commission struct {
 	ID               uint         `json:"id"`
+	OrderNoMasked    string       `json:"order_no_masked,omitempty"`
 	CommissionType   string       `json:"commission_type"`
+	BaseAmount       money.Amount `json:"base_amount"`
+	RatePercent      money.Amount `json:"rate_percent"`
+	RateSource       string       `json:"rate_source,omitempty"`
 	CommissionAmount money.Amount `json:"commission_amount"`
 	Status           string       `json:"status"`
 	ConfirmAt        *time.Time   `json:"confirm_at,omitempty"`
 	AvailableAt      *time.Time   `json:"available_at,omitempty"`
+	InvalidReason    string       `json:"invalid_reason,omitempty"`
 	CreatedAt        time.Time    `json:"created_at"`
 }
 
@@ -42,15 +65,18 @@ type Commission struct {
 func NewCommission(c *affiliatedomain.Commission) Commission {
 	return Commission{
 		ID:               c.ID,
+		OrderNoMasked:    MaskOrderNo(c.Order.OrderNo),
 		CommissionType:   c.CommissionType,
+		BaseAmount:       c.BaseAmount,
+		RatePercent:      c.RatePercent,
+		RateSource:       c.RateSource,
 		CommissionAmount: c.CommissionAmount,
 		Status:           c.Status,
 		ConfirmAt:        c.ConfirmAt,
 		AvailableAt:      c.AvailableAt,
+		InvalidReason:    c.InvalidReason,
 		CreatedAt:        c.CreatedAt,
 	}
-	// 排除：AffiliateProfileID、OrderItemID、BaseAmount、RatePercent、
-	// WithdrawRequestID、InvalidReason、UpdatedAt、关联 Order/AffiliateProfile/WithdrawRequest
 }
 
 // NewCommissionList 批量转换佣金列表

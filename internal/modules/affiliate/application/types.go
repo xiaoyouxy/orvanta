@@ -26,16 +26,17 @@ type WithdrawApplyInput struct {
 
 // Dashboard 推广用户中心数据。
 type Dashboard struct {
-	Opened              bool         `json:"opened"`
-	AffiliateCode       string       `json:"affiliate_code"`
-	Status              string       `json:"status"` // 推广账号状态（active/disabled），停用后推广不再产生佣金
-	PromotionPath       string       `json:"promotion_path"`
-	ClickCount          int64        `json:"click_count"`
-	ValidOrderCount     int64        `json:"valid_order_count"`
-	ConversionRate      float64      `json:"conversion_rate"`
-	PendingCommission   money.Amount `json:"pending_commission"`
-	AvailableCommission money.Amount `json:"available_commission"`
-	WithdrawnCommission money.Amount `json:"withdrawn_commission"`
+	Opened                bool         `json:"opened"`
+	AffiliateCode         string       `json:"affiliate_code"`
+	Status                string       `json:"status"` // 推广账号状态（active/disabled），停用后推广不再产生佣金
+	PromotionPath         string       `json:"promotion_path"`
+	ClickCount            int64        `json:"click_count"`
+	ValidOrderCount       int64        `json:"valid_order_count"`
+	ConversionRate        float64      `json:"conversion_rate"`
+	PendingCommission     money.Amount `json:"pending_commission"`
+	AvailableCommission   money.Amount `json:"available_commission"`
+	WithdrawingCommission money.Amount `json:"withdrawing_commission"`
+	WithdrawnCommission   money.Amount `json:"withdrawn_commission"`
 }
 
 // SKURate 是单个规格对推广员生效的返利比例。
@@ -53,12 +54,13 @@ type ProductRates struct {
 
 // Stats 推广统计数据。
 type Stats struct {
-	ClickCount          int64
-	ValidOrderCount     int64
-	ConversionRate      float64
-	PendingCommission   money.Amount
-	AvailableCommission money.Amount
-	WithdrawnCommission money.Amount
+	ClickCount            int64
+	ValidOrderCount       int64
+	ConversionRate        float64
+	PendingCommission     money.Amount
+	AvailableCommission   money.Amount
+	WithdrawingCommission money.Amount
+	WithdrawnCommission   money.Amount
 }
 
 // AdminUserItem 后台推广用户列表项。

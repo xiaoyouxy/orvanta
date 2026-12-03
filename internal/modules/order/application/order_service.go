@@ -64,7 +64,7 @@ type OrderMemberLevelService interface {
 
 // AffiliateOrderLifecycle 是订单域调用推广返利用例的最小端口。
 type AffiliateOrderLifecycle interface {
-	ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey string) (*uint, string, error)
+	ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey, guestEmail string) (*uint, string, error)
 	HandleOrderPaid(orderID uint) error
 	HandleOrderCanceled(orderID uint, reason string) error
 }
@@ -498,7 +498,7 @@ func (s *OrderService) createOrder(input orderCreateParams) (*orderdomain.Order,
 		affiliateCode = ""
 		affiliateVisitorKey = ""
 	} else if s.affiliateSvc != nil {
-		resolvedID, resolvedCode, resolveErr := s.affiliateSvc.ResolveOrderAffiliateSnapshot(input.UserID, affiliateCode, affiliateVisitorKey)
+		resolvedID, resolvedCode, resolveErr := s.affiliateSvc.ResolveOrderAffiliateSnapshot(input.UserID, affiliateCode, affiliateVisitorKey, input.GuestEmail)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}

@@ -634,6 +634,7 @@
       "conversionDetail": "Clicks {clicks} · Valid Orders {orders}",
       "pendingCommission": "Pending Commission",
       "availableCommission": "Available Commission",
+      "withdrawingCommission": "Withdrawing",
       "withdrawnCommission": "Total Withdrawn",
       "withdrawTitle": "Apply Withdraw",
       "withdrawSubtitle": "Fill amount, channel and account to submit for review",
@@ -652,8 +653,11 @@
       "withdrawEmpty": "No withdraw records",
       "table": {
         "orderNo": "Order No",
+        "baseAmount": "Base Amount",
+        "rate": "Rate",
         "amount": "Commission",
         "status": "Status",
+        "confirmAt": "Confirm At",
         "createdAt": "Created At"
       },
       "withdrawTable": {

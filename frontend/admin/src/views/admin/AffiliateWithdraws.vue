@@ -221,7 +221,15 @@ onMounted(() => {
                 <span class="ml-1 font-mono text-muted-foreground">/ {{ item?.affiliate_profile?.code || '-' }}</span>
               </div>
             </TableCell>
-            <TableCell class="px-6 py-4 font-mono text-xs text-foreground">{{ item.amount || '0.00' }}</TableCell>
+            <TableCell class="px-6 py-4 font-mono text-xs text-foreground">
+              <div>{{ item.amount || '0.00' }}</div>
+              <div
+                v-if="item.has_refund_warning"
+                class="mt-1 inline-flex items-center rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-sans text-[11px] font-medium text-amber-800"
+              >
+                {{ t('admin.affiliatesWithdraws.refundWarning', { amount: item.refund_deduct_warning_amount || '0.00' }) }}
+              </div>
+            </TableCell>
             <TableCell class="min-w-[100px] px-6 py-4 text-xs text-foreground break-words">{{ item.channel || '-' }}</TableCell>
             <TableCell class="min-w-[160px] px-6 py-4 text-xs text-muted-foreground break-all">{{ item.account || '-' }}</TableCell>
             <TableCell class="min-w-[90px] px-6 py-4 text-xs">

@@ -206,6 +206,12 @@ func TestChannelAffiliateOpenAndDashboard(t *testing.T) {
 	if dashboardPayload.Data["affiliate_code"] == "" {
 		t.Fatalf("expected affiliate_code in dashboard response, got=%v", dashboardPayload.Data["affiliate_code"])
 	}
+	if dashboardPayload.Data["status"] != constants.AffiliateProfileStatusActive {
+		t.Fatalf("expected status=active in dashboard response, got=%v", dashboardPayload.Data["status"])
+	}
+	if dashboardPayload.Data["withdrawing_commission"] != "0.00" {
+		t.Fatalf("expected withdrawing_commission=0.00, got=%v", dashboardPayload.Data["withdrawing_commission"])
+	}
 	if dashboardPayload.Data["click_count"] != float64(0) {
 		t.Fatalf("expected click_count=0, got=%v", dashboardPayload.Data["click_count"])
 	}
@@ -307,8 +313,13 @@ func TestChannelAffiliateListsCommissionAndWithdrawRecords(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected commission item map, got=%T", items[0])
 	}
-	if item["order_no"] != "DJ-AFF-001" {
-		t.Fatalf("expected order_no=DJ-AFF-001, got=%v", item["order_no"])
+	if item["order_no_masked"] != "DJ-A****-001" {
+		t.Fatalf("expected masked order_no_masked=DJ-A****-001, got=%v", item["order_no_masked"])
+	}
+	for _, forbidden := range []string{"order_no", "order_id", "affiliate_profile_id", "order_item_id", "withdraw_request_id"} {
+		if _, exists := item[forbidden]; exists {
+			t.Fatalf("channel commission item leaked forbidden field %q: %+v", forbidden, item)
+		}
 	}
 	if item["commission_amount"] != "10.00" {
 		t.Fatalf("expected commission_amount=10.00, got=%v", item["commission_amount"])

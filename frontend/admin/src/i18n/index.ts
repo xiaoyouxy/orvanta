@@ -4228,6 +4228,7 @@ const messages = {
           conversionRate: '转化率',
           pending: '待确认佣金',
           available: '可提现佣金',
+          withdrawing: '提现审核中',
           withdrawn: '已提现佣金',
           status: '状态',
           createdAt: '开通时间',
@@ -4288,6 +4289,7 @@ const messages = {
       affiliatesWithdraws: {
         title: '提现审核',
         empty: '暂无提现申请',
+        refundWarning: '关联订单退款待扣 {amount}',
         filters: {
           keyword: '用户名 / 邮箱 / 联盟ID / 账号',
           profileId: '返利用户ID',
@@ -9513,6 +9515,7 @@ const messages = {
           conversionRate: '轉化率',
           pending: '待確認佣金',
           available: '可提現佣金',
+          withdrawing: '提現審核中',
           withdrawn: '已提現佣金',
           status: '狀態',
           createdAt: '開通時間',
@@ -9573,6 +9576,7 @@ const messages = {
       affiliatesWithdraws: {
         title: '提現審核',
         empty: '暫無提現申請',
+        refundWarning: '關聯訂單退款待扣 {amount}',
         filters: {
           keyword: '用戶名 / 郵箱 / 聯盟ID / 帳號',
           profileId: '返利用戶ID',
@@ -14798,6 +14802,7 @@ const messages = {
           conversionRate: 'Conversion',
           pending: 'Pending Commission',
           available: 'Available Commission',
+          withdrawing: 'Withdrawing',
           withdrawn: 'Withdrawn Commission',
           status: 'Status',
           createdAt: 'Created At',
@@ -14858,6 +14863,7 @@ const messages = {
       affiliatesWithdraws: {
         title: 'Withdraw Reviews',
         empty: 'No withdraw requests',
+        refundWarning: 'Refund pending deduction {amount}',
         filters: {
           keyword: 'User / Email / Affiliate ID / Account',
           profileId: 'Affiliate User ID',

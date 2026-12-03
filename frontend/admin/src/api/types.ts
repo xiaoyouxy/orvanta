@@ -1114,6 +1114,8 @@ export interface AdminAffiliateWithdraw {
   paid_at?: string
   processed_at?: string
   processor?: { username?: string; [key: string]: unknown } | string
+  refund_deduct_warning_amount?: string | number
+  has_refund_warning?: boolean
   created_at: string
   updated_at: string
   affiliate_code?: string

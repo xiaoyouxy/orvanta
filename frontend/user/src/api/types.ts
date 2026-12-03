@@ -178,16 +178,22 @@ export interface AffiliateDashboardData {
     conversion_rate: number
     pending_commission: string
     available_commission: string
+    withdrawing_commission?: string
     withdrawn_commission: string
 }
 
 export interface AffiliateCommissionData {
     id: number
+    order_no_masked?: string
     commission_type: string
+    base_amount?: string
+    rate_percent?: string
+    rate_source?: string
     commission_amount: string
     status: string
     confirm_at?: string
     available_at?: string
+    invalid_reason?: string
     created_at: string
 }
 

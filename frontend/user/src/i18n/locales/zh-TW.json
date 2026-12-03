@@ -634,6 +634,7 @@
       "conversionDetail": "點擊 {clicks} · 有效訂單 {orders}",
       "pendingCommission": "待確認佣金",
       "availableCommission": "可提現佣金",
+      "withdrawingCommission": "提現審核中",
       "withdrawnCommission": "累計提現佣金",
       "withdrawTitle": "申請提現",
       "withdrawSubtitle": "填寫金額、提現渠道與帳號後提交審核",
@@ -652,8 +653,11 @@
       "withdrawEmpty": "暫無提現記錄",
       "table": {
         "orderNo": "訂單號",
+        "baseAmount": "計佣金額",
+        "rate": "比例",
         "amount": "佣金",
         "status": "狀態",
+        "confirmAt": "預計解凍",
         "createdAt": "時間"
       },
       "withdrawTable": {

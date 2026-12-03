@@ -16,10 +16,11 @@ import (
 // GetUserDashboard 获取用户返利中心数据
 func (s *Service) GetUserDashboard(userID uint) (Dashboard, error) {
 	dashboard := Dashboard{
-		Opened:              false,
-		PendingCommission:   money.FromDecimal(decimal.Zero),
-		AvailableCommission: money.FromDecimal(decimal.Zero),
-		WithdrawnCommission: money.FromDecimal(decimal.Zero),
+		Opened:                false,
+		PendingCommission:     money.FromDecimal(decimal.Zero),
+		AvailableCommission:   money.FromDecimal(decimal.Zero),
+		WithdrawingCommission: money.FromDecimal(decimal.Zero),
+		WithdrawnCommission:   money.FromDecimal(decimal.Zero),
 	}
 	if userID == 0 || s.repo == nil {
 		return dashboard, nil
@@ -45,6 +46,7 @@ func (s *Service) GetUserDashboard(userID uint) (Dashboard, error) {
 	dashboard.ConversionRate = stats.ConversionRate
 	dashboard.PendingCommission = stats.PendingCommission
 	dashboard.AvailableCommission = stats.AvailableCommission
+	dashboard.WithdrawingCommission = stats.WithdrawingCommission
 	dashboard.WithdrawnCommission = stats.WithdrawnCommission
 	return dashboard, nil
 }
@@ -169,12 +171,13 @@ func (s *Service) ListAdminUsers(filter AdminProfileListFilter) ([]AdminUserItem
 	for _, row := range rows {
 		agg := statsMap[row.ID]
 		stats := Stats{
-			ClickCount:          agg.ClickCount,
-			ValidOrderCount:     agg.ValidOrderCount,
-			ConversionRate:      calcAffiliateConversion(agg.ValidOrderCount, agg.ClickCount),
-			PendingCommission:   money.FromDecimal(agg.PendingCommission.Round(2)),
-			AvailableCommission: money.FromDecimal(agg.AvailableCommission.Round(2)),
-			WithdrawnCommission: money.FromDecimal(agg.WithdrawnCommission.Round(2)),
+			ClickCount:            agg.ClickCount,
+			ValidOrderCount:       agg.ValidOrderCount,
+			ConversionRate:        calcAffiliateConversion(agg.ValidOrderCount, agg.ClickCount),
+			PendingCommission:     money.FromDecimal(agg.PendingCommission.Round(2)),
+			AvailableCommission:   money.FromDecimal(agg.AvailableCommission.Round(2)),
+			WithdrawingCommission: money.FromDecimal(agg.WithdrawingCommission.Round(2)),
+			WithdrawnCommission:   money.FromDecimal(agg.WithdrawnCommission.Round(2)),
 		}
 		result = append(result, AdminUserItem{
 			Profile: row,
@@ -234,46 +237,26 @@ func (s *Service) ListAdminWithdraws(filter AdminWithdrawListFilter) ([]affiliat
 
 func (s *Service) buildProfileStats(profileID uint) (Stats, error) {
 	stats := Stats{
-		PendingCommission:   money.FromDecimal(decimal.Zero),
-		AvailableCommission: money.FromDecimal(decimal.Zero),
-		WithdrawnCommission: money.FromDecimal(decimal.Zero),
+		PendingCommission:     money.FromDecimal(decimal.Zero),
+		AvailableCommission:   money.FromDecimal(decimal.Zero),
+		WithdrawingCommission: money.FromDecimal(decimal.Zero),
+		WithdrawnCommission:   money.FromDecimal(decimal.Zero),
 	}
 	if profileID == 0 || s.repo == nil {
 		return stats, nil
 	}
-	clickCount, err := s.repo.CountClicksByProfile(profileID)
+	batch, err := s.repo.GetProfileStatsBatch([]uint{profileID})
 	if err != nil {
 		return stats, err
 	}
-	validOrders, err := s.repo.CountValidOrdersByProfile(profileID)
-	if err != nil {
-		return stats, err
-	}
-	pendingAmount, err := s.repo.SumCommissionByProfile(profileID, []string{
-		constants.AffiliateCommissionStatusPendingConfirm,
-	}, false)
-	if err != nil {
-		return stats, err
-	}
-	availableAmount, err := s.repo.SumCommissionByProfile(profileID, []string{
-		constants.AffiliateCommissionStatusAvailable,
-	}, true)
-	if err != nil {
-		return stats, err
-	}
-	withdrawnAmount, err := s.repo.SumCommissionByProfile(profileID, []string{
-		constants.AffiliateCommissionStatusWithdrawn,
-	}, false)
-	if err != nil {
-		return stats, err
-	}
-
-	stats.ClickCount = clickCount
-	stats.ValidOrderCount = validOrders
-	stats.ConversionRate = calcAffiliateConversion(validOrders, clickCount)
-	stats.PendingCommission = money.FromDecimal(pendingAmount)
-	stats.AvailableCommission = money.FromDecimal(availableAmount)
-	stats.WithdrawnCommission = money.FromDecimal(withdrawnAmount)
+	agg := batch[profileID]
+	stats.ClickCount = agg.ClickCount
+	stats.ValidOrderCount = agg.ValidOrderCount
+	stats.ConversionRate = calcAffiliateConversion(agg.ValidOrderCount, agg.ClickCount)
+	stats.PendingCommission = money.FromDecimal(agg.PendingCommission.Round(2))
+	stats.AvailableCommission = money.FromDecimal(agg.AvailableCommission.Round(2))
+	stats.WithdrawingCommission = money.FromDecimal(agg.WithdrawingCommission.Round(2))
+	stats.WithdrawnCommission = money.FromDecimal(agg.WithdrawnCommission.Round(2))
 	return stats, nil
 }
 

@@ -77,11 +77,12 @@ type WithdrawListFilter struct {
 }
 
 type ProfileStatsAggregate struct {
-	ClickCount          int64
-	ValidOrderCount     int64
-	PendingCommission   decimal.Decimal
-	AvailableCommission decimal.Decimal
-	WithdrawnCommission decimal.Decimal
+	ClickCount            int64
+	ValidOrderCount       int64
+	PendingCommission     decimal.Decimal
+	AvailableCommission   decimal.Decimal
+	WithdrawingCommission decimal.Decimal
+	WithdrawnCommission   decimal.Decimal
 }
 
 type Store interface {

@@ -139,7 +139,7 @@ func (s *Service) createCommissionInOrderTx(
 	if profile == nil || strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
 		return nil
 	}
-	if order.UserID > 0 && profile.UserID == order.UserID {
+	if isSelfReferralOrder(order.UserID, order.GuestEmail, profile) {
 		return nil
 	}
 

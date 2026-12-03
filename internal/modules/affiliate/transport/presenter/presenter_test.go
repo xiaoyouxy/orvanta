@@ -42,11 +42,16 @@ func TestCommissionOmitsSensitiveFields(t *testing.T) {
 		ID:                 1,
 		AffiliateProfileID: 5,
 		OrderID:            10,
+		OrderItemID:        ptrUint(22),
+		WithdrawRequestID:  ptrUint(33),
 		CommissionType:     "order",
 		BaseAmount:         newMoney("100.00"),
 		RatePercent:        newMoney("10.00"),
+		RateSource:         "product",
 		CommissionAmount:   newMoney("10.00"),
-		Status:             "available",
+		Status:             "rejected",
+		InvalidReason:      "order_refunded_manual",
+		Order:              affiliatedomain.OrderReference{ID: 10, OrderNo: "DJ202612031234567890"},
 		CreatedAt:          time.Now(),
 	}
 
@@ -54,15 +59,20 @@ func TestCommissionOmitsSensitiveFields(t *testing.T) {
 	data, _ := json.Marshal(resp)
 	jsonStr := string(data)
 
-	sensitiveFields := []string{"affiliate_profile_id", "base_amount", "rate_percent", "invalid_reason"}
+	sensitiveFields := []string{"affiliate_profile_id", "order_id", "order_item_id", "withdraw_request_id", `"order_no":`, "DJ202612031234567890"}
 	for _, field := range sensitiveFields {
-		if strings.Contains(jsonStr, `"`+field+`"`) {
-			t.Errorf("sensitive field %q should not appear", field)
+		if strings.Contains(jsonStr, field) {
+			t.Errorf("sensitive field %q should not appear in %s", field, jsonStr)
 		}
 	}
 
-	if !strings.Contains(jsonStr, `"commission_amount"`) {
-		t.Error("commission_amount should appear")
+	if resp.OrderNoMasked != "DJ20****7890" {
+		t.Errorf("expected masked order no DJ20****7890, got %q", resp.OrderNoMasked)
+	}
+	for _, expected := range []string{`"order_no_masked"`, `"base_amount"`, `"rate_percent"`, `"rate_source"`, `"invalid_reason"`, `"commission_amount"`} {
+		if !strings.Contains(jsonStr, expected) {
+			t.Errorf("expected field %s in %s", expected, jsonStr)
+		}
 	}
 }
 

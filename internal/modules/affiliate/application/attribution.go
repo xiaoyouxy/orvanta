@@ -10,9 +10,10 @@ import (
 )
 
 // ResolveOrderAffiliateSnapshot 解析下单归因快照（最近30天最后一次有效点击优先）
-func (s *Service) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey string) (*uint, string, error) {
+func (s *Service) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey, guestEmail string) (*uint, string, error) {
 	code := affiliatedomain.NormalizeCode(rawCode)
 	visitorKey := strings.TrimSpace(rawVisitorKey)
+	guest := strings.TrimSpace(guestEmail)
 	if s.repo == nil {
 		return nil, "", nil
 	}
@@ -31,7 +32,7 @@ func (s *Service) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitor
 			return nil, "", err
 		}
 		if profile != nil {
-			if userID > 0 && profile.UserID == userID {
+			if isSelfReferralOrder(userID, guest, profile) {
 				return nil, "", nil
 			}
 			profileID := profile.ID
@@ -50,12 +51,29 @@ func (s *Service) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitor
 	if profile == nil || strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
 		return nil, "", nil
 	}
-	if userID > 0 && profile.UserID == userID {
+	if isSelfReferralOrder(userID, guest, profile) {
 		return nil, "", nil
 	}
 
 	profileID := profile.ID
 	return &profileID, profile.AffiliateCode, nil
+}
+
+func isSelfReferralOrder(userID uint, guestEmail string, profile *affiliatedomain.Profile) bool {
+	if profile == nil {
+		return false
+	}
+	if userID > 0 && profile.UserID == userID {
+		return true
+	}
+	if userID == 0 {
+		normalizedGuest := strings.ToLower(strings.TrimSpace(guestEmail))
+		profileEmail := strings.ToLower(strings.TrimSpace(profile.User.Email))
+		if normalizedGuest != "" && profileEmail != "" && normalizedGuest == profileEmail {
+			return true
+		}
+	}
+	return false
 }
 
 // TrackClick 记录推广点击

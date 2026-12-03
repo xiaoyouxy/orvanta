@@ -9,6 +9,7 @@ import (
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 
 	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
+	affiliatepresenter "github.com/dujiao-next/internal/modules/affiliate/transport/presenter"
 	telegramauthapp "github.com/dujiao-next/internal/modules/identity/telegramauth/application"
 	userauthapp "github.com/dujiao-next/internal/modules/identity/userauth/application"
 	settingsintegration "github.com/dujiao-next/internal/modules/settings/schema/integration"
@@ -182,17 +183,19 @@ func (h *ChannelHandler) GetAffiliateDashboard(c *gin.Context) {
 	}
 
 	channelresponse.Success(c, gin.H{
-		"opened":               dashboard.Opened,
-		"affiliate_code":       dashboard.AffiliateCode,
-		"promotion_path":       dashboard.PromotionPath,
-		"click_count":          dashboard.ClickCount,
-		"valid_order_count":    dashboard.ValidOrderCount,
-		"conversion_rate":      dashboard.ConversionRate,
-		"pending_commission":   dashboard.PendingCommission,
-		"available_commission": dashboard.AvailableCommission,
-		"withdrawn_commission": dashboard.WithdrawnCommission,
-		"min_withdraw_amount":  setting.MinWithdrawAmount,
-		"withdraw_channels":    setting.WithdrawChannels,
+		"opened":                 dashboard.Opened,
+		"affiliate_code":         dashboard.AffiliateCode,
+		"status":                 dashboard.Status,
+		"promotion_path":         dashboard.PromotionPath,
+		"click_count":            dashboard.ClickCount,
+		"valid_order_count":      dashboard.ValidOrderCount,
+		"conversion_rate":        dashboard.ConversionRate,
+		"pending_commission":     dashboard.PendingCommission,
+		"available_commission":   dashboard.AvailableCommission,
+		"withdrawing_commission": dashboard.WithdrawingCommission,
+		"withdrawn_commission":   dashboard.WithdrawnCommission,
+		"min_withdraw_amount":    setting.MinWithdrawAmount,
+		"withdraw_channels":      setting.WithdrawChannels,
 	})
 }
 
@@ -216,22 +219,18 @@ func (h *ChannelHandler) ListAffiliateCommissions(c *gin.Context) {
 	items := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, gin.H{
-			"id":                   row.ID,
-			"affiliate_profile_id": row.AffiliateProfileID,
-			"order_id":             row.OrderID,
-			"order_no":             strings.TrimSpace(row.Order.OrderNo),
-			"order_item_id":        channelAffiliateUintValue(row.OrderItemID),
-			"commission_type":      row.CommissionType,
-			"base_amount":          row.BaseAmount,
-			"rate_percent":         row.RatePercent,
-			"commission_amount":    row.CommissionAmount,
-			"status":               row.Status,
-			"confirm_at":           channelAffiliateTimeValue(row.ConfirmAt),
-			"available_at":         channelAffiliateTimeValue(row.AvailableAt),
-			"withdraw_request_id":  channelAffiliateUintValue(row.WithdrawRequestID),
-			"invalid_reason":       row.InvalidReason,
-			"created_at":           row.CreatedAt,
-			"updated_at":           row.UpdatedAt,
+			"id":                row.ID,
+			"order_no_masked":   affiliatepresenter.MaskOrderNo(row.Order.OrderNo),
+			"commission_type":   row.CommissionType,
+			"base_amount":       row.BaseAmount,
+			"rate_percent":      row.RatePercent,
+			"rate_source":       row.RateSource,
+			"commission_amount": row.CommissionAmount,
+			"status":            row.Status,
+			"confirm_at":        channelAffiliateTimeValue(row.ConfirmAt),
+			"available_at":      channelAffiliateTimeValue(row.AvailableAt),
+			"invalid_reason":    row.InvalidReason,
+			"created_at":        row.CreatedAt,
 		})
 	}
 

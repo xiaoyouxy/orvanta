@@ -37,17 +37,23 @@
               {{ t('personalCenter.affiliate.conversionDetail', { clicks: dashboard?.click_count || 0, orders: dashboard?.valid_order_count || 0 }) }}
             </div>
           </div>
+        </div>
+        <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div class="rounded-xl border p-4">
             <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.pendingCommission') }}</div>
-            <div class="mt-2 text-lg font-bold text-foreground">{{ dashboard?.pending_commission || '0.00' }}</div>
+            <div class="mt-2 text-lg font-bold tabular-nums text-foreground">{{ dashboard?.pending_commission || '0.00' }}</div>
           </div>
           <div class="rounded-xl border p-4">
             <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.availableCommission') }}</div>
-            <div class="mt-2 text-lg font-bold text-foreground">{{ dashboard?.available_commission || '0.00' }}</div>
+            <div class="mt-2 text-lg font-bold tabular-nums text-foreground">{{ dashboard?.available_commission || '0.00' }}</div>
+          </div>
+          <div class="rounded-xl border p-4">
+            <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.withdrawingCommission') }}</div>
+            <div class="mt-2 text-lg font-bold tabular-nums text-foreground">{{ dashboard?.withdrawing_commission || '0.00' }}</div>
           </div>
           <div class="rounded-xl border p-4">
             <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.withdrawnCommission') }}</div>
-            <div class="mt-2 text-lg font-bold text-foreground">{{ dashboard?.withdrawn_commission || '0.00' }}</div>
+            <div class="mt-2 text-lg font-bold tabular-nums text-foreground">{{ dashboard?.withdrawn_commission || '0.00' }}</div>
           </div>
         </div>
       </template>
@@ -121,25 +127,34 @@
       <div v-else-if="commissions.length === 0" class="rounded-xl border border-dashed px-4 py-6 text-sm text-muted-foreground">
         {{ t('personalCenter.affiliate.commissionEmpty') }}
       </div>
-      <div v-else class="overflow-x-auto rounded-xl border">
+      <div v-else tabindex="0" role="region" :aria-label="t('personalCenter.affiliate.commissionTitle')" class="overflow-x-auto rounded-xl border">
         <Table>
           <TableHeader>
             <TableRow class="bg-muted/50">
               <TableHead class="px-4">{{ t('personalCenter.affiliate.table.orderNo') }}</TableHead>
+              <TableHead class="px-4">{{ t('personalCenter.affiliate.table.baseAmount') }}</TableHead>
+              <TableHead class="px-4">{{ t('personalCenter.affiliate.table.rate') }}</TableHead>
               <TableHead class="px-4">{{ t('personalCenter.affiliate.table.amount') }}</TableHead>
               <TableHead class="px-4">{{ t('personalCenter.affiliate.table.status') }}</TableHead>
+              <TableHead class="px-4">{{ t('personalCenter.affiliate.table.confirmAt') }}</TableHead>
               <TableHead class="px-4">{{ t('personalCenter.affiliate.table.createdAt') }}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             <TableRow v-for="item in commissions" :key="item.id">
-              <TableCell class="px-4 tabular-nums text-xs text-foreground">-</TableCell>
-              <TableCell class="px-4 tabular-nums text-xs text-foreground">{{ item.commission_amount }}</TableCell>
+              <TableCell class="px-4 font-mono tabular-nums text-xs text-foreground">{{ item.order_no_masked || '-' }}</TableCell>
+              <TableCell class="px-4 tabular-nums text-xs text-foreground">{{ item.base_amount || '-' }}</TableCell>
+              <TableCell class="px-4 tabular-nums text-xs text-foreground">{{ item.rate_percent ? `${item.rate_percent}%` : '-' }}</TableCell>
+              <TableCell class="px-4 tabular-nums text-xs font-medium text-foreground">{{ item.commission_amount }}</TableCell>
               <TableCell class="px-4">
-                <Badge :variant="commissionStatusVariant(item.status)" size="sm">
-                  {{ commissionStatusLabel(item.status) }}
-                </Badge>
+                <div class="flex flex-col items-start gap-1">
+                  <Badge :variant="commissionStatusVariant(item.status)" size="sm">
+                    {{ commissionStatusLabel(item.status) }}
+                  </Badge>
+                  <span v-if="item.invalid_reason" class="text-[11px] text-muted-foreground">{{ item.invalid_reason }}</span>
+                </div>
               </TableCell>
+              <TableCell class="px-4 text-xs text-muted-foreground">{{ formatDate(item.confirm_at) }}</TableCell>
               <TableCell class="px-4 text-xs text-muted-foreground">{{ formatDate(item.created_at) }}</TableCell>
             </TableRow>
           </TableBody>
