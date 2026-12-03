@@ -1069,6 +1069,10 @@ export interface AdminAffiliateUser {
   user_id: number
   code: string
   status: string
+  commission_rate_percent?: string | null
+  commission_cap_amount?: string | null
+  order_commission_cap_amount?: string | null
+  rate_note?: string
   total_earnings: number
   pending_earnings: number
   confirmed_earnings: number
@@ -1078,6 +1082,13 @@ export interface AdminAffiliateUser {
   updated_at: string
   user_email?: string
   user_display_name?: string
+}
+
+export interface AdminAffiliateUserConfigPayload {
+  commission_rate_percent?: string | number | null
+  commission_cap_amount?: string | number | null
+  order_commission_cap_amount?: string | number | null
+  rate_note?: string | null
 }
 
 export interface AdminAffiliateCommission {

@@ -180,6 +180,10 @@ export interface AffiliateDashboardData {
     available_commission: string
     withdrawing_commission?: string
     withdrawn_commission: string
+    commission_rate_percent?: string | null
+    commission_cap_amount?: string | null
+    order_commission_cap_amount?: string | null
+    used_commission_quota?: string
 }
 
 export interface AffiliateCommissionData {

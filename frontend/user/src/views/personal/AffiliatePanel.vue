@@ -56,6 +56,37 @@
             <div class="mt-2 text-lg font-bold tabular-nums text-foreground">{{ dashboard?.withdrawn_commission || '0.00' }}</div>
           </div>
         </div>
+        <div v-if="hasExclusiveConfig" class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div v-if="dashboard?.commission_rate_percent != null" class="rounded-xl border border-primary/20 bg-primary/5 p-4">
+            <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.exclusiveRate') }}</div>
+            <div class="mt-2 text-lg font-bold tabular-nums text-foreground">{{ dashboard.commission_rate_percent }}%</div>
+            <div class="mt-1 text-xs text-muted-foreground">{{ t('personalCenter.affiliate.exclusiveRateHint') }}</div>
+          </div>
+          <div v-if="dashboard?.order_commission_cap_amount != null" class="rounded-xl border p-4">
+            <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.orderCommissionCap') }}</div>
+            <div class="mt-2 text-lg font-bold tabular-nums text-foreground">{{ dashboard.order_commission_cap_amount }}</div>
+          </div>
+          <div v-if="dashboard?.commission_cap_amount != null" class="rounded-xl border p-4">
+            <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.cumulativeQuota') }}</div>
+            <div class="mt-2 text-sm font-semibold tabular-nums text-foreground">
+              {{
+                t('personalCenter.affiliate.cumulativeQuotaProgress', {
+                  used: dashboard.used_commission_quota || '0.00',
+                  cap: dashboard.commission_cap_amount,
+                })
+              }}
+            </div>
+            <div
+              class="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
+              role="progressbar"
+              :aria-valuenow="quotaProgressPercent"
+              aria-valuemin="0"
+              aria-valuemax="100"
+            >
+              <div class="h-full rounded-full bg-primary transition-all" :style="{ width: `${quotaProgressPercent}%` }"></div>
+            </div>
+          </div>
+        </div>
       </template>
 
       <div v-else class="rounded-xl border border-dashed p-5">
@@ -298,6 +329,19 @@ const conversionRateText = computed(() => {
   const value = Number(dashboard.value?.conversion_rate || 0)
   if (!Number.isFinite(value)) return '0.00%'
   return `${value.toFixed(2)}%`
+})
+
+const hasExclusiveConfig = computed(() => {
+  const d = dashboard.value
+  if (!d) return false
+  return d.commission_rate_percent != null || d.order_commission_cap_amount != null || d.commission_cap_amount != null
+})
+
+const quotaProgressPercent = computed(() => {
+  const cap = Number(dashboard.value?.commission_cap_amount || 0)
+  const used = Number(dashboard.value?.used_commission_quota || 0)
+  if (!Number.isFinite(cap) || cap <= 0 || !Number.isFinite(used) || used <= 0) return 0
+  return Math.min(100, Math.round((used / cap) * 100))
 })
 
 const formatDate = (raw?: string) => {

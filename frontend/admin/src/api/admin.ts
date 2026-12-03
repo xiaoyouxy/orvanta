@@ -13,6 +13,7 @@ import type {
   AdminPost,
   AdminPaymentChannel,
   AdminUser,
+  AdminAffiliateUserConfigPayload,
   AdminSiteConnection,
   AdminProcurementListParams,
   AdminStaticIPBindSKUPayload,
@@ -491,6 +492,10 @@ export const adminAPI = {
     api.patch(`/admin/affiliates/users/${id}/status`, data),
   batchUpdateAffiliateUserStatus: (data: { profile_ids: number[]; status: string }) =>
     api.patch('/admin/affiliates/users/batch-status', data),
+  updateAffiliateUserConfig: (id: number, data: AdminAffiliateUserConfigPayload) =>
+    api.patch(`/admin/affiliates/users/${id}/config`, data),
+  batchUpdateAffiliateUserConfig: (data: AdminAffiliateUserConfigPayload & { profile_ids: number[] }) =>
+    api.patch('/admin/affiliates/users/batch-config', data),
   getAffiliateCommissions: (params?: Record<string, unknown>) => api.get('/admin/affiliates/commissions', { params }),
   getAffiliateWithdraws: (params?: Record<string, unknown>) => api.get('/admin/affiliates/withdraws', { params }),
   rejectAffiliateWithdraw: (id: number, data: { reason?: string }) => api.post(`/admin/affiliates/withdraws/${id}/reject`, data),
