@@ -14,6 +14,13 @@ import (
 
 // ListRoutes lists configured SKU routes enriched with product line, SKU, and connection metadata.
 func (s *Service) ListRoutes(filter contract.RouteListFilter) ([]contract.RouteAdminView, int64, error) {
+	if rawCountry := strings.TrimSpace(filter.CountryCode); rawCountry != "" {
+		normalized := s.geo.NormalizeCountryCode(rawCountry, "")
+		if normalized == "" {
+			return []contract.RouteAdminView{}, 0, nil
+		}
+		filter.CountryCode = normalized
+	}
 	routes, total, err := s.repo.ListRoutes(filter)
 	if err != nil {
 		return nil, 0, err
@@ -67,16 +74,23 @@ func (s *Service) ListRoutes(filter contract.RouteListFilter) ([]contract.RouteA
 	views := make([]contract.RouteAdminView, 0, len(routes))
 	for _, r := range routes {
 		view := contract.RouteAdminView{SKURoute: r}
+		var skuPtr *productdomain.ProductSKU
+		var linePtr *domain.ProductLine
 		if sku, ok := skuByID[r.LocalSKUID]; ok {
+			skuCopy := sku
+			skuPtr = &skuCopy
 			view.LocalProductID = sku.ProductID
 			view.SKUCode = sku.SKUCode
 			view.LocalPrice = sku.PriceAmount
 			view.PricingMode = resolveSKUPricingMode(sku)
 			if line, hasLine := lineByProductID[sku.ProductID]; hasLine {
+				lineCopy := line
+				linePtr = &lineCopy
 				view.ProductLineID = line.ID
 				view.ProductLineCode = line.Code
 			}
 		}
+		view.SpecDisplay, view.DurationDays = buildSpecDisplay(s.geo, linePtr, skuPtr, r.ProviderSpecJSON, r.RenewSpecKey)
 		if conn, ok := connByID[r.ConnectionID]; ok {
 			view.ConnectionName = conn.Name
 			view.ProviderName = conn.Protocol

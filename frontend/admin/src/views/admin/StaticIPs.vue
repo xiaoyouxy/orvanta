@@ -44,9 +44,13 @@ import {
   formatStaticIPConnectionString,
   formatStaticIPEndpoint,
   formatStaticIPRegion,
+  formatStaticIPSpecSummary,
+  getStaticIPCountryName,
+  getStaticIPProxyTypeLabelKey,
   getStaticIPStatusMeta,
   isStaticProxyProtocol,
   parseStaticIPsRouteQuery,
+  resolveStaticIPCountryCodeInput,
   resolveStaticIPViewPermissions,
   type StaticIPRenewPlanDraft,
 } from '@/utils/staticIp'
@@ -63,7 +67,7 @@ const DETAIL_BOOLEAN_CAPABILITY_ITEMS = [
   { key: 'supports_custom_password', labelKey: 'staticIps.capabilities.supports_custom_password' },
 ] as const
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const authStore = useAdminAuthStore()
@@ -159,7 +163,9 @@ const fetchInstances = async (page = 1) => {
     if (filters.user_id) params.user_id = Number(filters.user_id)
     if (filters.user_email.trim()) params.user_email = filters.user_email.trim()
     if (filters.upstream_order_no.trim()) params.upstream_order_no = filters.upstream_order_no.trim()
-    if (filters.country_code.trim()) params.country_code = filters.country_code.trim().toUpperCase()
+    if (filters.country_code.trim()) {
+      params.country_code = resolveStaticIPCountryCodeInput(filters.country_code, locale.value)
+    }
     if (filters.exit_ip.trim()) params.exit_ip = filters.exit_ip.trim()
     if (filters.keyword.trim()) params.keyword = filters.keyword.trim()
 
@@ -453,6 +459,33 @@ const openDetailDialog = (item: AdminStaticIPInstance) => {
 const detailConnectionString = computed(() =>
   detailInstance.value ? formatStaticIPConnectionString(detailInstance.value) : '-',
 )
+
+const formatInstanceRegion = (item: AdminStaticIPInstance) =>
+  formatStaticIPRegion(item, {
+    locale: locale.value,
+    randomCityLabel: t('staticIpSupply.common.randomCity'),
+  })
+
+const formatInstanceProxyType = (proxyType?: string) => {
+  const labelKey = getStaticIPProxyTypeLabelKey(proxyType)
+  if (labelKey) return t(labelKey)
+  return proxyType || ''
+}
+
+const formatDetailSpecSummary = (item: AdminStaticIPInstance) =>
+  formatStaticIPSpecSummary(
+    {
+      spec_key: item.spec_key,
+      country_code: item.country_code,
+      city_code: item.city_code,
+      bandwidth_mbps: item.mbps,
+    },
+    {
+      locale: locale.value,
+      randomCityLabel: t('staticIpSupply.common.randomCity'),
+      includeDuration: false,
+    },
+  )
 
 const showBindingDialog = ref(false)
 const loadingProducts = ref(false)
@@ -884,7 +917,7 @@ const fillRenewPlansFromPackages = () => {
   if (catalogPackages.value.length === 0) return
   renewPlanDrafts.value = catalogPackages.value.map((pkg, index) => ({
     provider_plan_id: pkg.id,
-    name: pkg.name || `${pkg.duration_days}d`,
+    name: pkg.name || t('staticIps.durationDays', { days: pkg.duration_days }),
     duration_days: pkg.duration_days > 0 ? pkg.duration_days : 30,
     upstream_price: bindingForm.upstream_price || '',
     upstream_currency: 'USD',
@@ -1124,7 +1157,7 @@ onMounted(async () => {
           list="static-ip-country-code-options"
           class="h-9"
           autocorrect="off"
-          autocapitalize="characters"
+          autocapitalize="none"
           spellcheck="false"
           enterkeyhint="search"
           data-testid="static-ip-filter-country-code"
@@ -1163,7 +1196,12 @@ onMounted(async () => {
         </div>
       </form>
       <datalist id="static-ip-country-code-options">
-        <option v-for="code in COUNTRY_CODE_OPTIONS" :key="code" :value="code" />
+        <option
+          v-for="code in COUNTRY_CODE_OPTIONS"
+          :key="code"
+          :value="code"
+          :label="`${getStaticIPCountryName(code, '', locale)} (${code})`"
+        />
       </datalist>
       <div
         v-if="filters.procurement_order_id || filters.order_id || filters.user_id"
@@ -1308,9 +1346,9 @@ onMounted(async () => {
               </div>
             </TableCell>
             <TableCell class="px-4 py-3">
-              <div class="text-sm text-foreground">{{ formatStaticIPRegion(item) }}</div>
-              <div v-if="item.proxy_type" class="mt-0.5 text-xs text-muted-foreground">
-                {{ item.proxy_type }}
+              <div class="text-sm text-foreground">{{ formatInstanceRegion(item) }}</div>
+              <div v-if="item.proxy_type" class="mt-0.5 text-xs text-muted-foreground" :title="item.proxy_type">
+                {{ formatInstanceProxyType(item.proxy_type) }}
               </div>
             </TableCell>
             <TableCell class="px-4 py-3 text-xs">
@@ -1556,13 +1594,23 @@ onMounted(async () => {
             </div>
             <div class="rounded-lg border border-border p-3">
               <div class="text-xs text-muted-foreground">{{ t('staticIps.detailDialog.specKey') }}</div>
-              <div class="mt-1 break-all font-mono text-xs text-foreground">{{ detailInstance.spec_key || '-' }}</div>
+              <div
+                v-if="detailInstance.spec_key || detailInstance.country_code"
+                class="mt-1 text-xs font-medium text-foreground"
+              >
+                {{ formatDetailSpecSummary(detailInstance) }}
+              </div>
+              <div class="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
+                {{ detailInstance.spec_key || '-' }}
+              </div>
             </div>
             <div class="rounded-lg border border-border p-3">
               <div class="text-xs text-muted-foreground">{{ t('staticIps.detailDialog.region') }}</div>
               <div class="mt-1 text-xs text-foreground">
-                {{ formatStaticIPRegion(detailInstance) }}
-                <span v-if="detailInstance.proxy_type" class="ml-1 text-muted-foreground">({{ detailInstance.proxy_type }})</span>
+                {{ formatInstanceRegion(detailInstance) }}
+                <span v-if="detailInstance.proxy_type" class="ml-1 text-muted-foreground" :title="detailInstance.proxy_type">
+                  ({{ formatInstanceProxyType(detailInstance.proxy_type) }})
+                </span>
               </div>
             </div>
             <div class="rounded-lg border border-border p-3">
@@ -1643,7 +1691,7 @@ onMounted(async () => {
               >
                 <div>
                   <span class="font-medium text-foreground">{{ plan.name }}</span>
-                  <span class="ml-2 font-mono text-muted-foreground">({{ plan.provider_plan_id }} · {{ plan.duration_days }}d)</span>
+                  <span class="ml-2 font-mono text-muted-foreground">({{ plan.provider_plan_id }} · {{ t('staticIps.durationDays', { days: plan.duration_days }) }})</span>
                 </div>
                 <div class="flex items-center gap-3">
                   <span class="text-muted-foreground">
@@ -1885,7 +1933,7 @@ onMounted(async () => {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem v-for="pkg in catalogPackages" :key="pkg.id" :value="pkg.id">
-                      {{ pkg.name }} ({{ pkg.duration_days }}d · {{ pkg.id }})
+                      {{ pkg.name }} ({{ t('staticIps.durationDays', { days: pkg.duration_days }) }} · {{ pkg.id }})
                     </SelectItem>
                   </SelectContent>
                 </Select>

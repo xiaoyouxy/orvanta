@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -187,4 +188,121 @@ func BuildSKUCode(countryCode, cityCode string, bandwidthMbps, durationDays int)
 		return fmt.Sprintf("%s-%s-%dM-%dD", country, city, bandwidthMbps, durationDays)
 	}
 	return fmt.Sprintf("%s-%s-%dD", country, city, durationDays)
+}
+
+// ParsedSpecKey holds structured fields extracted from a 4-segment supply spec key or legacy 6-segment spec key.
+type ParsedSpecKey struct {
+	LineCode      string
+	CountryCode   string
+	CityCode      string
+	BandwidthMbps int
+	Valid         bool
+}
+
+// ParseSpecKey parses 4-segment (`{line_code}:{country}:{city}:{bw}m`) and legacy 6-segment
+// (`{proxy_type}:{area_code}:{country_code}:{city_code}:{native_type}:{mbps}`) renewal spec keys.
+func ParseSpecKey(raw string) ParsedSpecKey {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ParsedSpecKey{}
+	}
+	parts := strings.Split(trimmed, ":")
+	switch len(parts) {
+	case 4:
+		lineCode := strings.ToLower(strings.TrimSpace(parts[0]))
+		countryCode := strings.ToUpper(strings.TrimSpace(parts[1]))
+		cityCode := strings.ToUpper(strings.TrimSpace(parts[2]))
+		bw, ok := parseBandwidthToken(parts[3])
+		if lineCode == "" || countryCode == "" || !ok {
+			return ParsedSpecKey{}
+		}
+		return ParsedSpecKey{
+			LineCode:      lineCode,
+			CountryCode:   countryCode,
+			CityCode:      cityCode,
+			BandwidthMbps: bw,
+			Valid:         true,
+		}
+	case 6:
+		countryCode := strings.ToUpper(strings.TrimSpace(parts[2]))
+		cityCode := strings.ToUpper(strings.TrimSpace(parts[3]))
+		bw, ok := parseBandwidthToken(parts[5])
+		if countryCode == "" || !ok {
+			return ParsedSpecKey{}
+		}
+		return ParsedSpecKey{
+			CountryCode:   countryCode,
+			CityCode:      cityCode,
+			BandwidthMbps: bw,
+			Valid:         true,
+		}
+	default:
+		return ParsedSpecKey{}
+	}
+}
+
+// ParseSKUCode parses `{COUNTRY}-{CITY}-{BW}M-{DAYS}D` and `{COUNTRY}-{CITY}-{DAYS}D` local SKU codes.
+func ParseSKUCode(raw string) (countryCode, cityCode string, bandwidthMbps, durationDays int, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", 0, 0, false
+	}
+	parts := strings.Split(trimmed, "-")
+	switch len(parts) {
+	case 4:
+		country := strings.ToUpper(strings.TrimSpace(parts[0]))
+		city := strings.ToUpper(strings.TrimSpace(parts[1]))
+		bwToken := strings.ToUpper(strings.TrimSpace(parts[2]))
+		daysToken := strings.ToUpper(strings.TrimSpace(parts[3]))
+		if country == "" || city == "" || !strings.HasSuffix(bwToken, "M") || !strings.HasSuffix(daysToken, "D") {
+			return "", "", 0, 0, false
+		}
+		bw, bwOK := parseNonNegativeDigits(strings.TrimSuffix(bwToken, "M"))
+		days, daysOK := parseNonNegativeDigits(strings.TrimSuffix(daysToken, "D"))
+		if !bwOK || !daysOK || days <= 0 {
+			return "", "", 0, 0, false
+		}
+		return country, city, bw, days, true
+	case 3:
+		country := strings.ToUpper(strings.TrimSpace(parts[0]))
+		city := strings.ToUpper(strings.TrimSpace(parts[1]))
+		daysToken := strings.ToUpper(strings.TrimSpace(parts[2]))
+		if country == "" || city == "" || !strings.HasSuffix(daysToken, "D") {
+			return "", "", 0, 0, false
+		}
+		days, daysOK := parseNonNegativeDigits(strings.TrimSuffix(daysToken, "D"))
+		if !daysOK || days <= 0 {
+			return "", "", 0, 0, false
+		}
+		return country, city, 0, days, true
+	default:
+		return "", "", 0, 0, false
+	}
+}
+
+func parseBandwidthToken(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	if last := s[len(s)-1]; last == 'm' || last == 'M' {
+		s = s[:len(s)-1]
+	}
+	return parseNonNegativeDigits(s)
+}
+
+func parseNonNegativeDigits(raw string) (int, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, false
+		}
+	}
+	val, err := strconv.Atoi(raw)
+	if err != nil || val < 0 {
+		return 0, false
+	}
+	return val, true
 }

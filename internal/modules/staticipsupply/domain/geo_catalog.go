@@ -136,6 +136,54 @@ func (g *GeoCatalog) Regions() []RegionInfo {
 	return out
 }
 
+// Countries returns a defensive copy of all standard countries ordered by sort order.
+func (g *GeoCatalog) Countries() []CountryInfo {
+	if g == nil {
+		return []CountryInfo{}
+	}
+	out := make([]CountryInfo, 0, len(g.countries))
+	for _, c := range g.countries {
+		copied := CountryInfo{
+			Code:       strings.ToUpper(strings.TrimSpace(c.Code)),
+			RegionCode: strings.ToUpper(strings.TrimSpace(c.RegionCode)),
+			SortOrder:  c.SortOrder,
+			Name:       cloneJSONMap(c.Name),
+			Cities:     make([]CityInfo, 0, len(c.Cities)),
+		}
+		if len(c.Aliases) > 0 {
+			copied.Aliases = make([]string, len(c.Aliases))
+			copy(copied.Aliases, c.Aliases)
+		}
+		for _, city := range c.Cities {
+			cityCopy := CityInfo{
+				Code:      strings.ToUpper(strings.TrimSpace(city.Code)),
+				SortOrder: city.SortOrder,
+				Name:      cloneJSONMap(city.Name),
+			}
+			if len(city.Aliases) > 0 {
+				cityCopy.Aliases = make([]string, len(city.Aliases))
+				copy(cityCopy.Aliases, city.Aliases)
+			}
+			copied.Cities = append(copied.Cities, cityCopy)
+		}
+		out = append(out, copied)
+	}
+	return out
+}
+
+// LookupCountryCode resolves an exact country code, alias, or localized name to its canonical ISO-3166 alpha-2 code.
+func (g *GeoCatalog) LookupCountryCode(raw string) (string, bool) {
+	if g == nil {
+		return "", false
+	}
+	tok := normalizeGeoToken(raw)
+	if tok == "" {
+		return "", false
+	}
+	canonical, ok := g.countryAlias[tok]
+	return canonical, ok
+}
+
 // Region looks up a region by canonical code.
 func (g *GeoCatalog) Region(code string) (RegionInfo, bool) {
 	r, ok := g.regionByCode[strings.ToUpper(strings.TrimSpace(code))]

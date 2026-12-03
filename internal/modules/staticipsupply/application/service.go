@@ -87,6 +87,11 @@ func (s *Service) GeoCatalog() *domain.GeoCatalog {
 	return s.geo
 }
 
+// ListCatalogCountries returns all standard geographic catalog countries and cities for admin selectors.
+func (s *Service) ListCatalogCountries() []contract.CatalogCountryOption {
+	return buildCatalogCountryOptions(s.geo)
+}
+
 func (s *Service) now() time.Time {
 	return s.nowFn().UTC()
 }
@@ -103,6 +108,21 @@ func (s *Service) resolveSiteCurrency() string {
 
 // ListSupplyRenewPlans lists supply-managed renew plans (local_sku_id = 0) enriched with product line and connection metadata.
 func (s *Service) ListSupplyRenewPlans(filter contract.SupplyRenewPlanListFilter) ([]contract.SupplyRenewPlanAdminView, int64, error) {
+	if rawCountry := strings.TrimSpace(filter.CountryCode); rawCountry != "" {
+		normalized := s.geo.NormalizeCountryCode(rawCountry, "")
+		if normalized == "" {
+			return []contract.SupplyRenewPlanAdminView{}, 0, nil
+		}
+		filter.CountryCode = normalized
+	}
+	if filter.CountryCode == "" {
+		if rawSpec := strings.TrimSpace(filter.SpecKey); rawSpec != "" && !strings.Contains(rawSpec, ":") {
+			if cc, ok := s.geo.LookupCountryCode(rawSpec); ok {
+				filter.CountryCode = cc
+				filter.SpecKey = ""
+			}
+		}
+	}
 	plans, total, err := s.repo.ListSupplyRenewPlans(filter)
 	if err != nil {
 		return nil, 0, err
@@ -396,15 +416,21 @@ func (s *Service) enrichSupplyRenewPlanViews(plans []contract.SupplyRenewPlan) (
 	views := make([]contract.SupplyRenewPlanAdminView, 0, len(plans))
 	for _, p := range plans {
 		view := contract.SupplyRenewPlanAdminView{SupplyRenewPlan: p}
+		var linePtr *domain.ProductLine
 		if line, ok := lineByProductID[p.LocalProductID]; ok {
+			lineCopy := line
+			linePtr = &lineCopy
 			view.ProductLineID = line.ID
 			view.ProductLineCode = line.Code
 		} else if idx := strings.IndexByte(p.SpecKey, ':'); idx > 0 {
 			if line, ok := lineByCode[strings.ToLower(strings.TrimSpace(p.SpecKey[:idx]))]; ok {
+				lineCopy := line
+				linePtr = &lineCopy
 				view.ProductLineID = line.ID
 				view.ProductLineCode = line.Code
 			}
 		}
+		view.SpecDisplay, _ = buildSpecDisplay(s.geo, linePtr, nil, nil, p.SpecKey)
 		if conn, ok := connByID[p.ConnectionID]; ok {
 			view.ConnectionName = conn.Name
 			view.ProviderName = conn.Protocol

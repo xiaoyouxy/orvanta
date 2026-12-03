@@ -33,7 +33,33 @@ export interface UpdateStaticIPProductLinePayload {
   sort_order?: number
 }
 
-export interface StaticIPRouteAdminView {
+export interface StaticIPCatalogCityOption {
+  code: string
+  name: Record<string, string>
+}
+
+export interface StaticIPCatalogCountryOption {
+  code: string
+  region_code: string
+  name: Record<string, string>
+  cities?: StaticIPCatalogCityOption[]
+}
+
+export interface StaticIPHotCountriesResponse {
+  countries: string[]
+  catalog_countries?: StaticIPCatalogCountryOption[]
+}
+
+export interface StaticIPSpecDisplay {
+  product_line_name?: Record<string, string>
+  country_code?: string
+  country_name?: Record<string, string>
+  city_code?: string
+  city_name?: Record<string, string>
+  bandwidth_mbps?: number
+}
+
+export interface StaticIPRouteAdminView extends StaticIPSpecDisplay {
   id: number
   local_sku_id: number
   connection_id: number
@@ -55,6 +81,7 @@ export interface StaticIPRouteAdminView {
   product_line_code?: string
   local_product_id: number
   sku_code?: string
+  duration_days?: number
   local_price: string
   pricing_mode: string
   connection_name?: string
@@ -96,7 +123,7 @@ export interface SyncStaticIPOffersResult {
   skipped_renew_plans: number
 }
 
-export interface StaticIPSupplyRenewPlanView {
+export interface StaticIPSupplyRenewPlanView extends StaticIPSpecDisplay {
   id: number
   connection_id: number
   local_product_id: number
@@ -166,13 +193,14 @@ export interface StaticIPRepriceRenewPlanItem {
   price_changed: boolean
 }
 
-export interface StaticIPRepricePrimaryItem {
+export interface StaticIPRepricePrimaryItem extends StaticIPSpecDisplay {
   route_id: number
   local_sku_id: number
   local_product_id: number
   product_line_id: number
   product_line_code: string
   sku_code: string
+  duration_days?: number
   renew_spec_key: string
   priority: number
   upstream_price: string
@@ -187,13 +215,14 @@ export interface StaticIPRepricePrimaryItem {
   renew_plans: StaticIPRepriceRenewPlanItem[]
 }
 
-export interface StaticIPRepriceBackupMarginItem {
+export interface StaticIPRepriceBackupMarginItem extends StaticIPSpecDisplay {
   route_id: number
   local_sku_id: number
   local_product_id: number
   product_line_id: number
   product_line_code: string
   sku_code: string
+  duration_days?: number
   renew_spec_key: string
   priority: number
   route_status: string

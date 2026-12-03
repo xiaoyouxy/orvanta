@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import i18n from '@/i18n'
 import { useAdminAuthStore } from '@/stores/auth'
 import type { AdminStaticProxyAreaNode } from '@/api/types'
+import type { StaticIPCatalogCountryOption } from '@/api/staticIpSupply'
 import {
   CONNECTION_PROTOCOLS,
   IPDEEP_DEFAULT_BASE_URL,
@@ -15,6 +16,7 @@ import {
   buildBindSKUPayload,
   buildProcurementOrdersRouteLocation,
   buildSaveRenewPlansPayload,
+  buildStaticIPRenewSpecKey,
   buildStaticIPsRouteLocation,
   calculateLocalPricePreview,
   canCancelProcurementOrder,
@@ -24,19 +26,29 @@ import {
   formatStaticIPConnectionString,
   formatStaticIPEndpoint,
   formatStaticIPRegion,
-  getStaticIPStatusMeta,
+  formatStaticIPSpecSummary,
+  getConnectionProtocolLabelKey,
+  getPriceRoundingModeLabelKey,
   getStaticIPCountryName,
+  getStaticIPProxyTypeLabelKey,
+  getStaticIPStatusMeta,
   isAdminStaticIPOrder,
   isConnectionLowBalance,
   isIpdeepProtocol,
   isStaticIPProcurementOrder,
   isStaticProxyProtocol,
+  isValidStaticIPCountryCode,
   parseLowBalanceThreshold,
   parseProcurementOrdersRouteQuery,
+  parseStaticIPSKUCode,
+  parseStaticIPSpecKey,
   parseStaticIPsRouteQuery,
   resolveAdminOrderStaticIPOrderNo,
   resolveConnectionBalance,
   resolveProcurementOrdersViewPermissions,
+  resolveStaticIPCityDisplayName,
+  resolveStaticIPCountryCodeInput,
+  resolveStaticIPCountryDisplayName,
   resolveStaticIPViewPermissions,
   supportsCategoryMarkups,
   validateConnectionExchangeRate,
@@ -908,5 +920,220 @@ describe('static IP order detection and cross-page deep-link helpers', () => {
       path: '/static-ips',
       query: { order_no: 'ORD-77' },
     })
+  })
+})
+
+describe('static IP operator display and spec helpers', () => {
+  const catalog: StaticIPCatalogCountryOption[] = [
+    {
+      code: 'AU',
+      region_code: 'APAC',
+      name: { 'zh-CN': '澳大利亚', 'zh-TW': '澳洲', 'en-US': 'Australia' },
+      cities: [
+        { code: 'SYD', name: { 'zh-CN': '悉尼', 'zh-TW': '雪梨', 'en-US': 'Sydney' } },
+      ],
+    },
+    {
+      code: 'US',
+      region_code: 'NA',
+      name: { 'zh-CN': '美国', 'zh-TW': '美國', 'en-US': 'United States' },
+      cities: [
+        { code: 'LAX', name: { 'zh-CN': '洛杉矶', 'zh-TW': '洛杉磯', 'en-US': 'Los Angeles' } },
+      ],
+    },
+  ]
+
+  it('parses 4-segment and legacy 6-segment spec keys and rejects malformed input', () => {
+    expect(parseStaticIPSpecKey('res_test:au:random:10m')).toEqual({
+      line_code: 'res_test',
+      country_code: 'AU',
+      city_code: 'RANDOM',
+      bandwidth_mbps: 10,
+    })
+    expect(parseStaticIPSpecKey('res_std:US:LAX:0m')).toEqual({
+      line_code: 'res_std',
+      country_code: 'US',
+      city_code: 'LAX',
+      bandwidth_mbps: 0,
+    })
+    expect(parseStaticIPSpecKey('staticresidential:APAC:AU:SYD:0:20')).toEqual({
+      line_code: 'staticresidential',
+      country_code: 'AU',
+      city_code: 'SYD',
+      bandwidth_mbps: 20,
+    })
+    expect(parseStaticIPSpecKey('staticresidential:NA:US:LAX:1:10m')).toEqual({
+      line_code: 'staticresidential',
+      country_code: 'US',
+      city_code: 'LAX',
+      bandwidth_mbps: 10,
+    })
+    expect(parseStaticIPSpecKey('')).toBeNull()
+    expect(parseStaticIPSpecKey('not-a-spec-key')).toBeNull()
+    expect(parseStaticIPSpecKey('res_std:US:LAX:abc')).toBeNull()
+    expect(parseStaticIPSpecKey('a:b:c:d:notnum:10')).toBeNull()
+  })
+
+  it('parses SKU codes with and without bandwidth segment', () => {
+    expect(parseStaticIPSKUCode('AU-RANDOM-10M-30D')).toEqual({
+      country_code: 'AU',
+      city_code: 'RANDOM',
+      bandwidth_mbps: 10,
+      duration_days: 30,
+    })
+    expect(parseStaticIPSKUCode('us-new_york-90d')).toEqual({
+      country_code: 'US',
+      city_code: 'NEW_YORK',
+      bandwidth_mbps: 0,
+      duration_days: 90,
+    })
+    expect(parseStaticIPSKUCode('AU-RANDOM-0D')).toBeNull()
+    expect(parseStaticIPSKUCode('INVALID')).toBeNull()
+  })
+
+  it('builds canonical renew spec keys matching backend normalization', () => {
+    expect(buildStaticIPRenewSpecKey(' Res_Std ', 'us', 'lax', 10)).toBe('res_std:US:LAX:10m')
+    expect(buildStaticIPRenewSpecKey('res_std', 'au', '', -5)).toBe('res_std:AU:RANDOM:0m')
+    expect(buildStaticIPRenewSpecKey('', 'US', 'LAX', 10)).toBe('')
+    expect(buildStaticIPRenewSpecKey('res_std', '', 'LAX', 10)).toBe('')
+  })
+
+  it('resolves country display names with localized map, catalog, Intl, and raw fallback priority', () => {
+    expect(
+      resolveStaticIPCountryDisplayName('AU', { 'zh-CN': '澳洲定制', 'en-US': 'AU Custom' }, 'zh-CN', catalog),
+    ).toBe('澳洲定制')
+    expect(resolveStaticIPCountryDisplayName('AU', 'AU', 'zh-TW', catalog)).toBe('澳洲')
+    expect(resolveStaticIPCountryDisplayName('AU', undefined, 'en-US', catalog)).toBe('Australia')
+    expect(resolveStaticIPCountryDisplayName('PT', undefined, 'zh-CN', catalog)).toBe('葡萄牙')
+    expect(resolveStaticIPCountryDisplayName('PT', undefined, 'en-US', catalog)).toBe('Portugal')
+    expect(resolveStaticIPCountryDisplayName('CUSTOM', undefined, 'zh-CN', catalog)).toBe('CUSTOM')
+  })
+
+  it('resolves city display names across localized map, catalog, RANDOM label, and fallback', () => {
+    expect(
+      resolveStaticIPCityDisplayName('AU', 'SYD', { 'zh-CN': '悉尼专享', 'en-US': 'Sydney VIP' }, 'zh-CN', catalog, '随机城市'),
+    ).toBe('悉尼专享')
+    expect(resolveStaticIPCityDisplayName('AU', 'SYD', 'SYD', 'zh-CN', catalog, '随机城市')).toBe('悉尼')
+    expect(resolveStaticIPCityDisplayName('AU', 'SYD', undefined, 'zh-TW', catalog, '隨機城市')).toBe('雪梨')
+    expect(resolveStaticIPCityDisplayName('AU', 'RANDOM', 'RANDOM', 'zh-CN', catalog, '随机城市')).toBe('随机城市')
+    expect(resolveStaticIPCityDisplayName('AU', 'MEL', undefined, 'zh-CN', catalog, '随机城市')).toBe('MEL')
+  })
+
+  it('formats operator-facing spec summaries with and without duration and bandwidth', () => {
+    expect(
+      formatStaticIPSpecSummary(
+        {
+          country_code: 'AU',
+          country_name: { 'zh-CN': '澳大利亚', 'en-US': 'Australia' },
+          city_code: 'RANDOM',
+          bandwidth_mbps: 10,
+          duration_days: 30,
+        },
+        {
+          locale: 'zh-CN',
+          catalogCountries: catalog,
+          randomCityLabel: '随机城市',
+          formatDuration: (days) => `${days} 天`,
+          includeDuration: true,
+        },
+      ),
+    ).toBe('澳大利亚 · 随机城市 · 10M · 30 天')
+
+    expect(
+      formatStaticIPSpecSummary(
+        {
+          spec_key: 'res_test:AU:SYD:10m',
+          duration_days: 30,
+        },
+        {
+          locale: 'zh-CN',
+          catalogCountries: catalog,
+          randomCityLabel: '随机城市',
+          formatDuration: (days) => `${days} 天`,
+          includeDuration: false,
+        },
+      ),
+    ).toBe('澳大利亚 · 悉尼 · 10M')
+
+    expect(
+      formatStaticIPSpecSummary(
+        {
+          sku_code: 'PT-RANDOM-30D',
+        },
+        {
+          locale: 'zh-CN',
+          catalogCountries: catalog,
+          randomCityLabel: '随机城市',
+          formatDuration: (days) => `${days} 天`,
+        },
+      ),
+    ).toBe('葡萄牙 · 随机城市 · 30 天')
+
+    expect(
+      formatStaticIPSpecSummary(
+        { spec_key: 'legacy-unstructured' },
+        { locale: 'zh-CN', catalogCountries: catalog },
+      ),
+    ).toBe('legacy-unstructured')
+  })
+
+  it('resolves country filter input from ISO codes, localized names, English names, and labels', () => {
+    expect(resolveStaticIPCountryCodeInput('au', 'zh-CN', catalog)).toBe('AU')
+    expect(resolveStaticIPCountryCodeInput('澳大利亚', 'zh-CN', catalog)).toBe('AU')
+    expect(resolveStaticIPCountryCodeInput('澳洲', 'zh-TW', catalog)).toBe('AU')
+    expect(resolveStaticIPCountryCodeInput('Australia', 'zh-CN', catalog)).toBe('AU')
+    expect(resolveStaticIPCountryCodeInput('葡萄牙', 'zh-CN', catalog)).toBe('PT')
+    expect(resolveStaticIPCountryCodeInput('美国 (US)', 'zh-CN', catalog)).toBe('US')
+    expect(resolveStaticIPCountryCodeInput('unknown-place', 'zh-CN', catalog)).toBe('UNKNOWN-PLACE')
+    expect(isValidStaticIPCountryCode('PT', catalog)).toBe(true)
+    expect(isValidStaticIPCountryCode('ZZ', catalog)).toBe(false)
+  })
+
+  it('localizes formatStaticIPRegion when options are supplied while preserving 1-arg compatibility', () => {
+    expect(
+      formatStaticIPRegion({
+        area_name: 'APAC',
+        area_code: 'APAC',
+        country_name: 'AU',
+        country_code: 'AU',
+        city_name: 'RANDOM',
+        city_code: 'RANDOM',
+      }),
+    ).toBe('AU / RANDOM')
+
+    expect(
+      formatStaticIPRegion(
+        {
+          area_name: 'APAC',
+          area_code: 'APAC',
+          country_name: 'AU',
+          country_code: 'AU',
+          city_name: 'RANDOM',
+          city_code: 'RANDOM',
+        },
+        { locale: 'zh-CN', randomCityLabel: '随机城市', catalogCountries: catalog },
+      ),
+    ).toBe('澳大利亚 / 随机城市')
+  })
+
+  it('maps proxy types, rounding modes, and connection protocols to i18n keys', () => {
+    expect(getStaticIPProxyTypeLabelKey('residential')).toBe('staticIpSupply.lines.categories.residential')
+    expect(getStaticIPProxyTypeLabelKey('staticresidential')).toBe('staticIpSupply.lines.categories.residential')
+    expect(getStaticIPProxyTypeLabelKey('ISP')).toBe('staticIpSupply.lines.categories.residential')
+    expect(getStaticIPProxyTypeLabelKey('datacenter')).toBe('staticIpSupply.lines.categories.datacenter')
+    expect(getStaticIPProxyTypeLabelKey('staticdatacenter')).toBe('staticIpSupply.lines.categories.datacenter')
+    expect(getStaticIPProxyTypeLabelKey('dc')).toBe('staticIpSupply.lines.categories.datacenter')
+    expect(getStaticIPProxyTypeLabelKey('mobile')).toBe('staticIpSupply.lines.categories.mobile')
+    expect(getStaticIPProxyTypeLabelKey('staticmobile')).toBe('staticIpSupply.lines.categories.mobile')
+    expect(getStaticIPProxyTypeLabelKey('unknown')).toBe('')
+
+    expect(getPriceRoundingModeLabelKey('none')).toBe('siteConnections.form.roundingNone')
+    expect(getPriceRoundingModeLabelKey('ceil_int')).toBe('siteConnections.form.roundingCeilInt')
+    expect(getPriceRoundingModeLabelKey('ceil_tenth')).toBe('siteConnections.form.roundingCeilTenth')
+    expect(getPriceRoundingModeLabelKey(undefined)).toBe('siteConnections.form.roundingNone')
+
+    expect(getConnectionProtocolLabelKey('ipdeep')).toBe('siteConnections.protocols.ipdeep')
+    expect(getConnectionProtocolLabelKey('dujiao-next')).toBe('siteConnections.protocols.dujiaoNext')
+    expect(getConnectionProtocolLabelKey('custom')).toBe('')
   })
 })

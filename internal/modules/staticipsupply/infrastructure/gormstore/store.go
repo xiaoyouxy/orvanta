@@ -11,6 +11,7 @@ import (
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
+	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"gorm.io/gorm"
 )
@@ -193,6 +194,9 @@ func (s *Store) ListRoutes(filter contract.RouteListFilter) ([]domain.SKURoute, 
 	if status := strings.TrimSpace(filter.RouteStatus); status != "" {
 		query = query.Where("static_ip_sku_routes.route_status = ?", status)
 	}
+	if cc := strings.ToUpper(strings.TrimSpace(filter.CountryCode)); cc != "" {
+		query = applySpecKeyCountryFilter(s.db, query, "static_ip_sku_routes.renew_spec_key", cc)
+	}
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -352,4 +356,24 @@ func (s *Store) RecordRouteFailureAtomic(routeID uint, failureCode string, thres
 		return nil, contract.ErrNotFound
 	}
 	return s.GetRouteByID(routeID)
+}
+
+func applyCaseInsensitiveLike(db, query *gorm.DB, column, pattern string) *gorm.DB {
+	if dialect := gormutil.DialectName(db); dialect == "postgres" || dialect == "postgresql" {
+		return query.Where(column+" ILIKE ?", pattern)
+	}
+	return query.Where(column+" LIKE ?", pattern)
+}
+
+func applySpecKeyCountryFilter(db, query *gorm.DB, column, countryCode string) *gorm.DB {
+	op := "LIKE"
+	if dialect := gormutil.DialectName(db); dialect == "postgres" || dialect == "postgresql" {
+		op = "ILIKE"
+	}
+	fourSegMatch := "%:" + countryCode + ":%:%"
+	sixSegMatch := "%:%:" + countryCode + ":%:%:%"
+	return query.Where(
+		"(("+column+" "+op+" ? AND "+column+" NOT "+op+" '%:%:%:%:%') OR ("+column+" "+op+" ? AND "+column+" NOT "+op+" '%:%:%:%:%:%:%'))",
+		fourSegMatch, sixSegMatch,
+	)
 }

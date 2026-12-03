@@ -1,3 +1,4 @@
+import type { StaticIPCatalogCountryOption, StaticIPSpecDisplay } from '@/api/staticIpSupply'
 import type {
   AdminOrder,
   AdminOrderItem,
@@ -100,12 +101,427 @@ export const isStaticProxyProtocol = (protocol?: string): boolean => {
   return CONNECTION_PROTOCOL_MAP.get(key)?.isStaticProxy ?? false
 }
 
+export const getConnectionProtocolLabelKey = (protocol?: string): string => {
+  const key = String(protocol || '').trim().toLowerCase()
+  return CONNECTION_PROTOCOL_MAP.get(key)?.labelKey ?? ''
+}
+
 export const getStaticIPCountryName = (code: string, name: string, locale: string): string => {
   const region = code.trim().toUpperCase()
   if (/^[A-Z]{2}$/.test(region) && typeof Intl.DisplayNames === 'function') {
     return new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' }).of(region) || name || region
   }
   return name || region
+}
+
+const buildLocaleFallbacks = (locale: string): string[] => {
+  const normalized = String(locale || '').trim().replace('_', '-')
+  const lower = normalized.toLowerCase()
+  const candidates = new Set<string>()
+  if (normalized) candidates.add(normalized)
+  if (lower.startsWith('zh-tw') || lower.startsWith('zh-hk') || lower.startsWith('zh-mo')) {
+    candidates.add('zh-TW')
+    candidates.add('zh-CN')
+    candidates.add('zh')
+    candidates.add('en-US')
+  } else if (lower.startsWith('zh')) {
+    candidates.add('zh-CN')
+    candidates.add('zh')
+    candidates.add('zh-TW')
+    candidates.add('en-US')
+  } else if (lower.startsWith('en')) {
+    candidates.add('en-US')
+    candidates.add('en')
+    candidates.add('zh-CN')
+    candidates.add('zh-TW')
+  } else {
+    candidates.add('zh-CN')
+    candidates.add('zh-TW')
+    candidates.add('en-US')
+  }
+  return Array.from(candidates)
+}
+
+const pickLocalizedMapText = (
+  value: Record<string, string> | string | undefined | null,
+  locale: string,
+): string => {
+  if (!value) return ''
+  if (typeof value === 'string') return value.trim()
+  for (const key of buildLocaleFallbacks(locale)) {
+    const candidate = value[key]
+    if (typeof candidate === 'string' && candidate.trim() !== '') {
+      return candidate.trim()
+    }
+  }
+  for (const candidate of Object.values(value)) {
+    if (typeof candidate === 'string' && candidate.trim() !== '') {
+      return candidate.trim()
+    }
+  }
+  return ''
+}
+
+export interface ParsedStaticIPSpecKey {
+  line_code: string
+  country_code: string
+  city_code: string
+  bandwidth_mbps: number
+}
+
+export const parseStaticIPSpecKey = (specKey?: string): ParsedStaticIPSpecKey | null => {
+  const trimmed = String(specKey || '').trim()
+  if (!trimmed) return null
+  const parts = trimmed.split(':')
+  if (parts.length === 4) {
+    const lineCode = (parts[0] || '').trim()
+    const countryCode = (parts[1] || '').trim().toUpperCase()
+    const cityCode = (parts[2] || '').trim().toUpperCase()
+    const bwMatch = /^(\d+)m?$/i.exec((parts[3] || '').trim())
+    if (!lineCode || !countryCode || !cityCode || !bwMatch) return null
+    return {
+      line_code: lineCode,
+      country_code: countryCode,
+      city_code: cityCode,
+      bandwidth_mbps: Number(bwMatch[1]),
+    }
+  }
+  if (parts.length === 6) {
+    const lineCode = (parts[0] || '').trim()
+    const countryCode = (parts[2] || '').trim().toUpperCase()
+    const cityCode = (parts[3] || '').trim().toUpperCase()
+    const nativePart = (parts[4] || '').trim()
+    const bwMatch = /^(\d+)m?$/i.exec((parts[5] || '').trim())
+    if (!lineCode || !countryCode || !/^\d+$/.test(nativePart) || !bwMatch) return null
+    return {
+      line_code: lineCode,
+      country_code: countryCode,
+      city_code: cityCode,
+      bandwidth_mbps: Number(bwMatch[1]),
+    }
+  }
+  return null
+}
+
+export interface ParsedStaticIPSKUCode {
+  country_code: string
+  city_code: string
+  bandwidth_mbps: number
+  duration_days: number
+}
+
+export const parseStaticIPSKUCode = (skuCode?: string): ParsedStaticIPSKUCode | null => {
+  const normalized = String(skuCode || '').trim().toUpperCase()
+  if (!normalized) return null
+  const withBandwidth = /^([A-Z]{2})-([A-Z0-9_-]+)-(\d+)M-(\d+)D$/.exec(normalized)
+  if (withBandwidth) {
+    const durationDays = Number(withBandwidth[4])
+    if (durationDays <= 0) return null
+    return {
+      country_code: withBandwidth[1]!,
+      city_code: withBandwidth[2]!,
+      bandwidth_mbps: Number(withBandwidth[3]),
+      duration_days: durationDays,
+    }
+  }
+  const withoutBandwidth = /^([A-Z]{2})-([A-Z0-9_-]+)-(\d+)D$/.exec(normalized)
+  if (withoutBandwidth) {
+    const durationDays = Number(withoutBandwidth[3])
+    if (durationDays <= 0) return null
+    return {
+      country_code: withoutBandwidth[1]!,
+      city_code: withoutBandwidth[2]!,
+      bandwidth_mbps: 0,
+      duration_days: durationDays,
+    }
+  }
+  return null
+}
+
+export const buildStaticIPRenewSpecKey = (
+  lineCode: string,
+  countryCode: string,
+  cityCode: string,
+  bandwidthMbps: number,
+): string => {
+  const line = String(lineCode || '').trim().toLowerCase()
+  const country = String(countryCode || '').trim().toUpperCase()
+  if (!line || !country) return ''
+  const city = String(cityCode || '').trim().toUpperCase() || 'RANDOM'
+  const parsedBw = Number(bandwidthMbps)
+  const bw = Number.isFinite(parsedBw) && parsedBw > 0 ? Math.trunc(parsedBw) : 0
+  return `${line}:${country}:${city}:${bw}m`
+}
+
+export const resolveStaticIPCountryDisplayName = (
+  code: string | undefined,
+  localizedName: Record<string, string> | string | undefined,
+  locale: string,
+  catalogCountries?: StaticIPCatalogCountryOption[],
+): string => {
+  const upperCode = String(code || '').trim().toUpperCase()
+  const directName = pickLocalizedMapText(localizedName, locale)
+  if (directName && (!upperCode || directName.toUpperCase() !== upperCode)) {
+    return directName
+  }
+  if (upperCode && Array.isArray(catalogCountries) && catalogCountries.length > 0) {
+    const matched = catalogCountries.find((item) => String(item.code || '').trim().toUpperCase() === upperCode)
+    const catalogName = pickLocalizedMapText(matched?.name, locale)
+    if (catalogName && catalogName.toUpperCase() !== upperCode) {
+      return catalogName
+    }
+  }
+  if (upperCode) {
+    const intlName = getStaticIPCountryName(upperCode, '', locale)
+    if (intlName && intlName.toUpperCase() !== upperCode) {
+      return intlName
+    }
+  }
+  return directName || upperCode
+}
+
+export const resolveStaticIPCityDisplayName = (
+  countryCode: string | undefined,
+  cityCode: string | undefined,
+  localizedName: Record<string, string> | string | undefined,
+  locale: string,
+  catalogCountries?: StaticIPCatalogCountryOption[],
+  randomCityLabel?: string,
+): string => {
+  const upperCountry = String(countryCode || '').trim().toUpperCase()
+  const rawCity = String(cityCode || '').trim()
+  const upperCity = rawCity.toUpperCase()
+  const directName = pickLocalizedMapText(localizedName, locale)
+  if (directName && directName.toUpperCase() !== upperCity && (upperCity !== 'RANDOM' || directName.toUpperCase() !== 'RANDOM')) {
+    return directName
+  }
+  if (upperCity && Array.isArray(catalogCountries) && catalogCountries.length > 0) {
+    const country = upperCountry
+      ? catalogCountries.find((item) => String(item.code || '').trim().toUpperCase() === upperCountry)
+      : undefined
+    const searchPool = country ? [country] : catalogCountries
+    for (const entry of searchPool) {
+      const matchedCity = entry.cities?.find((c) => String(c.code || '').trim().toUpperCase() === upperCity)
+      if (matchedCity) {
+        const catalogCityName = pickLocalizedMapText(matchedCity.name, locale)
+        if (catalogCityName && catalogCityName.toUpperCase() !== upperCity) {
+          return catalogCityName
+        }
+      }
+    }
+  }
+  if (upperCity === 'RANDOM') {
+    return String(randomCityLabel || '').trim() || rawCity
+  }
+  return rawCity || directName
+}
+
+export interface StaticIPSpecSummaryInput extends StaticIPSpecDisplay {
+  sku_code?: string
+  spec_key?: string
+  renew_spec_key?: string
+  duration_days?: number
+  mbps?: number
+}
+
+export interface StaticIPSpecSummaryOptions {
+  locale: string
+  catalogCountries?: StaticIPCatalogCountryOption[]
+  randomCityLabel?: string
+  formatDuration?: (days: number) => string
+  includeDuration?: boolean
+}
+
+export const formatStaticIPSpecSummary = (
+  input: StaticIPSpecSummaryInput,
+  options: StaticIPSpecSummaryOptions,
+): string => {
+  const parsedSpec = parseStaticIPSpecKey(input.renew_spec_key || input.spec_key)
+  const parsedSku = parseStaticIPSKUCode(input.sku_code)
+
+  const countryCode = String(input.country_code || parsedSpec?.country_code || parsedSku?.country_code || '').trim().toUpperCase()
+  const cityCode = String(input.city_code || parsedSpec?.city_code || parsedSku?.city_code || '').trim().toUpperCase()
+  const bandwidthMbps =
+    (typeof input.bandwidth_mbps === 'number' && input.bandwidth_mbps > 0 ? input.bandwidth_mbps : 0)
+    || (typeof input.mbps === 'number' && input.mbps > 0 ? input.mbps : 0)
+    || parsedSpec?.bandwidth_mbps
+    || parsedSku?.bandwidth_mbps
+    || 0
+  const durationDays =
+    (typeof input.duration_days === 'number' && input.duration_days > 0 ? input.duration_days : 0)
+    || parsedSku?.duration_days
+    || 0
+
+  const parts: string[] = []
+  const countryDisplay = resolveStaticIPCountryDisplayName(
+    countryCode,
+    input.country_name,
+    options.locale,
+    options.catalogCountries,
+  )
+  if (countryDisplay) {
+    parts.push(countryDisplay)
+  }
+
+  const cityDisplay = resolveStaticIPCityDisplayName(
+    countryCode,
+    cityCode,
+    input.city_name,
+    options.locale,
+    options.catalogCountries,
+    options.randomCityLabel,
+  )
+  if (cityDisplay) {
+    parts.push(cityDisplay)
+  }
+
+  if (bandwidthMbps > 0) {
+    parts.push(`${Math.trunc(bandwidthMbps)}M`)
+  }
+
+  if (options.includeDuration !== false && durationDays > 0) {
+    const formattedDuration = options.formatDuration
+      ? options.formatDuration(durationDays)
+      : `${durationDays}d`
+    if (formattedDuration) {
+      parts.push(formattedDuration)
+    }
+  }
+
+  if (parts.length > 0) {
+    return parts.join(' · ')
+  }
+  return String(input.sku_code || input.renew_spec_key || input.spec_key || '').trim() || '-'
+}
+
+const NON_COUNTRY_REGION_CODES = new Set(['EU', 'EZ', 'QO', 'UN', 'XA', 'XB', 'ZZ'])
+const intlCountryNameIndexCache = new Map<string, Map<string, string>>()
+
+const getIntlCountryNameIndex = (locale: string): Map<string, string> => {
+  const cacheKey = String(locale || 'en-US').trim() || 'en-US'
+  const cached = intlCountryNameIndexCache.get(cacheKey)
+  if (cached) return cached
+
+  const index = new Map<string, string>()
+  if (typeof Intl.DisplayNames === 'function') {
+    const displayNames = new Intl.DisplayNames([cacheKey], { type: 'region', fallback: 'none' })
+    for (let first = 65; first <= 90; first += 1) {
+      for (let second = 65; second <= 90; second += 1) {
+        const code = String.fromCharCode(first, second)
+        if (NON_COUNTRY_REGION_CODES.has(code)) continue
+        const label = displayNames.of(code)
+        if (label && label.toUpperCase() !== code) {
+          index.set(label.trim().toLowerCase(), code)
+        }
+      }
+    }
+  }
+  intlCountryNameIndexCache.set(cacheKey, index)
+  return index
+}
+
+const isKnownIsoCountryCode = (code: string, catalogCountries?: StaticIPCatalogCountryOption[]): boolean => {
+  const upper = code.trim().toUpperCase()
+  if (!/^[A-Z]{2}$/.test(upper) || NON_COUNTRY_REGION_CODES.has(upper)) return false
+  if (catalogCountries?.some((item) => String(item.code || '').trim().toUpperCase() === upper)) {
+    return true
+  }
+  if (typeof Intl.DisplayNames === 'function') {
+    const label = new Intl.DisplayNames(['en-US'], { type: 'region', fallback: 'none' }).of(upper)
+    return Boolean(label && label.toUpperCase() !== upper)
+  }
+  return false
+}
+
+export const resolveStaticIPCountryCodeInput = (
+  raw: string,
+  locale: string,
+  catalogCountries?: StaticIPCatalogCountryOption[],
+): string => {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  if (/^[a-zA-Z]{2}$/.test(trimmed)) {
+    return trimmed.toUpperCase()
+  }
+
+  const parenMatch = /\(([A-Za-z]{2})\)\s*$/.exec(trimmed)
+  if (parenMatch && isKnownIsoCountryCode(parenMatch[1]!, catalogCountries)) {
+    return parenMatch[1]!.toUpperCase()
+  }
+  const suffixMatch = /[·•\-\s]+([A-Za-z]{2})$/.exec(trimmed)
+  if (suffixMatch && isKnownIsoCountryCode(suffixMatch[1]!, catalogCountries)) {
+    return suffixMatch[1]!.toUpperCase()
+  }
+
+  const needle = trimmed.toLowerCase()
+  if (Array.isArray(catalogCountries) && catalogCountries.length > 0) {
+    for (const item of catalogCountries) {
+      const code = String(item.code || '').trim().toUpperCase()
+      if (!code) continue
+      for (const nameVal of Object.values(item.name || {})) {
+        if (typeof nameVal === 'string' && nameVal.trim().toLowerCase() === needle) {
+          return code
+        }
+      }
+    }
+  }
+
+  const localesToCheck = Array.from(new Set([locale, 'zh-CN', 'zh-TW', 'en-US'].filter(Boolean)))
+  for (const loc of localesToCheck) {
+    const exact = getIntlCountryNameIndex(loc).get(needle)
+    if (exact) return exact
+  }
+
+  if (needle.length >= 2) {
+    let bestCode = ''
+    let bestLen = Infinity
+    if (Array.isArray(catalogCountries) && catalogCountries.length > 0) {
+      for (const item of catalogCountries) {
+        const code = String(item.code || '').trim().toUpperCase()
+        if (!code) continue
+        for (const nameVal of Object.values(item.name || {})) {
+          const normalized = typeof nameVal === 'string' ? nameVal.trim().toLowerCase() : ''
+          if (normalized && normalized.includes(needle) && normalized.length < bestLen) {
+            bestLen = normalized.length
+            bestCode = code
+          }
+        }
+      }
+      if (bestCode) return bestCode
+    }
+    for (const loc of localesToCheck) {
+      for (const [label, code] of getIntlCountryNameIndex(loc).entries()) {
+        if (label.includes(needle) && label.length < bestLen) {
+          bestLen = label.length
+          bestCode = code
+        }
+      }
+    }
+    if (bestCode) return bestCode
+  }
+
+  return trimmed.toUpperCase()
+}
+
+export const isValidStaticIPCountryCode = (
+  code: string,
+  catalogCountries?: StaticIPCatalogCountryOption[],
+): boolean => isKnownIsoCountryCode(code, catalogCountries)
+
+const STATIC_IP_PROXY_TYPE_LABEL_KEYS: Record<string, string> = {
+  residential: 'staticIpSupply.lines.categories.residential',
+  staticresidential: 'staticIpSupply.lines.categories.residential',
+  isp: 'staticIpSupply.lines.categories.residential',
+  datacenter: 'staticIpSupply.lines.categories.datacenter',
+  staticdatacenter: 'staticIpSupply.lines.categories.datacenter',
+  dc: 'staticIpSupply.lines.categories.datacenter',
+  mobile: 'staticIpSupply.lines.categories.mobile',
+  staticmobile: 'staticIpSupply.lines.categories.mobile',
+}
+
+export const getStaticIPProxyTypeLabelKey = (proxyType?: string): string => {
+  const key = String(proxyType || '').trim().toLowerCase()
+  return STATIC_IP_PROXY_TYPE_LABEL_KEYS[key] ?? ''
 }
 
 export const supportsCategoryMarkups = (protocol?: string): boolean => {
@@ -151,6 +567,15 @@ const normalizePriceRoundingMode = (mode?: string): StaticIPPriceRoundingMode =>
   }
   return 'none'
 }
+
+const PRICE_ROUNDING_MODE_LABEL_KEYS: Record<StaticIPPriceRoundingMode, string> = {
+  none: 'siteConnections.form.roundingNone',
+  ceil_int: 'siteConnections.form.roundingCeilInt',
+  ceil_tenth: 'siteConnections.form.roundingCeilTenth',
+}
+
+export const getPriceRoundingModeLabelKey = (mode?: string): string =>
+  PRICE_ROUNDING_MODE_LABEL_KEYS[normalizePriceRoundingMode(mode)]
 
 export const calculateLocalPricePreview = (
   upstreamPrice: string | number | null | undefined,
@@ -479,13 +904,39 @@ export const formatExpiryRemaining = (
   }
 }
 
+export interface FormatStaticIPRegionOptions {
+  locale?: string
+  catalogCountries?: StaticIPCatalogCountryOption[]
+  randomCityLabel?: string
+}
+
 export const formatStaticIPRegion = (
   item: Pick<AdminStaticIPInstance, 'area_name' | 'area_code' | 'country_name' | 'country_code' | 'city_name' | 'city_code'>,
+  options?: FormatStaticIPRegionOptions,
 ): string => {
-  const parts = [
-    item.country_name || item.country_code,
-    item.city_name || item.city_code,
-  ].filter(Boolean)
+  let country = item.country_name || item.country_code
+  let city = item.city_name || item.city_code
+  if (options?.locale) {
+    const upperCountry = String(item.country_code || '').trim().toUpperCase()
+    const matchedCatalog = upperCountry
+      ? options.catalogCountries?.find((c) => String(c.code || '').trim().toUpperCase() === upperCountry)
+      : undefined
+    const catalogCountryName = pickLocalizedMapText(matchedCatalog?.name, options.locale)
+    if (catalogCountryName && catalogCountryName.toUpperCase() !== upperCountry) {
+      country = catalogCountryName
+    } else if (upperCountry) {
+      country = getStaticIPCountryName(upperCountry, item.country_name || '', options.locale)
+    }
+    city = resolveStaticIPCityDisplayName(
+      item.country_code,
+      item.city_code,
+      item.city_name,
+      options.locale,
+      options.catalogCountries,
+      options.randomCityLabel,
+    )
+  }
+  const parts = [country, city].filter(Boolean)
   if (parts.length > 0) return parts.join(' / ')
   return item.area_name || item.area_code || '-'
 }

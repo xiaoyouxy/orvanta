@@ -63,9 +63,34 @@ type UpdateProductLineInput struct {
 	SortOrder          *int         `json:"sort_order,omitempty"`
 }
 
+// SpecDisplay carries read-only localized specification metadata for admin static IP views.
+type SpecDisplay struct {
+	ProductLineName jsonmap.JSON `json:"product_line_name,omitempty"`
+	CountryCode     string       `json:"country_code,omitempty"`
+	CountryName     jsonmap.JSON `json:"country_name,omitempty"`
+	CityCode        string       `json:"city_code,omitempty"`
+	CityName        jsonmap.JSON `json:"city_name,omitempty"`
+	BandwidthMbps   int          `json:"bandwidth_mbps,omitempty"`
+}
+
+// CatalogCityOption describes a standard city option from the geographic catalog.
+type CatalogCityOption struct {
+	Code string       `json:"code"`
+	Name jsonmap.JSON `json:"name"`
+}
+
+// CatalogCountryOption describes a standard country option and its cities from the geographic catalog.
+type CatalogCountryOption struct {
+	Code       string              `json:"code"`
+	RegionCode string              `json:"region_code"`
+	Name       jsonmap.JSON        `json:"name"`
+	Cities     []CatalogCityOption `json:"cities"`
+}
+
 // HotCountriesConfig stores ordered ISO-3166 country codes pinned as hot countries in storefront.
 type HotCountriesConfig struct {
-	Countries []string `json:"countries"`
+	Countries        []string               `json:"countries"`
+	CatalogCountries []CatalogCountryOption `json:"catalog_countries,omitempty"`
 }
 
 // RouteListFilter filters admin SKU route queries.
@@ -74,6 +99,7 @@ type RouteListFilter struct {
 	LocalSKUID    uint
 	ConnectionID  uint
 	RouteStatus   string
+	CountryCode   string
 	Page          int
 	PageSize      int
 }
@@ -81,10 +107,12 @@ type RouteListFilter struct {
 // RouteAdminView enriches a SKURoute with local SKU and connection metadata for admin management.
 type RouteAdminView struct {
 	domain.SKURoute
+	SpecDisplay
 	ProductLineID   uint         `json:"product_line_id"`
 	ProductLineCode string       `json:"product_line_code,omitempty"`
 	LocalProductID  uint         `json:"local_product_id"`
 	SKUCode         string       `json:"sku_code,omitempty"`
+	DurationDays    int          `json:"duration_days,omitempty"`
 	LocalPrice      money.Amount `json:"local_price"`
 	PricingMode     string       `json:"pricing_mode"`
 	ConnectionName  string       `json:"connection_name,omitempty"`
@@ -174,6 +202,7 @@ type SupplyRenewPlan struct {
 // SupplyRenewPlanAdminView enriches a supply renew plan with product line and connection metadata.
 type SupplyRenewPlanAdminView struct {
 	SupplyRenewPlan
+	SpecDisplay
 	ProductLineID   uint   `json:"product_line_id"`
 	ProductLineCode string `json:"product_line_code,omitempty"`
 	ConnectionName  string `json:"connection_name,omitempty"`
@@ -185,6 +214,7 @@ type SupplyRenewPlanListFilter struct {
 	ConnectionID  uint
 	ProductLineID uint
 	SpecKey       string
+	CountryCode   string
 	IsActive      *bool
 	AutoPricing   *bool
 	Page          int

@@ -25,6 +25,7 @@ type AdminService interface {
 	UpdateProductLine(input contract.UpdateProductLineInput) (*domain.ProductLine, error)
 	GetHotCountries() ([]string, error)
 	SaveHotCountries(countries []string) ([]string, error)
+	ListCatalogCountries() []contract.CatalogCountryOption
 	ListRoutes(filter contract.RouteListFilter) ([]contract.RouteAdminView, int64, error)
 	UpsertRoute(input contract.UpsertRouteInput) (*domain.SKURoute, error)
 	UpdateRoute(input contract.UpdateRouteInput) (*domain.SKURoute, error)
@@ -115,7 +116,10 @@ func (h *AdminHandler) GetHotCountries(c *gin.Context) {
 		respondSupplyError(c, err, "error.static_ip_fetch_failed")
 		return
 	}
-	response.Success(c, contract.HotCountriesConfig{Countries: countries})
+	response.Success(c, contract.HotCountriesConfig{
+		Countries:        countries,
+		CatalogCountries: h.service.ListCatalogCountries(),
+	})
 }
 
 func (h *AdminHandler) SaveHotCountries(c *gin.Context) {
@@ -129,7 +133,10 @@ func (h *AdminHandler) SaveHotCountries(c *gin.Context) {
 		respondSupplyError(c, err, "error.static_ip_hot_countries_save_failed")
 		return
 	}
-	response.Success(c, contract.HotCountriesConfig{Countries: saved})
+	response.Success(c, contract.HotCountriesConfig{
+		Countries:        saved,
+		CatalogCountries: h.service.ListCatalogCountries(),
+	})
 }
 
 func (h *AdminHandler) ListRoutes(c *gin.Context) {
@@ -151,6 +158,7 @@ func (h *AdminHandler) ListRoutes(c *gin.Context) {
 		LocalSKUID:    localSKUID,
 		ConnectionID:  connectionID,
 		RouteStatus:   strings.TrimSpace(c.Query("route_status")),
+		CountryCode:   strings.TrimSpace(c.Query("country_code")),
 		Page:          page,
 		PageSize:      pageSize,
 	})
@@ -275,6 +283,7 @@ func (h *AdminHandler) ListRenewPlans(c *gin.Context) {
 		ConnectionID:  connectionID,
 		ProductLineID: productLineID,
 		SpecKey:       strings.TrimSpace(c.Query("spec_key")),
+		CountryCode:   strings.TrimSpace(c.Query("country_code")),
 		IsActive:      isActive,
 		AutoPricing:   autoPricing,
 		Page:          page,

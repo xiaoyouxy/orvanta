@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, Calculator, CalendarClock, Globe, Layers, Plus, RefreshCw, RotateCcw, Route, UploadCloud } from 'lucide-vue-next'
+import { AlertTriangle, Calculator, CalendarClock, ChevronLeft, ChevronRight, Globe, Layers, Plus, RefreshCw, RotateCcw, Route, UploadCloud, X } from 'lucide-vue-next'
 import type { AdminSiteConnection } from '@/api/types'
 import {
   staticIpSupplyAPI,
   type CreateStaticIPSupplyRenewPlanPayload,
+  type StaticIPCatalogCountryOption,
+  type StaticIPHotCountriesResponse,
   type StaticIPProductLine,
   type StaticIPRepriceApplyResult,
+  type StaticIPRepriceBackupMarginItem,
   type StaticIPRepricePreviewResult,
+  type StaticIPRepricePrimaryItem,
   type StaticIPRouteAdminView,
   type StaticIPSupplyRenewPlanView,
   type SyncStaticIPOffersResult,
@@ -32,13 +36,24 @@ import { Textarea } from '@/components/ui/textarea'
 import { useAdminAuthStore } from '@/stores/auth'
 import { formatDate, getLocalizedText } from '@/utils/format'
 import { notifyError, notifySuccess } from '@/utils/notify'
-import { isStaticProxyProtocol } from '@/utils/staticIp'
+import {
+  buildStaticIPRenewSpecKey,
+  formatStaticIPSpecSummary,
+  getConnectionProtocolLabelKey,
+  getPriceRoundingModeLabelKey,
+  isStaticProxyProtocol,
+  isValidStaticIPCountryCode,
+  parseStaticIPSpecKey,
+  resolveStaticIPCityDisplayName,
+  resolveStaticIPCountryCodeInput,
+  resolveStaticIPCountryDisplayName,
+} from '@/utils/staticIp'
 
 const ALL_VALUE = '__all__'
 const PRESET_COUNTRIES = ['US', 'JP', 'SG', 'GB', 'DE', 'HK', 'TW', 'KR', 'CA', 'AU']
 const pageSizeOptions = [10, 20, 50, 100]
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAdminAuthStore()
 
 const canViewLines = computed(() => authStore.hasPermission('GET:/admin/static-ips/lines'))
@@ -70,7 +85,9 @@ const connections = ref<AdminSiteConnection[]>([])
 const routes = ref<StaticIPRouteAdminView[]>([])
 const renewPlans = ref<StaticIPSupplyRenewPlanView[]>([])
 const renewPlanPriceDrafts = reactive<Record<number, string>>({})
-const hotCountriesInput = ref('')
+const catalogCountries = ref<StaticIPCatalogCountryOption[]>([])
+const hotCountriesList = ref<string[]>([])
+const hotCountrySearch = ref('')
 
 const routePagination = reactive({
   page: 1,
@@ -82,6 +99,7 @@ const routePagination = reactive({
 const routeFilters = reactive({
   product_line_id: ALL_VALUE,
   connection_id: ALL_VALUE,
+  country_code: ALL_VALUE,
   route_status: ALL_VALUE,
 })
 
@@ -95,11 +113,18 @@ const renewPlanPagination = reactive({
 const renewPlanFilters = reactive({
   connection_id: ALL_VALUE,
   product_line_id: ALL_VALUE,
+  country_code: ALL_VALUE,
   spec_key: '',
 })
 
 const renewPlanDialogOpen = ref(false)
 const creatingRenewPlan = ref(false)
+const renewPlanSpecManualMode = ref(false)
+const renewPlanSpecBuilder = reactive({
+  country_code: '',
+  city_code: 'RANDOM',
+  bandwidth_mbps: 0,
+})
 const renewPlanCreateForm = reactive({
   connection_id: '',
   product_line_id: ALL_VALUE,
@@ -155,6 +180,7 @@ const lineForm = reactive({
 const routeDialogOpen = ref(false)
 const savingRoute = ref(false)
 const editingRouteId = ref<number | null>(null)
+const editingRoute = ref<StaticIPRouteAdminView | null>(null)
 const editingRouteOriginalPrice = ref('')
 const routeEditForm = reactive({
   priority: 100,
@@ -172,12 +198,124 @@ const sortedConnections = computed(() =>
     .sort((a, b) => a.id - b.id),
 )
 
-const hotCountryCodes = computed(() =>
-  hotCountriesInput.value
-    .split(/[\s,，]+/)
-    .map((item) => item.trim().toUpperCase())
-    .filter((item, idx, arr) => item.length === 2 && arr.indexOf(item) === idx),
+const countryDisplayName = (code: string) =>
+  resolveStaticIPCountryDisplayName(code, undefined, locale.value, catalogCountries.value)
+
+const availableCountryOptions = computed(() => {
+  const seen = new Set<string>()
+  const options: Array<{ code: string; name: string; searchTokens: string }> = []
+  const pushCode = (rawCode: string, entry?: StaticIPCatalogCountryOption) => {
+    const code = String(rawCode || '').trim().toUpperCase()
+    if (!code || seen.has(code)) return
+    seen.add(code)
+    const name = resolveStaticIPCountryDisplayName(code, entry?.name, locale.value, catalogCountries.value)
+    const extraNames = entry?.name ? Object.values(entry.name) : []
+    const intlEn = resolveStaticIPCountryDisplayName(code, entry?.name, 'en-US', catalogCountries.value)
+    const searchTokens = [code, name, intlEn, ...extraNames].join(' ').toLowerCase()
+    options.push({ code, name, searchTokens })
+  }
+  for (const item of catalogCountries.value) {
+    pushCode(item.code, item)
+  }
+  for (const code of PRESET_COUNTRIES) {
+    pushCode(code)
+  }
+  return options
+})
+
+const filteredHotCountryOptions = computed(() => {
+  const query = hotCountrySearch.value.trim().toLowerCase()
+  const selectedSet = new Set(hotCountriesList.value)
+  const matches = availableCountryOptions.value.filter((opt) => {
+    if (selectedSet.has(opt.code)) return false
+    if (!query) return true
+    return opt.searchTokens.includes(query)
+  })
+  return query ? matches.slice(0, 24) : matches.slice(0, 12)
+})
+
+const renewPlanBuilderCityOptions = computed(() => {
+  const randomLabel = `${t('staticIpSupply.common.randomCity')} (RANDOM)`
+  const list: Array<{ code: string; label: string }> = [{ code: 'RANDOM', label: randomLabel }]
+  const countryCode = renewPlanSpecBuilder.country_code.trim().toUpperCase()
+  if (!countryCode) return list
+  const matchedCountry = catalogCountries.value.find(
+    (item) => String(item.code || '').trim().toUpperCase() === countryCode,
+  )
+  const seen = new Set<string>(['RANDOM'])
+  for (const city of matchedCountry?.cities || []) {
+    const cityCode = String(city.code || '').trim().toUpperCase()
+    if (!cityCode || seen.has(cityCode)) continue
+    seen.add(cityCode)
+    const cityName = resolveStaticIPCityDisplayName(
+      countryCode,
+      cityCode,
+      city.name,
+      locale.value,
+      catalogCountries.value,
+      t('staticIpSupply.common.randomCity'),
+    )
+    list.push({
+      code: cityCode,
+      label: cityName && cityName !== cityCode ? `${cityName} (${cityCode})` : cityCode,
+    })
+  }
+  return list
+})
+
+const selectedRenewPlanLine = computed(() => {
+  if (renewPlanCreateForm.product_line_id === ALL_VALUE) return null
+  const id = Number(renewPlanCreateForm.product_line_id)
+  return lines.value.find((line) => line.id === id) || null
+})
+
+watch(
+  () => renewPlanSpecBuilder.country_code,
+  () => {
+    const validCodes = new Set(renewPlanBuilderCityOptions.value.map((item) => item.code))
+    if (!validCodes.has(renewPlanSpecBuilder.city_code)) {
+      renewPlanSpecBuilder.city_code = 'RANDOM'
+    }
+  },
 )
+
+watch(
+  [
+    () => renewPlanSpecManualMode.value,
+    () => renewPlanCreateForm.product_line_id,
+    () => renewPlanSpecBuilder.country_code,
+    () => renewPlanSpecBuilder.city_code,
+    () => renewPlanSpecBuilder.bandwidth_mbps,
+  ],
+  () => {
+    if (renewPlanSpecManualMode.value) return
+    const line = selectedRenewPlanLine.value
+    if (!line || !renewPlanSpecBuilder.country_code) {
+      renewPlanCreateForm.spec_key = ''
+      return
+    }
+    renewPlanCreateForm.spec_key = buildStaticIPRenewSpecKey(
+      line.code,
+      renewPlanSpecBuilder.country_code,
+      renewPlanSpecBuilder.city_code,
+      Number(renewPlanSpecBuilder.bandwidth_mbps) || 0,
+    )
+  },
+)
+
+const normalizeHotCountryCodes = (items: unknown): string[] => {
+  if (!Array.isArray(items)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of items) {
+    const code = String(raw || '').trim().toUpperCase()
+    if (/^[A-Z]{2}$/.test(code) && !seen.has(code)) {
+      seen.add(code)
+      result.push(code)
+    }
+  }
+  return result
+}
 
 const notifyUnhandledError = (err: any) => {
   if (err?.__notified) return
@@ -231,13 +369,15 @@ const fetchLines = async () => {
 
 const fetchHotCountries = async () => {
   if (!canViewHotCountries.value) {
-    hotCountriesInput.value = ''
+    hotCountriesList.value = []
+    catalogCountries.value = []
     return
   }
   try {
     const res = await staticIpSupplyAPI.getHotCountries([403])
-    const countries = (res.data?.data?.countries || []) as string[]
-    hotCountriesInput.value = countries.join(', ')
+    const data = res.data?.data as StaticIPHotCountriesResponse | undefined
+    hotCountriesList.value = normalizeHotCountryCodes(data?.countries)
+    catalogCountries.value = Array.isArray(data?.catalog_countries) ? data.catalog_countries : []
   } catch (err: any) {
     if (err?.statusCode !== 403) {
       notifyUnhandledError(err)
@@ -261,6 +401,9 @@ const fetchRoutes = async (page = 1) => {
     }
     if (routeFilters.connection_id !== ALL_VALUE) {
       params.connection_id = Number(routeFilters.connection_id)
+    }
+    if (routeFilters.country_code !== ALL_VALUE) {
+      params.country_code = routeFilters.country_code
     }
     if (routeFilters.route_status !== ALL_VALUE) {
       params.route_status = routeFilters.route_status
@@ -301,6 +444,9 @@ const fetchRenewPlans = async (page = 1) => {
     if (renewPlanFilters.product_line_id !== ALL_VALUE) {
       params.product_line_id = Number(renewPlanFilters.product_line_id)
     }
+    if (renewPlanFilters.country_code !== ALL_VALUE) {
+      params.country_code = renewPlanFilters.country_code
+    }
     if (renewPlanFilters.spec_key.trim()) {
       params.spec_key = renewPlanFilters.spec_key.trim()
     }
@@ -340,6 +486,7 @@ const refreshAll = async () => {
 const handleRenewPlanFilterReset = () => {
   renewPlanFilters.connection_id = ALL_VALUE
   renewPlanFilters.product_line_id = ALL_VALUE
+  renewPlanFilters.country_code = ALL_VALUE
   renewPlanFilters.spec_key = ''
   fetchRenewPlans(1)
 }
@@ -416,8 +563,13 @@ const handleToggleRenewPlanActive = async (plan: StaticIPSupplyRenewPlanView, ne
 
 const openCreateRenewPlanDialog = () => {
   const firstConn = sortedConnections.value[0]
+  const firstLine = lines.value[0]
   renewPlanCreateForm.connection_id = firstConn ? String(firstConn.id) : ''
-  renewPlanCreateForm.product_line_id = ALL_VALUE
+  renewPlanCreateForm.product_line_id = firstLine ? String(firstLine.id) : ALL_VALUE
+  renewPlanSpecManualMode.value = false
+  renewPlanSpecBuilder.country_code = ''
+  renewPlanSpecBuilder.city_code = 'RANDOM'
+  renewPlanSpecBuilder.bandwidth_mbps = 0
   renewPlanCreateForm.spec_key = ''
   renewPlanCreateForm.provider_plan_id = ''
   renewPlanCreateForm.name = ''
@@ -430,6 +582,32 @@ const openCreateRenewPlanDialog = () => {
   renewPlanCreateForm.is_active = true
   renewPlanCreateForm.sort_order = 30
   renewPlanDialogOpen.value = true
+}
+
+const toggleRenewPlanSpecManualMode = () => {
+  if (renewPlanSpecManualMode.value) {
+    const parsed = parseStaticIPSpecKey(renewPlanCreateForm.spec_key)
+    if (parsed) {
+      const matchedLine = lines.value.find(
+        (line) => line.code.trim().toLowerCase() === parsed.line_code.trim().toLowerCase(),
+      )
+      if (matchedLine) {
+        renewPlanCreateForm.product_line_id = String(matchedLine.id)
+      }
+      renewPlanSpecBuilder.country_code = parsed.country_code
+      renewPlanSpecBuilder.city_code = parsed.city_code || 'RANDOM'
+      renewPlanSpecBuilder.bandwidth_mbps = parsed.bandwidth_mbps
+    }
+    renewPlanSpecManualMode.value = false
+    return
+  }
+  renewPlanSpecManualMode.value = true
+}
+
+const handleManualSpecKeyInput = () => {
+  if (!renewPlanSpecManualMode.value) {
+    renewPlanSpecManualMode.value = true
+  }
 }
 
 const handleCreateRenewPlan = async () => {
@@ -489,6 +667,7 @@ const handleCreateRenewPlan = async () => {
 const handleRouteFilterReset = () => {
   routeFilters.product_line_id = ALL_VALUE
   routeFilters.connection_id = ALL_VALUE
+  routeFilters.country_code = ALL_VALUE
   routeFilters.route_status = ALL_VALUE
   fetchRoutes(1)
 }
@@ -601,22 +780,65 @@ const handleSaveLine = async () => {
 }
 
 const togglePresetCountry = (code: string) => {
-  const current = [...hotCountryCodes.value]
-  const idx = current.indexOf(code)
+  const upper = code.trim().toUpperCase()
+  const idx = hotCountriesList.value.indexOf(upper)
   if (idx >= 0) {
-    current.splice(idx, 1)
+    hotCountriesList.value.splice(idx, 1)
   } else {
-    current.push(code)
+    hotCountriesList.value.push(upper)
   }
-  hotCountriesInput.value = current.join(', ')
+}
+
+const addHotCountryCode = (code: string) => {
+  const upper = code.trim().toUpperCase()
+  if (!isValidStaticIPCountryCode(upper, catalogCountries.value)) {
+    notifyError(t('staticIpSupply.hotCountries.invalidCountryCode'))
+    return
+  }
+  if (hotCountriesList.value.includes(upper)) {
+    notifyError(t('staticIpSupply.hotCountries.alreadyAdded', { country: `${countryDisplayName(upper)} (${upper})` }))
+    return
+  }
+  hotCountriesList.value.push(upper)
+  hotCountrySearch.value = ''
+}
+
+const handleAddHotCountryInput = () => {
+  const raw = hotCountrySearch.value.trim()
+  if (!raw) return
+  const resolved = resolveStaticIPCountryCodeInput(raw, locale.value, catalogCountries.value)
+  addHotCountryCode(resolved)
+}
+
+const handleHotCountrySearchEnter = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  handleAddHotCountryInput()
+}
+
+const moveHotCountry = (index: number, delta: -1 | 1) => {
+  const target = index + delta
+  if (target < 0 || target >= hotCountriesList.value.length) return
+  const next = [...hotCountriesList.value]
+  const current = next[index]!
+  next[index] = next[target]!
+  next[target] = current
+  hotCountriesList.value = next
+}
+
+const removeHotCountry = (code: string) => {
+  hotCountriesList.value = hotCountriesList.value.filter((item) => item !== code)
 }
 
 const handleSaveHotCountries = async () => {
   savingHotCountries.value = true
   try {
-    const res = await staticIpSupplyAPI.saveHotCountries(hotCountryCodes.value)
-    const saved = (res.data?.data?.countries || []) as string[]
-    hotCountriesInput.value = saved.join(', ')
+    const res = await staticIpSupplyAPI.saveHotCountries(hotCountriesList.value)
+    const data = res.data?.data as StaticIPHotCountriesResponse | undefined
+    hotCountriesList.value = normalizeHotCountryCodes(data?.countries)
+    if (Array.isArray(data?.catalog_countries)) {
+      catalogCountries.value = data.catalog_countries
+    }
     notifySuccess(t('staticIpSupply.messages.hotCountriesSaved'))
   } catch (err: any) {
     notifyUnhandledError(err)
@@ -633,6 +855,7 @@ const isValidPositiveDecimal = (raw: string): boolean => {
 
 const openEditRouteDialog = (route: StaticIPRouteAdminView) => {
   editingRouteId.value = route.id
+  editingRoute.value = route
   routeEditForm.priority = route.priority
   routeEditForm.route_status = route.route_status
   routeEditForm.upstream_price = route.upstream_price
@@ -816,6 +1039,55 @@ const stockStatusLabel = (status?: string) => {
 const lineDisplayName = (line: StaticIPProductLine) =>
   getLocalizedText(line.name) || line.code
 
+const formatConnectionProtocol = (protocol?: string) => {
+  const labelKey = getConnectionProtocolLabelKey(protocol)
+  if (labelKey) return t(labelKey)
+  return protocol || '-'
+}
+
+const resolveProductLineName = (
+  lineId?: number,
+  lineCode?: string,
+  lineNameMap?: Record<string, string>,
+) => {
+  const direct = getLocalizedText(lineNameMap)
+  if (direct && (!lineCode || direct !== lineCode)) {
+    return direct
+  }
+  const byId = lineId ? lines.value.find((line) => line.id === lineId) : undefined
+  if (byId) return lineDisplayName(byId)
+  const normalizedCode = String(lineCode || '').trim().toLowerCase()
+  const byCode = normalizedCode
+    ? lines.value.find((line) => line.code.trim().toLowerCase() === normalizedCode)
+    : undefined
+  if (byCode) return lineDisplayName(byCode)
+  return direct || lineCode || '-'
+}
+
+const formatRouteSpec = (
+  item: StaticIPRouteAdminView | StaticIPRepricePrimaryItem | StaticIPRepriceBackupMarginItem,
+) =>
+  formatStaticIPSpecSummary(item, {
+    locale: locale.value,
+    catalogCountries: catalogCountries.value,
+    randomCityLabel: t('staticIpSupply.common.randomCity'),
+    formatDuration: (days) => t('staticIpSupply.renewPlans.durationDays', { days }),
+    includeDuration: true,
+  })
+
+const formatRenewPlanSpec = (plan: StaticIPSupplyRenewPlanView) =>
+  formatStaticIPSpecSummary(plan, {
+    locale: locale.value,
+    catalogCountries: catalogCountries.value,
+    randomCityLabel: t('staticIpSupply.common.randomCity'),
+    includeDuration: false,
+  })
+
+const routeSpecTooltip = (item: Pick<StaticIPRouteAdminView, 'sku_code' | 'renew_spec_key' | 'local_sku_id'>) => {
+  const parts = [item.sku_code || `SKU #${item.local_sku_id}`, item.renew_spec_key].filter(Boolean)
+  return parts.join(' · ')
+}
+
 onMounted(async () => {
   await refreshAll()
 })
@@ -872,7 +1144,7 @@ onMounted(async () => {
                   :key="conn.id"
                   :value="String(conn.id)"
                 >
-                  #{{ conn.id }} {{ conn.name }} ({{ conn.protocol || 'dujiao-next' }})
+                  #{{ conn.id }} {{ conn.name }} ({{ formatConnectionProtocol(conn.protocol || 'dujiao-next') }})
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -895,7 +1167,7 @@ onMounted(async () => {
               <SelectContent>
                 <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.repriceBar.allLines') }}</SelectItem>
                 <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
-                  {{ lineDisplayName(line) }} ({{ line.code }})
+                  {{ lineDisplayName(line) }}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -937,7 +1209,7 @@ onMounted(async () => {
 
       <TabsContent v-if="canViewRoutes" value="routes" class="space-y-4">
         <div class="rounded-xl border border-border bg-card p-4">
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-5">
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-6">
             <Select v-model="routeFilters.product_line_id">
               <SelectTrigger class="h-9 w-full" data-testid="route-filter-line">
                 <SelectValue :placeholder="t('staticIpSupply.routes.filters.productLine')" />
@@ -945,7 +1217,7 @@ onMounted(async () => {
               <SelectContent>
                 <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.routes.filters.allLines') }}</SelectItem>
                 <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
-                  {{ lineDisplayName(line) }} ({{ line.code }})
+                  {{ lineDisplayName(line) }}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -958,6 +1230,18 @@ onMounted(async () => {
                 <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.routes.filters.allConnections') }}</SelectItem>
                 <SelectItem v-for="conn in sortedConnections" :key="conn.id" :value="String(conn.id)">
                   #{{ conn.id }} {{ conn.name }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select v-model="routeFilters.country_code">
+              <SelectTrigger class="h-9 w-full" data-testid="route-filter-country">
+                <SelectValue :placeholder="t('staticIpSupply.routes.filters.country')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.routes.filters.allCountries') }}</SelectItem>
+                <SelectItem v-for="opt in availableCountryOptions" :key="opt.code" :value="opt.code">
+                  {{ opt.name }} ({{ opt.code }})
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -975,10 +1259,10 @@ onMounted(async () => {
             </Select>
 
             <div class="flex items-center gap-2 lg:col-span-2">
-              <Button class="h-9" data-testid="route-filter-search-btn" @click="fetchRoutes(1)">
+              <Button type="button" class="h-9" data-testid="route-filter-search-btn" @click="fetchRoutes(1)">
                 {{ t('staticIpSupply.routes.filters.search') }}
               </Button>
-              <Button class="h-9" variant="outline" @click="handleRouteFilterReset">
+              <Button type="button" class="h-9" variant="outline" @click="handleRouteFilterReset">
                 {{ t('staticIpSupply.routes.filters.reset') }}
               </Button>
             </div>
@@ -1018,25 +1302,28 @@ onMounted(async () => {
                     <IdCell :value="item.id" />
                   </TableCell>
                   <TableCell>
-                    <div class="max-w-[165px] truncate font-medium" :title="item.sku_code || `SKU #${item.local_sku_id}`">
-                      {{ item.sku_code || `SKU #${item.local_sku_id}` }}
+                    <div
+                      class="max-w-[220px] truncate font-medium"
+                      :title="routeSpecTooltip(item)"
+                    >
+                      {{ formatRouteSpec(item) }}
                     </div>
                     <div
-                      class="max-w-[165px] truncate text-xs text-muted-foreground"
-                      :title="`${item.product_line_code || '-'} · ${item.renew_spec_key}`"
+                      class="max-w-[220px] truncate text-xs text-muted-foreground"
+                      :title="item.renew_spec_key || item.sku_code || ''"
                     >
-                      {{ item.product_line_code || '-' }} · {{ item.renew_spec_key }}
+                      {{ resolveProductLineName(item.product_line_id, item.product_line_code, item.product_line_name) }}
                     </div>
                   </TableCell>
                   <TableCell>
                     <div
-                      class="max-w-[155px] truncate font-medium"
+                      class="max-w-[165px] truncate font-medium"
                       :title="`#${item.connection_id} ${item.connection_name || '-'}`"
                     >
                       #{{ item.connection_id }} {{ item.connection_name || '-' }}
                     </div>
-                    <div class="max-w-[155px] truncate text-xs text-muted-foreground" :title="item.provider_offer_key">
-                      {{ item.provider_offer_key }}
+                    <div class="max-w-[165px] truncate text-xs text-muted-foreground" :title="item.provider_offer_key">
+                      {{ formatConnectionProtocol(item.provider_protocol) }}
                     </div>
                   </TableCell>
                   <TableCell class="font-mono text-xs whitespace-nowrap">
@@ -1153,28 +1440,47 @@ onMounted(async () => {
               <SelectContent>
                 <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.renewPlans.filters.allLines') }}</SelectItem>
                 <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
-                  {{ lineDisplayName(line) }} ({{ line.code }})
+                  {{ lineDisplayName(line) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select v-model="renewPlanFilters.country_code">
+              <SelectTrigger class="h-9 w-full" data-testid="renew-plan-filter-country">
+                <SelectValue :placeholder="t('staticIpSupply.renewPlans.filters.country')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.renewPlans.filters.allCountries') }}</SelectItem>
+                <SelectItem v-for="opt in availableCountryOptions" :key="opt.code" :value="opt.code">
+                  {{ opt.name }} ({{ opt.code }})
                 </SelectItem>
               </SelectContent>
             </Select>
 
             <Input
               v-model="renewPlanFilters.spec_key"
-              class="h-9 lg:col-span-2"
+              type="search"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="search"
+              class="h-9"
               data-testid="renew-plan-filter-spec-key"
+              :aria-label="t('staticIpSupply.renewPlans.filters.specKeyPlaceholder')"
               :placeholder="t('staticIpSupply.renewPlans.filters.specKeyPlaceholder')"
               @keydown.enter="handleRenewPlanFilterEnter"
             />
 
             <div class="flex flex-wrap items-center gap-2 lg:col-span-2">
-              <Button class="h-9" data-testid="renew-plan-filter-search-btn" @click="fetchRenewPlans(1)">
+              <Button type="button" class="h-9" data-testid="renew-plan-filter-search-btn" @click="fetchRenewPlans(1)">
                 {{ t('staticIpSupply.renewPlans.filters.search') }}
               </Button>
-              <Button class="h-9" variant="outline" @click="handleRenewPlanFilterReset">
+              <Button type="button" class="h-9" variant="outline" @click="handleRenewPlanFilterReset">
                 {{ t('staticIpSupply.renewPlans.filters.reset') }}
               </Button>
               <Button
                 v-if="canCreateRenewPlans"
+                type="button"
                 class="h-9 ml-auto"
                 data-testid="create-renew-plan-btn"
                 @click="openCreateRenewPlanDialog"
@@ -1224,11 +1530,14 @@ onMounted(async () => {
                     <IdCell :value="plan.id" />
                   </TableCell>
                   <TableCell>
-                    <div class="max-w-[190px] truncate font-mono font-medium" :title="plan.spec_key">
-                      {{ plan.spec_key }}
+                    <div class="max-w-[220px] truncate font-medium" :title="plan.spec_key">
+                      {{ formatRenewPlanSpec(plan) }}
                     </div>
-                    <div class="max-w-[190px] truncate text-xs text-muted-foreground" :title="plan.product_line_code || '-'">
-                      {{ plan.product_line_code || '-' }}
+                    <div
+                      class="max-w-[220px] truncate text-xs text-muted-foreground"
+                      :title="plan.spec_key"
+                    >
+                      {{ resolveProductLineName(plan.product_line_id, plan.product_line_code, plan.product_line_name) }}
                     </div>
                   </TableCell>
                   <TableCell>
@@ -1242,7 +1551,7 @@ onMounted(async () => {
                       class="max-w-[170px] truncate text-xs text-muted-foreground"
                       :title="`${plan.name} (${plan.provider_plan_id})`"
                     >
-                      {{ plan.name }} · {{ plan.provider_plan_id }}
+                      {{ plan.name || plan.provider_plan_id }}
                     </div>
                   </TableCell>
                   <TableCell class="whitespace-nowrap">
@@ -1402,27 +1711,132 @@ onMounted(async () => {
             <CardTitle>{{ t('staticIpSupply.hotCountries.title') }}</CardTitle>
             <CardDescription>{{ t('staticIpSupply.hotCountries.description') }}</CardDescription>
           </CardHeader>
-          <CardContent class="space-y-4">
+          <CardContent class="space-y-5">
             <div class="space-y-2">
-              <Label>{{ t('staticIpSupply.hotCountries.inputLabel') }}</Label>
-              <Input
-                v-model="hotCountriesInput"
-                data-testid="hot-countries-input"
-                :placeholder="t('staticIpSupply.hotCountries.inputPlaceholder')"
-              />
+              <div class="text-sm font-medium">{{ t('staticIpSupply.hotCountries.selectedLabel') }}</div>
+              <div
+                v-if="hotCountriesList.length === 0"
+                class="rounded-lg border border-dashed border-border px-3 py-4 text-xs text-muted-foreground"
+              >
+                {{ t('staticIpSupply.hotCountries.emptySelected') }}
+              </div>
+              <ol
+                v-else
+                role="list"
+                class="flex flex-wrap gap-2"
+                data-testid="hot-countries-selected-list"
+              >
+                <li
+                  v-for="(code, index) in hotCountriesList"
+                  :key="code"
+                  class="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 py-1 pl-2.5 pr-1 text-xs font-medium text-foreground"
+                  :data-testid="`hot-country-chip-${code}`"
+                >
+                  <span class="tabular-nums text-muted-foreground">{{ index + 1 }}.</span>
+                  <span>{{ countryDisplayName(code) }}</span>
+                  <span class="font-mono text-[11px] text-muted-foreground">({{ code }})</span>
+                  <span class="ml-1 inline-flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      class="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-muted disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :disabled="index === 0"
+                      :aria-label="t('staticIpSupply.hotCountries.moveLeft', { country: countryDisplayName(code) })"
+                      :data-testid="`hot-country-move-left-${code}`"
+                      @click="moveHotCountry(index, -1)"
+                    >
+                      <ChevronLeft class="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-muted disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :disabled="index === hotCountriesList.length - 1"
+                      :aria-label="t('staticIpSupply.hotCountries.moveRight', { country: countryDisplayName(code) })"
+                      :data-testid="`hot-country-move-right-${code}`"
+                      @click="moveHotCountry(index, 1)"
+                    >
+                      <ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :aria-label="t('staticIpSupply.hotCountries.remove', { country: countryDisplayName(code) })"
+                      :data-testid="`hot-country-remove-${code}`"
+                      @click="removeHotCountry(code)"
+                    >
+                      <X class="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </span>
+                </li>
+              </ol>
+              <p v-if="hotCountriesList.length > 0" class="font-mono text-[11px] text-muted-foreground">
+                {{ t('staticIpSupply.hotCountries.codeSummary', { codes: hotCountriesList.join(', ') }) }}
+              </p>
             </div>
 
             <div class="space-y-2">
-              <Label class="text-xs text-muted-foreground">{{ t('staticIpSupply.hotCountries.quickAdd') }}</Label>
+              <Label for="hot-country-search-input">{{ t('staticIpSupply.hotCountries.searchLabel') }}</Label>
+              <div class="flex flex-wrap items-center gap-2">
+                <Input
+                  id="hot-country-search-input"
+                  v-model="hotCountrySearch"
+                  type="search"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="done"
+                  class="h-9 max-w-md flex-1"
+                  data-testid="hot-countries-input"
+                  :placeholder="t('staticIpSupply.hotCountries.searchPlaceholder')"
+                  @keydown.enter="handleHotCountrySearchEnter"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  class="h-9"
+                  data-testid="hot-country-add-btn"
+                  :disabled="!hotCountrySearch.trim()"
+                  @click="handleAddHotCountryInput"
+                >
+                  <Plus class="mr-1 h-4 w-4" aria-hidden="true" />
+                  {{ t('staticIpSupply.hotCountries.addBtn') }}
+                </Button>
+              </div>
+              <div
+                v-if="hotCountrySearch.trim() && filteredHotCountryOptions.length === 0"
+                class="text-xs text-muted-foreground"
+              >
+                {{ t('staticIpSupply.hotCountries.noMatchingCountries') }}
+              </div>
+              <div v-else-if="filteredHotCountryOptions.length > 0" class="flex flex-wrap gap-1.5 pt-1">
+                <Button
+                  v-for="opt in filteredHotCountryOptions"
+                  :key="opt.code"
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  class="h-7 border border-dashed border-border px-2 text-xs"
+                  :data-testid="`hot-country-option-${opt.code}`"
+                  @click="addHotCountryCode(opt.code)"
+                >
+                  <Plus class="mr-1 h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                  {{ opt.name }} · {{ opt.code }}
+                </Button>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="text-xs font-medium text-muted-foreground">{{ t('staticIpSupply.hotCountries.quickAdd') }}</div>
               <div class="flex flex-wrap gap-2">
                 <Button
                   v-for="code in PRESET_COUNTRIES"
                   :key="code"
+                  type="button"
                   size="sm"
-                  :variant="hotCountryCodes.includes(code) ? 'default' : 'outline'"
+                  :variant="hotCountriesList.includes(code) ? 'default' : 'outline'"
+                  :data-testid="`hot-country-preset-${code}`"
                   @click="togglePresetCountry(code)"
                 >
-                  {{ code }}
+                  {{ countryDisplayName(code) }} · {{ code }}
                 </Button>
               </div>
             </div>
@@ -1430,6 +1844,7 @@ onMounted(async () => {
             <div>
               <Button
                 v-if="canManageHotCountries"
+                type="button"
                 data-testid="save-hot-countries-btn"
                 :disabled="savingHotCountries"
                 @click="handleSaveHotCountries"
@@ -1453,7 +1868,7 @@ onMounted(async () => {
               t('staticIpSupply.repriceDialog.meta', {
                 rate: repricePreview.exchange_rate,
                 markup: repricePreview.price_markup_percent,
-                rounding: repricePreview.price_rounding_mode || 'none',
+                rounding: t(getPriceRoundingModeLabelKey(repricePreview.price_rounding_mode)),
                 minMargin: repricePreview.min_margin_percent,
               })
             }}
@@ -1525,8 +1940,10 @@ onMounted(async () => {
                 <TableBody>
                   <TableRow v-for="item in repricePreview.primary_items" :key="item.route_id">
                     <TableCell>
-                      <div class="font-medium">{{ item.sku_code }}</div>
-                      <div class="text-xs text-muted-foreground">{{ item.product_line_code }}</div>
+                      <div class="font-medium" :title="item.sku_code">{{ formatRouteSpec(item) }}</div>
+                      <div class="text-xs text-muted-foreground" :title="item.renew_spec_key || item.sku_code">
+                        {{ resolveProductLineName(item.product_line_id, item.product_line_code, item.product_line_name) }}
+                      </div>
                     </TableCell>
                     <TableCell><Badge variant="outline">{{ item.priority }}</Badge></TableCell>
                     <TableCell class="font-mono text-xs">
@@ -1545,7 +1962,7 @@ onMounted(async () => {
                     <TableCell class="text-xs">
                       <div v-if="item.renew_plans.length === 0" class="text-muted-foreground">-</div>
                       <div v-for="plan in item.renew_plans" :key="plan.renew_plan_id" class="font-mono">
-                        {{ plan.duration_days }}d: {{ plan.old_price }} → {{ plan.new_price }}
+                        {{ t('staticIpSupply.renewPlans.durationDays', { days: plan.duration_days }) }}: {{ plan.old_price }} → {{ plan.new_price }}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -1586,8 +2003,10 @@ onMounted(async () => {
                     :class="item.will_pause ? 'bg-destructive/5' : ''"
                   >
                     <TableCell>
-                      <div class="font-medium">{{ item.sku_code }}</div>
-                      <div class="text-xs text-muted-foreground">{{ item.product_line_code }} · P{{ item.priority }}</div>
+                      <div class="font-medium" :title="item.sku_code">{{ formatRouteSpec(item) }}</div>
+                      <div class="text-xs text-muted-foreground" :title="item.renew_spec_key || item.sku_code">
+                        {{ resolveProductLineName(item.product_line_id, item.product_line_code, item.product_line_name) }} · P{{ item.priority }}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline">
@@ -1654,7 +2073,7 @@ onMounted(async () => {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem v-for="conn in sortedConnections" :key="conn.id" :value="String(conn.id)">
-                  #{{ conn.id }} {{ conn.name }} ({{ conn.protocol || 'dujiao-next' }})
+                  #{{ conn.id }} {{ conn.name }} ({{ formatConnectionProtocol(conn.protocol || 'dujiao-next') }})
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -1676,7 +2095,7 @@ onMounted(async () => {
               <SelectContent>
                 <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.syncDialog.allActiveLines') }}</SelectItem>
                 <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
-                  {{ lineDisplayName(line) }} ({{ line.code }})
+                  {{ lineDisplayName(line) }}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -1712,11 +2131,44 @@ onMounted(async () => {
     </Dialog>
 
     <Dialog v-model:open="routeDialogOpen">
-      <DialogScrollContent class="max-w-md" data-testid="edit-route-dialog">
+      <DialogScrollContent class="max-w-lg" data-testid="edit-route-dialog">
         <DialogHeader>
           <DialogTitle>{{ t('staticIpSupply.routes.editDialog.title', { id: editingRouteId ?? '' }) }}</DialogTitle>
         </DialogHeader>
         <div class="space-y-4">
+          <div
+            v-if="editingRoute"
+            class="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
+            data-testid="edit-route-summary"
+          >
+            <div class="font-medium text-foreground">{{ formatRouteSpec(editingRoute) }}</div>
+            <div class="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+              <span>
+                {{ t('staticIpSupply.routes.editDialog.productLine') }}:
+                <span class="text-foreground">
+                  {{ resolveProductLineName(editingRoute.product_line_id, editingRoute.product_line_code, editingRoute.product_line_name) }}
+                </span>
+              </span>
+              <span>
+                {{ t('staticIpSupply.routes.editDialog.connection') }}:
+                <span class="text-foreground">
+                  #{{ editingRoute.connection_id }} {{ editingRoute.connection_name || '-' }}
+                </span>
+              </span>
+            </div>
+            <div class="space-y-0.5 border-t border-border/60 pt-2 font-mono text-[11px] text-muted-foreground">
+              <div class="break-all">
+                {{ t('staticIpSupply.routes.editDialog.skuCode') }}: {{ editingRoute.sku_code || `SKU #${editingRoute.local_sku_id}` }}
+              </div>
+              <div v-if="editingRoute.provider_offer_key" class="break-all">
+                {{ t('staticIpSupply.routes.editDialog.offerKey') }}: {{ editingRoute.provider_offer_key }}
+              </div>
+              <div v-if="editingRoute.renew_spec_key" class="break-all">
+                {{ t('staticIpSupply.routes.editDialog.renewSpecKey') }}: {{ editingRoute.renew_spec_key }}
+              </div>
+            </div>
+          </div>
+
           <div class="space-y-1.5">
             <Label>{{ t('staticIpSupply.routes.editDialog.priority') }}</Label>
             <Input v-model.number="routeEditForm.priority" type="number" class="h-9" />
@@ -1949,36 +2401,137 @@ onMounted(async () => {
                   <SelectContent>
                     <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.renewPlans.dialog.productLineNone') }}</SelectItem>
                     <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
-                      {{ lineDisplayName(line) }} ({{ line.code }})
+                      {{ lineDisplayName(line) }}
                     </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div class="flex flex-col gap-1.5">
-                <Label for="renew-plan-spec-key" class="block leading-snug">
-                  {{ t('staticIpSupply.renewPlans.dialog.specKey') }}
-                  <span class="text-destructive" aria-hidden="true">*</span>
-                </Label>
-                <Input
-                  id="renew-plan-spec-key"
-                  v-model="renewPlanCreateForm.spec_key"
-                  class="h-9 font-mono"
-                  data-testid="create-renew-plan-spec-key"
-                  :placeholder="t('staticIpSupply.renewPlans.dialog.specKeyPlaceholder')"
-                />
+            </div>
+
+            <div class="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-medium text-foreground">
+                  {{ t('staticIpSupply.renewPlans.dialog.visualBuilderTitle') }}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  class="h-7 px-2 text-xs"
+                  data-testid="toggle-renew-plan-spec-mode-btn"
+                  @click="toggleRenewPlanSpecManualMode"
+                >
+                  {{
+                    renewPlanSpecManualMode
+                      ? t('staticIpSupply.renewPlans.dialog.visualBuilderToggle')
+                      : t('staticIpSupply.renewPlans.dialog.manualSpecKeyToggle')
+                  }}
+                </Button>
               </div>
-              <div class="flex flex-col gap-1.5">
-                <Label for="renew-plan-name" class="block leading-snug">
-                  {{ t('staticIpSupply.renewPlans.dialog.name') }}
-                </Label>
-                <Input
-                  id="renew-plan-name"
-                  v-model="renewPlanCreateForm.name"
-                  class="h-9"
-                  data-testid="create-renew-plan-name"
-                  :placeholder="t('staticIpSupply.renewPlans.dialog.namePlaceholder')"
-                />
+
+              <div v-if="!renewPlanSpecManualMode" class="space-y-3">
+                <p
+                  v-if="renewPlanCreateForm.product_line_id === ALL_VALUE"
+                  class="text-xs text-amber-600 dark:text-amber-400"
+                >
+                  {{ t('staticIpSupply.renewPlans.dialog.selectLineForBuilder') }}
+                </p>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div class="flex flex-col gap-1.5">
+                    <Label for="renew-plan-builder-country" class="block leading-snug">
+                      {{ t('staticIpSupply.renewPlans.dialog.country') }}
+                      <span class="text-destructive" aria-hidden="true">*</span>
+                    </Label>
+                    <Select v-model="renewPlanSpecBuilder.country_code">
+                      <SelectTrigger
+                        id="renew-plan-builder-country"
+                        class="h-9 w-full"
+                        data-testid="create-renew-plan-country"
+                      >
+                        <SelectValue :placeholder="t('staticIpSupply.renewPlans.dialog.countryPlaceholder')" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="opt in availableCountryOptions" :key="opt.code" :value="opt.code">
+                          {{ opt.name }} ({{ opt.code }})
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div class="flex flex-col gap-1.5">
+                    <Label for="renew-plan-builder-city" class="block leading-snug">
+                      {{ t('staticIpSupply.renewPlans.dialog.city') }}
+                    </Label>
+                    <Select v-model="renewPlanSpecBuilder.city_code">
+                      <SelectTrigger
+                        id="renew-plan-builder-city"
+                        class="h-9 w-full"
+                        data-testid="create-renew-plan-city"
+                      >
+                        <SelectValue :placeholder="t('staticIpSupply.renewPlans.dialog.cityPlaceholder')" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="city in renewPlanBuilderCityOptions" :key="city.code" :value="city.code">
+                          {{ city.label }}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div class="flex flex-col gap-1.5">
+                    <Label for="renew-plan-builder-bandwidth" class="block leading-snug">
+                      {{ t('staticIpSupply.renewPlans.dialog.bandwidthMbps') }}
+                    </Label>
+                    <Input
+                      id="renew-plan-builder-bandwidth"
+                      v-model.number="renewPlanSpecBuilder.bandwidth_mbps"
+                      type="number"
+                      min="0"
+                      class="h-9 tabular-nums"
+                      data-testid="create-renew-plan-bandwidth"
+                      :placeholder="t('staticIpSupply.renewPlans.dialog.bandwidthPlaceholder')"
+                    />
+                  </div>
+                </div>
               </div>
+
+              <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 sm:items-end">
+                <div class="flex flex-col gap-1.5">
+                  <Label for="renew-plan-spec-key" class="block leading-snug">
+                    {{
+                      renewPlanSpecManualMode
+                        ? t('staticIpSupply.renewPlans.dialog.specKey')
+                        : t('staticIpSupply.renewPlans.dialog.generatedSpecKey')
+                    }}
+                    <span class="text-destructive" aria-hidden="true">*</span>
+                  </Label>
+                  <Input
+                    id="renew-plan-spec-key"
+                    v-model="renewPlanCreateForm.spec_key"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    class="h-9 font-mono"
+                    :class="!renewPlanSpecManualMode ? 'bg-muted/40' : ''"
+                    data-testid="create-renew-plan-spec-key"
+                    :placeholder="t('staticIpSupply.renewPlans.dialog.specKeyPlaceholder')"
+                    @input="handleManualSpecKeyInput"
+                  />
+                </div>
+                <div class="flex flex-col gap-1.5">
+                  <Label for="renew-plan-name" class="block leading-snug">
+                    {{ t('staticIpSupply.renewPlans.dialog.name') }}
+                  </Label>
+                  <Input
+                    id="renew-plan-name"
+                    v-model="renewPlanCreateForm.name"
+                    class="h-9"
+                    data-testid="create-renew-plan-name"
+                    :placeholder="t('staticIpSupply.renewPlans.dialog.namePlaceholder')"
+                  />
+                </div>
+              </div>
+              <p class="text-[11px] text-muted-foreground">
+                {{ t('staticIpSupply.renewPlans.dialog.generatedSpecKeyHint') }}
+              </p>
             </div>
 
             <div class="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-12 sm:grid-rows-[auto_auto] sm:gap-y-1.5">

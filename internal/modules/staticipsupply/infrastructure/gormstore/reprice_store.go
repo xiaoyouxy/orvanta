@@ -247,11 +247,10 @@ func (s *Store) ListSupplyRenewPlans(filter contract.SupplyRenewPlanListFilter) 
 	}
 	if specKey := strings.TrimSpace(filter.SpecKey); specKey != "" {
 		like := "%" + specKey + "%"
-		if dialect := gormutil.DialectName(s.db); dialect == "postgres" || dialect == "postgresql" {
-			query = query.Where("static_ip_renew_plans.spec_key ILIKE ?", like)
-		} else {
-			query = query.Where("static_ip_renew_plans.spec_key LIKE ?", like)
-		}
+		query = applyCaseInsensitiveLike(s.db, query, "static_ip_renew_plans.spec_key", like)
+	}
+	if cc := strings.ToUpper(strings.TrimSpace(filter.CountryCode)); cc != "" {
+		query = applySpecKeyCountryFilter(s.db, query, "static_ip_renew_plans.spec_key", cc)
 	}
 	if filter.IsActive != nil {
 		query = query.Where("static_ip_renew_plans.is_active = ?", *filter.IsActive)

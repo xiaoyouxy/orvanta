@@ -41,12 +41,14 @@ type RepriceRenewPlanItem struct {
 
 // RepricePrimaryItem describes a local auto-priced SKU whose highest-priority active route belongs to the target connection.
 type RepricePrimaryItem struct {
+	contract.SpecDisplay
 	RouteID          uint                   `json:"route_id"`
 	LocalSKUID       uint                   `json:"local_sku_id"`
 	LocalProductID   uint                   `json:"local_product_id"`
 	ProductLineID    uint                   `json:"product_line_id"`
 	ProductLineCode  string                 `json:"product_line_code"`
 	SKUCode          string                 `json:"sku_code"`
+	DurationDays     int                    `json:"duration_days,omitempty"`
 	RenewSpecKey     string                 `json:"renew_spec_key"`
 	Priority         int                    `json:"priority"`
 	UpstreamPrice    money.Amount           `json:"upstream_price"`
@@ -63,12 +65,14 @@ type RepricePrimaryItem struct {
 
 // RepriceBackupMarginItem describes a backup route or fixed-price SKU whose retail price is preserved while margin is audited.
 type RepriceBackupMarginItem struct {
+	contract.SpecDisplay
 	RouteID          uint            `json:"route_id"`
 	LocalSKUID       uint            `json:"local_sku_id"`
 	LocalProductID   uint            `json:"local_product_id"`
 	ProductLineID    uint            `json:"product_line_id"`
 	ProductLineCode  string          `json:"product_line_code"`
 	SKUCode          string          `json:"sku_code"`
+	DurationDays     int             `json:"duration_days,omitempty"`
 	RenewSpecKey     string          `json:"renew_spec_key"`
 	Priority         int             `json:"priority"`
 	RouteStatus      string          `json:"route_status"`
@@ -188,7 +192,7 @@ func (s *Service) PreviewReprice(input RepriceInput) (*RepricePreviewResult, err
 	if !ok {
 		return nil, fmt.Errorf("%w: repository does not support batch reprice", contract.ErrInvalidInput)
 	}
-	plan, err := loadAndBuildRepricePlan(s.repo, repriceRepo, conn, pricingCfg, input.ProductLineID)
+	plan, err := loadAndBuildRepricePlan(s.repo, repriceRepo, s.geo, conn, pricingCfg, input.ProductLineID)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +214,7 @@ func (s *Service) ApplyReprice(input RepriceInput) (*RepriceApplyResult, error) 
 		if !ok {
 			return fmt.Errorf("%w: transaction repository does not support batch reprice", contract.ErrInvalidInput)
 		}
-		computed, err := loadAndBuildRepricePlan(tx, txReprice, conn, pricingCfg, input.ProductLineID)
+		computed, err := loadAndBuildRepricePlan(tx, txReprice, s.geo, conn, pricingCfg, input.ProductLineID)
 		if err != nil {
 			return err
 		}
@@ -279,6 +283,7 @@ func (s *Service) loadRepriceConnectionConfig(input RepriceInput) (*contract.Con
 func loadAndBuildRepricePlan(
 	repo contract.Repository,
 	repriceRepo RepriceRepository,
+	geo *domain.GeoCatalog,
 	conn *contract.ConnectionSummary,
 	pricingCfg staticIPPricingConfig,
 	productLineID uint,
@@ -329,7 +334,7 @@ func loadAndBuildRepricePlan(
 		return nil, err
 	}
 
-	return buildRepricePlan(conn, pricingCfg, lines, connRoutes, skus, allSiblingRoutes, renewPlans), nil
+	return buildRepricePlan(geo, conn, pricingCfg, lines, connRoutes, skus, allSiblingRoutes, renewPlans), nil
 }
 
 func emptyRepricePreview(conn *contract.ConnectionSummary, cfg staticIPPricingConfig) *RepricePreviewResult {
@@ -346,6 +351,7 @@ func emptyRepricePreview(conn *contract.ConnectionSummary, cfg staticIPPricingCo
 }
 
 func buildRepricePlan(
+	geo *domain.GeoCatalog,
 	conn *contract.ConnectionSummary,
 	cfg staticIPPricingConfig,
 	lines []domain.ProductLine,
@@ -405,7 +411,15 @@ func buildRepricePlan(
 		if !ok {
 			continue
 		}
-		line := lineByProductID[sku.ProductID]
+		var line domain.ProductLine
+		var linePtr *domain.ProductLine
+		if foundLine, hasLine := lineByProductID[sku.ProductID]; hasLine {
+			line = foundLine
+			lineCopy := foundLine
+			linePtr = &lineCopy
+		}
+		skuCopy := sku
+		specDisplay, durationDays := buildSpecDisplay(geo, linePtr, &skuCopy, r.ProviderSpecJSON, r.RenewSpecKey)
 		pricingMode := resolveSKUPricingMode(sku)
 		primary, hasPrimary := primaryRouteBySKU[r.LocalSKUID]
 		effectiveUpstream := computeEffectiveUpstreamPrice(r, sku, cfg)
@@ -425,12 +439,14 @@ func buildRepricePlan(
 			marginAmount, marginPercent, negMargin, marginWarn := computeMargin(newRetail, localCost, cfg.MinMarginPercent)
 
 			item := RepricePrimaryItem{
+				SpecDisplay:      specDisplay,
 				RouteID:          r.ID,
 				LocalSKUID:       sku.ID,
 				LocalProductID:   sku.ProductID,
 				ProductLineID:    line.ID,
 				ProductLineCode:  line.Code,
 				SKUCode:          sku.SKUCode,
+				DurationDays:     durationDays,
 				RenewSpecKey:     r.RenewSpecKey,
 				Priority:         r.Priority,
 				UpstreamPrice:    money.FromDecimal(effectiveUpstream),
@@ -500,12 +516,14 @@ func buildRepricePlan(
 		willPause := negMargin && r.RouteStatus != domain.RouteStatusPaused
 
 		preview.BackupMarginItems = append(preview.BackupMarginItems, RepriceBackupMarginItem{
+			SpecDisplay:      specDisplay,
 			RouteID:          r.ID,
 			LocalSKUID:       sku.ID,
 			LocalProductID:   sku.ProductID,
 			ProductLineID:    line.ID,
 			ProductLineCode:  line.Code,
 			SKUCode:          sku.SKUCode,
+			DurationDays:     durationDays,
 			RenewSpecKey:     r.RenewSpecKey,
 			Priority:         r.Priority,
 			RouteStatus:      r.RouteStatus,
