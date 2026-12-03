@@ -279,8 +279,22 @@ func calcAffiliateConversion(validOrders, clicks int64) float64 {
 	return math.Round(value*100) / 100
 }
 
+func normalizeReferralStatusFilter(raw string) (string, error) {
+	status := strings.ToLower(strings.TrimSpace(raw))
+	switch status {
+	case "", "all", "converted", "unconverted":
+		return status, nil
+	default:
+		return "", ErrReferralStatusInvalid
+	}
+}
+
 // ListUserReferrals lists masked referred customers belonging strictly to the caller's affiliate profile.
 func (s *Service) ListUserReferrals(userID uint, page, pageSize int, status string) ([]UserReferralItem, int64, error) {
+	normalizedStatus, err := normalizeReferralStatusFilter(status)
+	if err != nil {
+		return nil, 0, err
+	}
 	if userID == 0 || s.repo == nil {
 		return []UserReferralItem{}, 0, nil
 	}
@@ -295,7 +309,7 @@ func (s *Service) ListUserReferrals(userID uint, page, pageSize int, status stri
 		Page:               page,
 		PageSize:           pageSize,
 		AffiliateProfileID: profile.ID,
-		Status:             strings.TrimSpace(status),
+		Status:             normalizedStatus,
 	})
 	if err != nil {
 		return nil, 0, err
@@ -317,6 +331,10 @@ func (s *Service) ListUserReferrals(userID uint, page, pageSize int, status stri
 
 // ListAdminProfileReferrals lists full referred-customer rows for an affiliate profile in admin view.
 func (s *Service) ListAdminProfileReferrals(profileID uint, page, pageSize int, status string) ([]AdminReferralItem, int64, error) {
+	normalizedStatus, err := normalizeReferralStatusFilter(status)
+	if err != nil {
+		return nil, 0, err
+	}
 	if profileID == 0 || s.repo == nil {
 		return nil, 0, ErrNotFound
 	}
@@ -331,7 +349,7 @@ func (s *Service) ListAdminProfileReferrals(profileID uint, page, pageSize int, 
 		Page:               page,
 		PageSize:           pageSize,
 		AffiliateProfileID: profile.ID,
-		Status:             strings.TrimSpace(status),
+		Status:             normalizedStatus,
 	})
 	if err != nil {
 		return nil, 0, err

@@ -60,6 +60,10 @@ func (h *Handler) TrackAffiliateClick(c *gin.Context) {
 		ginutil.RespondBindError(c, err)
 		return
 	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.VisitorKey)), "channel:") {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
 
 	if err := h.svc.TrackClick(affiliateapp.TrackClickInput{
 		AffiliateCode: req.AffiliateCode,
@@ -150,6 +154,10 @@ func (h *Handler) ListAffiliateReferrals(c *gin.Context) {
 
 	rows, total, err := h.svc.ListUserReferrals(uid, page, pageSize, status)
 	if err != nil {
+		if errors.Is(err, affiliateapp.ErrReferralStatusInvalid) {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+			return
+		}
 		ginutil.RespondError(c, response.CodeInternal, "error.user_fetch_failed", err)
 		return
 	}

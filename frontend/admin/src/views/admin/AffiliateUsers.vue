@@ -55,8 +55,11 @@ const referralStatusOptions = computed(() => [
   { value: 'unconverted' as const, label: t('admin.affiliatesUsers.referrals.filters.unconverted') },
 ])
 
+let referralsSeq = 0
+
 const fetchProfileReferrals = async (page = 1) => {
   if (!referralsTargetProfileID.value || !canViewReferrals.value) return
+  const seq = ++referralsSeq
   referralsLoading.value = true
   try {
     const response = await adminAPI.getAffiliateUserReferrals(referralsTargetProfileID.value, {
@@ -64,12 +67,20 @@ const fetchProfileReferrals = async (page = 1) => {
       page_size: referralsPagination.value.page_size,
       status: referralsStatus.value,
     })
-    referralsRows.value = (response.data.data as AdminAffiliateReferral[]) || []
-    referralsPagination.value = response.data.pagination || referralsPagination.value
+    if (seq !== referralsSeq) return
+    const nextRows = (response.data.data as AdminAffiliateReferral[]) || []
+    const nextPagination = response.data.pagination || referralsPagination.value
+    if (page > 1 && nextRows.length === 0 && nextPagination.total_page >= 1 && page > nextPagination.total_page) {
+      await fetchProfileReferrals(nextPagination.total_page)
+      return
+    }
+    referralsRows.value = nextRows
+    referralsPagination.value = nextPagination
   } catch {
+    if (seq !== referralsSeq) return
     referralsRows.value = []
   } finally {
-    referralsLoading.value = false
+    if (seq === referralsSeq) referralsLoading.value = false
   }
 }
 
@@ -156,7 +167,10 @@ const conversionRateText = (stats: Record<string, unknown> | undefined) => {
   return `${value.toFixed(2)}%`
 }
 
+let rowsSeq = 0
+
 const fetchRows = async (page = 1, options: ListFetchOptions = {}) => {
+  const seq = ++rowsSeq
   if (!options.preserveRows) loading.value = true
   try {
     const response = await adminAPI.getAffiliateUsers({
@@ -166,6 +180,7 @@ const fetchRows = async (page = 1, options: ListFetchOptions = {}) => {
       code: filters.code || undefined,
       status: normalizeFilterValue(filters.status) || undefined,
     })
+    if (seq !== rowsSeq) return
     rows.value = (response.data.data as any[]) || []
     const currentIDs = new Set(
       rows.value
@@ -175,12 +190,13 @@ const fetchRows = async (page = 1, options: ListFetchOptions = {}) => {
     selectedIds.value = selectedIds.value.filter((id) => currentIDs.has(id))
     pagination.value = response.data.pagination || pagination.value
   } catch {
+    if (seq !== rowsSeq) return
     if (!options.preserveRows) {
       rows.value = []
       selectedIds.value = []
     }
   } finally {
-    if (!options.preserveRows) loading.value = false
+    if (seq === rowsSeq && !options.preserveRows) loading.value = false
   }
 }
 

@@ -753,10 +753,11 @@ func (r *Store) GetProfileStatsBatch(profileIDs []uint) (map[uint]affiliatecontr
 			AffiliateProfileID uint  `gorm:"column:affiliate_profile_id"`
 			Total              int64 `gorm:"column:total"`
 		}
-		if err := r.db.Model(&affiliatedomain.Referral{}).
-			Select("affiliate_profile_id, COUNT(*) AS total").
-			Where("affiliate_profile_id IN ?", profileIDs).
-			Group("affiliate_profile_id").
+		if err := r.db.Table("affiliate_referrals AS r").
+			Joins("INNER JOIN users u ON u.id = r.referred_user_id AND u.deleted_at IS NULL").
+			Select("r.affiliate_profile_id, COUNT(*) AS total").
+			Where("r.affiliate_profile_id IN ?", profileIDs).
+			Group("r.affiliate_profile_id").
 			Scan(&referralRows).Error; err != nil {
 			return nil, err
 		}
@@ -864,6 +865,7 @@ func (r *Store) ListReferralsByProfile(filter affiliatecontract.ReferralListFilt
 		}
 		var allKeys []refKey
 		if err := r.db.Table("affiliate_referrals AS r").
+			Joins("INNER JOIN users u ON u.id = r.referred_user_id AND u.deleted_at IS NULL").
 			Select("r.id, r.referred_user_id").
 			Where("r.affiliate_profile_id = ?", filter.AffiliateProfileID).
 			Order("r.created_at DESC, r.id DESC").
@@ -895,6 +897,7 @@ func (r *Store) ListReferralsByProfile(filter affiliatecontract.ReferralListFilt
 		}
 	} else {
 		query := r.db.Table("affiliate_referrals AS r").
+			Joins("INNER JOIN users u ON u.id = r.referred_user_id AND u.deleted_at IS NULL").
 			Where("r.affiliate_profile_id = ?", filter.AffiliateProfileID)
 		if err := query.Count(&total).Error; err != nil {
 			return nil, 0, err

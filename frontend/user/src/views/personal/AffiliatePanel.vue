@@ -459,39 +459,70 @@ const loadDashboard = async () => {
   }
 }
 
+let commissionsSeq = 0
+let withdrawsSeq = 0
+let referralsSeq = 0
+
 const loadCommissions = async (page = 1) => {
+  const seq = ++commissionsSeq
   commissionsLoading.value = true
   try {
     const response = await affiliateAPI.commissions({
       page,
       page_size: commissionsPagination.page_size,
     })
-    commissions.value = response.data.data || []
-    Object.assign(commissionsPagination, response.data.pagination || commissionsPagination)
-  } catch {
+    if (seq !== commissionsSeq) return
+    const nextRows = response.data.data || []
+    const nextPagination = response.data.pagination || commissionsPagination
+    if (page > 1 && nextRows.length === 0 && nextPagination.total_page >= 1 && page > nextPagination.total_page) {
+      await loadCommissions(nextPagination.total_page)
+      return
+    }
+    commissions.value = nextRows
+    Object.assign(commissionsPagination, nextPagination)
+  } catch (err: any) {
+    if (seq !== commissionsSeq) return
     commissions.value = []
+    panelAlert.value = {
+      level: 'error',
+      message: err?.message || t('personalCenter.affiliate.errors.loadFailed'),
+    }
   } finally {
-    commissionsLoading.value = false
+    if (seq === commissionsSeq) commissionsLoading.value = false
   }
 }
 
 const loadWithdraws = async (page = 1) => {
+  const seq = ++withdrawsSeq
   withdrawsLoading.value = true
   try {
     const response = await affiliateAPI.withdraws({
       page,
       page_size: withdrawsPagination.page_size,
     })
-    withdraws.value = response.data.data || []
-    Object.assign(withdrawsPagination, response.data.pagination || withdrawsPagination)
-  } catch {
+    if (seq !== withdrawsSeq) return
+    const nextRows = response.data.data || []
+    const nextPagination = response.data.pagination || withdrawsPagination
+    if (page > 1 && nextRows.length === 0 && nextPagination.total_page >= 1 && page > nextPagination.total_page) {
+      await loadWithdraws(nextPagination.total_page)
+      return
+    }
+    withdraws.value = nextRows
+    Object.assign(withdrawsPagination, nextPagination)
+  } catch (err: any) {
+    if (seq !== withdrawsSeq) return
     withdraws.value = []
+    panelAlert.value = {
+      level: 'error',
+      message: err?.message || t('personalCenter.affiliate.errors.loadFailed'),
+    }
   } finally {
-    withdrawsLoading.value = false
+    if (seq === withdrawsSeq) withdrawsLoading.value = false
   }
 }
 
 const loadReferrals = async (page = 1) => {
+  const seq = ++referralsSeq
   referralsLoading.value = true
   try {
     const response = await affiliateAPI.referrals({
@@ -499,12 +530,24 @@ const loadReferrals = async (page = 1) => {
       page_size: referralsPagination.page_size,
       status: referralsStatus.value,
     })
-    referrals.value = response.data.data || []
-    Object.assign(referralsPagination, response.data.pagination || referralsPagination)
-  } catch {
+    if (seq !== referralsSeq) return
+    const nextRows = response.data.data || []
+    const nextPagination = response.data.pagination || referralsPagination
+    if (page > 1 && nextRows.length === 0 && nextPagination.total_page >= 1 && page > nextPagination.total_page) {
+      await loadReferrals(nextPagination.total_page)
+      return
+    }
+    referrals.value = nextRows
+    Object.assign(referralsPagination, nextPagination)
+  } catch (err: any) {
+    if (seq !== referralsSeq) return
     referrals.value = []
+    panelAlert.value = {
+      level: 'error',
+      message: err?.message || t('personalCenter.affiliate.errors.loadFailed'),
+    }
   } finally {
-    referralsLoading.value = false
+    if (seq === referralsSeq) referralsLoading.value = false
   }
 }
 

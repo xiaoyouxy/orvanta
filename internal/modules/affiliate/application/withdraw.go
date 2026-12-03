@@ -235,6 +235,11 @@ func (s *Service) ReviewWithdraw(adminID, withdrawID uint, action, rejectReason 
 				}
 			}
 		} else {
+			if req.AffiliateProfileID > 0 {
+				if _, err := repoTx.GetProfileByIDForUpdate(req.AffiliateProfileID); err != nil {
+					return err
+				}
+			}
 			allRows, err := repoTx.ListCommissionsForWithdrawPayForUpdate(withdrawID)
 			if err != nil {
 				return err

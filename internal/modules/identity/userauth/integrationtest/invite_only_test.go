@@ -330,8 +330,8 @@ func TestPR06AllRegistrationPathsAffiliateBindingAndResellerSkip(t *testing.T) {
 			t.Fatalf("bot provision: created=%v err=%v", created, err)
 		}
 		last := binder.calls[len(binder.calls)-1]
-		if last.UserID != uBot.ID || last.Code != "PARTNER1" || last.VisitorKey != "880011" {
-			t.Fatalf("bot provision must pass channel_user_id as visitor_key: %+v", last)
+		if last.UserID != uBot.ID || last.Code != "PARTNER1" || last.VisitorKey != "channel:tg:880011" {
+			t.Fatalf("bot provision must namespace channel_user_id as visitor_key: %+v", last)
 		}
 	})
 

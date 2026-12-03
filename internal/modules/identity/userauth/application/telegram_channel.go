@@ -49,7 +49,7 @@ func (s *Service) ProvisionTelegramChannelIdentity(input TelegramChannelIdentity
 	}
 	visitorKey := strings.TrimSpace(input.AffiliateVisitorKey)
 	if visitorKey == "" {
-		visitorKey = verified.ProviderUserID
+		visitorKey = "channel:tg:" + verified.ProviderUserID
 	}
 	return s.provisionTelegramChannelIdentity(verified, input.InviteCode, AffiliateBindContext{
 		Code:       strings.TrimSpace(input.AffiliateCode),

@@ -347,11 +347,14 @@ func (h *AdminHandler) ListAffiliateUserReferrals(c *gin.Context) {
 	status := strings.TrimSpace(c.Query("status"))
 	rows, total, err := h.svc.ListAdminProfileReferrals(id, page, pageSize, status)
 	if err != nil {
-		if errors.Is(err, affiliateapp.ErrNotFound) {
+		switch {
+		case errors.Is(err, affiliateapp.ErrNotFound):
 			ginutil.RespondError(c, response.CodeNotFound, "error.bad_request", nil)
-			return
+		case errors.Is(err, affiliateapp.ErrReferralStatusInvalid):
+			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		default:
+			ginutil.RespondError(c, response.CodeInternal, "error.user_fetch_failed", err)
 		}
-		ginutil.RespondError(c, response.CodeInternal, "error.user_fetch_failed", err)
 		return
 	}
 	response.SuccessWithPage(c, rows, response.BuildPagination(page, pageSize, total))
@@ -388,6 +391,7 @@ func (h *AdminHandler) SetUserAffiliateReferrer(c *gin.Context) {
 		ginutil.RespondBindError(c, err)
 		return
 	}
+	before, _ := h.svc.GetAdminUserReferrer(userID)
 	referrer, err := h.svc.SetAdminUserReferrer(userID, req.AffiliateCode)
 	if err != nil {
 		switch {
@@ -402,11 +406,22 @@ func (h *AdminHandler) SetUserAffiliateReferrer(c *gin.Context) {
 		}
 		return
 	}
-	h.recordAudit(c, "admin_user_affiliate_referrer_update", fmt.Sprintf("/admin/users/%d/affiliate-referrer", userID), gin.H{
-		"user_id":        userID,
-		"affiliate_code": strings.TrimSpace(req.AffiliateCode),
-		"unbound":        referrer == nil,
-	})
+	auditDetail := gin.H{
+		"user_id": userID,
+		"unbound": referrer == nil,
+	}
+	if before != nil {
+		auditDetail["previous_affiliate_profile_id"] = before.AffiliateProfileID
+		auditDetail["previous_affiliate_code"] = before.AffiliateCode
+		auditDetail["previous_source"] = before.Source
+	}
+	if referrer != nil {
+		auditDetail["affiliate_profile_id"] = referrer.AffiliateProfileID
+		auditDetail["affiliate_code"] = referrer.AffiliateCode
+	} else {
+		auditDetail["affiliate_code"] = ""
+	}
+	h.recordAudit(c, "admin_user_affiliate_referrer_update", fmt.Sprintf("/admin/users/%d/affiliate-referrer", userID), auditDetail)
 	response.Success(c, referrer)
 }
 

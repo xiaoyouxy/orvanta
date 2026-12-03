@@ -2478,3 +2478,146 @@ func TestPR06PerfPostgresListUserReferrals10kAndExplain(t *testing.T) {
 		}
 	}
 }
+
+func TestGate2AffiliateSecurityLockingAndEdgeCases(t *testing.T) {
+	svc, db, store := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(&orderdomain.Order{}, &affiliatedomain.Commission{}); err != nil {
+		t.Fatalf("migrate orders/commissions: %v", err)
+	}
+
+	promoterA := createAffiliateTestUser(t, db, "g2-pa@example.com")
+	promoterB := createAffiliateTestUser(t, db, "g2-pb@example.com")
+	disabledUser := createAffiliateTestUser(t, db, "g2-disuser@example.com")
+	buyer := createAffiliateTestUser(t, db, "g2-buyer@example.com")
+	deletedBuyer := createAffiliateTestUser(t, db, "g2-delbuyer@example.com")
+
+	profA := createAffiliateTestProfile(t, db, promoterA.ID, "G2PROMA1", constants.AffiliateProfileStatusActive)
+	profB := createAffiliateTestProfile(t, db, promoterB.ID, "G2PROMB1", constants.AffiliateProfileStatusActive)
+	profDisabledUser := createAffiliateTestProfile(t, db, disabledUser.ID, "G2DISUSR", constants.AffiliateProfileStatusActive)
+	if err := db.Model(&userdomain.User{}).Where("id = ?", disabledUser.ID).Update("status", constants.UserStatusDisabled).Error; err != nil {
+		t.Fatalf("disable user: %v", err)
+	}
+
+	if err := svc.BindReferralOnRegister(buyer.ID, profA.AffiliateCode, ""); err != nil {
+		t.Fatalf("bind buyer to A: %v", err)
+	}
+	if err := svc.BindReferralOnRegister(deletedBuyer.ID, profA.AffiliateCode, ""); err != nil {
+		t.Fatalf("bind deletedBuyer to A: %v", err)
+	}
+	if err := db.Delete(&deletedBuyer).Error; err != nil {
+		t.Fatalf("soft delete buyer: %v", err)
+	}
+
+	rows, total, err := svc.ListUserReferrals(promoterA.ID, 1, 20, "all")
+	if err != nil {
+		t.Fatalf("ListUserReferrals: %v", err)
+	}
+	if total != 1 || len(rows) != 1 {
+		t.Fatalf("soft-deleted referred user must be excluded: total=%d len=%d", total, len(rows))
+	}
+	statsMap, err := store.GetProfileStatsBatch([]uint{profA.ID})
+	if err != nil {
+		t.Fatalf("GetProfileStatsBatch: %v", err)
+	}
+	if statsMap[profA.ID].ReferralCount != 1 {
+		t.Fatalf("expected ReferralCount=1 excluding soft-deleted user, got %d", statsMap[profA.ID].ReferralCount)
+	}
+
+	if _, _, err := svc.ListUserReferrals(promoterA.ID, 1, 20, "bogus"); !errors.Is(err, affiliateapp.ErrReferralStatusInvalid) {
+		t.Fatalf("expected ErrReferralStatusInvalid for user referrals, got %v", err)
+	}
+	if _, _, err := svc.ListAdminProfileReferrals(profA.ID, 1, 20, "bogus"); !errors.Is(err, affiliateapp.ErrReferralStatusInvalid) {
+		t.Fatalf("expected ErrReferralStatusInvalid for admin referrals, got %v", err)
+	}
+
+	if _, err := svc.SetAdminUserReferrer(buyer.ID, profDisabledUser.AffiliateCode); !errors.Is(err, affiliateapp.ErrCodeInvalid) {
+		t.Fatalf("binding to disabled promoter user must fail with ErrCodeInvalid, got %v", err)
+	}
+
+	if err := svc.TrackClick(affiliateapp.TrackClickInput{
+		AffiliateCode: profB.AffiliateCode,
+		VisitorKey:    "vk-g2-b",
+	}); err != nil {
+		t.Fatalf("track click B: %v", err)
+	}
+	if err := db.Model(&affiliatedomain.Profile{}).Where("id = ?", profA.ID).Update("status", constants.AffiliateProfileStatusDisabled).Error; err != nil {
+		t.Fatalf("disable profA: %v", err)
+	}
+	resolvedID, resolvedCode, err := svc.ResolveOrderAffiliateSnapshot(buyer.ID, profB.AffiliateCode, "vk-g2-b", "")
+	if err != nil {
+		t.Fatalf("ResolveOrderAffiliateSnapshot: %v", err)
+	}
+	if resolvedID != nil || resolvedCode != "" {
+		t.Fatalf("disabled formal referrer must not fall through to click/code: got id=%v code=%q", resolvedID, resolvedCode)
+	}
+
+	if err := db.Delete(&profA).Error; err != nil {
+		t.Fatalf("soft delete profA: %v", err)
+	}
+	refView, err := svc.GetAdminUserReferrer(buyer.ID)
+	if err != nil {
+		t.Fatalf("GetAdminUserReferrer with deleted profile: %v", err)
+	}
+	if refView != nil {
+		t.Fatalf("expected nil referrer when bound profile is soft-deleted, got %+v", refView)
+	}
+}
+
+func TestGate2BackfillMigrationPostgresPaidAtNilFallback(t *testing.T) {
+	db, cleanup := openPostgresTestSchema(t, "gate2_backfill")
+	if db == nil {
+		return
+	}
+	defer cleanup()
+	if err := db.AutoMigrate(
+		&settingsstore.SettingRecord{},
+		&userdomain.User{},
+		&orderdomain.Order{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.Referral{},
+	); err != nil {
+		t.Fatalf("migrate pg backfill schema: %v", err)
+	}
+	promoter := createAffiliateTestUser(t, db, "g2-pg-p@example.com")
+	buyer := createAffiliateTestUser(t, db, "g2-pg-b@example.com")
+	prof := createAffiliateTestProfile(t, db, promoter.ID, "G2PGBF01", constants.AffiliateProfileStatusActive)
+	createdAt := time.Date(2026, 2, 10, 8, 30, 0, 0, time.UTC)
+	ord := orderdomain.Order{
+		OrderNo:            "G2-PG-NIL-PAID",
+		UserID:             buyer.ID,
+		Status:             constants.OrderStatusPaid,
+		Currency:           "CNY",
+		TotalAmount:        money.FromDecimal(decimal.NewFromInt(100)),
+		AffiliateProfileID: &prof.ID,
+		AffiliateCode:      prof.AffiliateCode,
+		PaidAt:             nil,
+		CreatedAt:          createdAt,
+	}
+	if err := db.Create(&ord).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	comm := affiliatedomain.Commission{
+		AffiliateProfileID: prof.ID,
+		OrderID:            ord.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(100)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+		Status:             constants.AffiliateCommissionStatusAvailable,
+	}
+	if err := db.Create(&comm).Error; err != nil {
+		t.Fatalf("create commission: %v", err)
+	}
+	gormdb.DB = db
+	if err := migrations.EnsureAffiliateReferralsBackfillMigration(); err != nil {
+		t.Fatalf("EnsureAffiliateReferralsBackfillMigration on PG: %v", err)
+	}
+	var ref affiliatedomain.Referral
+	if err := db.Where("referred_user_id = ?", buyer.ID).First(&ref).Error; err != nil {
+		t.Fatalf("load backfilled referral on PG: %v", err)
+	}
+	if ref.Source != affiliatedomain.ReferralSourceBackfill || !ref.CreatedAt.UTC().Equal(createdAt) {
+		t.Fatalf("unexpected PG backfill referral: %+v", ref)
+	}
+}

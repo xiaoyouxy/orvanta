@@ -88,23 +88,24 @@ func (s *Service) GetAdminUserReferrer(userID uint) (*AdminUserReferrer, error) 
 	if err != nil {
 		return nil, err
 	}
-	result := &AdminUserReferrer{
-		UserID:             userID,
-		AffiliateProfileID: ref.AffiliateProfileID,
-		AffiliateCode:      ref.AffiliateCode,
-		Source:             ref.Source,
-		CreatedAt:          ref.CreatedAt,
+	if profile == nil {
+		return nil, nil
 	}
-	if profile != nil {
-		result.ReferrerUserID = profile.UserID
-		result.ReferrerEmail = profile.User.Email
-		result.ReferrerDisplayName = profile.User.DisplayName
-		result.ReferrerStatus = profile.Status
-		if profile.AffiliateCode != "" {
-			result.AffiliateCode = profile.AffiliateCode
-		}
+	code := ref.AffiliateCode
+	if profile.AffiliateCode != "" {
+		code = profile.AffiliateCode
 	}
-	return result, nil
+	return &AdminUserReferrer{
+		UserID:              userID,
+		AffiliateProfileID:  ref.AffiliateProfileID,
+		AffiliateCode:       code,
+		ReferrerUserID:      profile.UserID,
+		ReferrerEmail:       profile.User.Email,
+		ReferrerDisplayName: profile.User.DisplayName,
+		ReferrerStatus:      profile.Status,
+		Source:              ref.Source,
+		CreatedAt:           ref.CreatedAt,
+	}, nil
 }
 
 // SetAdminUserReferrer binds a user to a promoter by affiliate code, or hard-deletes the binding when code is empty.
@@ -130,7 +131,10 @@ func (s *Service) SetAdminUserReferrer(userID uint, rawCode string) (*AdminUserR
 	if err != nil {
 		return nil, err
 	}
-	if profile == nil || strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
+	if profile == nil ||
+		strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive ||
+		profile.User.ID == 0 ||
+		strings.TrimSpace(profile.User.Status) != constants.UserStatusActive {
 		return nil, ErrCodeInvalid
 	}
 	if profile.UserID == userID {
@@ -176,10 +180,11 @@ func (s *Service) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitor
 			if err != nil {
 				return nil, "", err
 			}
-			if profile != nil && strings.TrimSpace(profile.Status) == constants.AffiliateProfileStatusActive && profile.UserID != userID {
-				profileID := profile.ID
-				return &profileID, profile.AffiliateCode, nil
+			if profile == nil || strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive || profile.UserID == userID {
+				return nil, "", nil
 			}
+			profileID := profile.ID
+			return &profileID, profile.AffiliateCode, nil
 		}
 	}
 

@@ -540,12 +540,13 @@ const referrerError = ref('')
 const referrerSuccess = ref('')
 
 const fetchAffiliateReferrer = async () => {
+  referrerError.value = ''
+  referrerSuccess.value = ''
   if (!canViewAffiliateReferrer.value || !Number.isFinite(userId.value) || userId.value <= 0) {
     affiliateReferrer.value = null
     return
   }
   referrerLoading.value = true
-  referrerError.value = ''
   try {
     const response = await adminAPI.getUserAffiliateReferrer(userId.value)
     affiliateReferrer.value = (response.data.data as AdminUserAffiliateReferrer | null) || null
@@ -567,7 +568,10 @@ const referrerSourceLabel = (source?: string) => {
 const submitAffiliateReferrer = async (codeOverride?: string) => {
   if (!canEditAffiliateReferrer.value || !Number.isFinite(userId.value) || userId.value <= 0) return
   const code = String(codeOverride ?? referrerCodeInput.value).trim()
-  if (code === '' && affiliateReferrer.value) {
+  if (code === '' && canViewAffiliateReferrer.value && !affiliateReferrer.value) {
+    return
+  }
+  if (code === '') {
     const confirmed = await confirmAction({
       description: t('admin.userDetail.affiliateReferrer.confirmUnbind'),
       confirmText: t('admin.userDetail.affiliateReferrer.unbind'),
@@ -851,13 +855,14 @@ watch(
           <div>
             <span class="text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.referrer') }}: </span>
             <router-link
-              v-if="canViewUsersList && affiliateReferrer.referrer_user_id > 0"
+              v-if="canViewUsersList && affiliateReferrer.referrer_user_id > 0 && (affiliateReferrer.referrer_email || affiliateReferrer.referrer_display_name)"
               :to="`/users/${affiliateReferrer.referrer_user_id}`"
               class="font-mono text-primary underline-offset-4 hover:underline"
             >
               #{{ affiliateReferrer.referrer_user_id }}
             </router-link>
-            <span v-else class="font-mono text-foreground">#{{ affiliateReferrer.referrer_user_id }}</span>
+            <span v-else-if="affiliateReferrer.referrer_user_id > 0" class="font-mono text-foreground">#{{ affiliateReferrer.referrer_user_id }}</span>
+            <span v-else class="font-mono text-foreground">-</span>
             <span v-if="affiliateReferrer.referrer_display_name" class="ml-1.5 text-foreground">{{ affiliateReferrer.referrer_display_name }}</span>
             <span v-if="affiliateReferrer.referrer_email" class="ml-1.5 text-muted-foreground">{{ affiliateReferrer.referrer_email }}</span>
           </div>

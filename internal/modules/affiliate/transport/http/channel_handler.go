@@ -143,7 +143,7 @@ func (h *ChannelHandler) TrackAffiliateClick(c *gin.Context) {
 
 	visitorKey := strings.TrimSpace(req.VisitorKey)
 	if visitorKey == "" {
-		visitorKey = channelUserID
+		visitorKey = "channel:tg:" + channelUserID
 	}
 
 	if err := h.affiliate.TrackClick(affiliateapp.TrackClickInput{
@@ -244,6 +244,10 @@ func (h *ChannelHandler) ListAffiliateReferrals(c *gin.Context) {
 
 	rows, total, err := h.affiliate.ListUserReferrals(userID, page, pageSize, status)
 	if err != nil {
+		if errors.Is(err, affiliateapp.ErrReferralStatusInvalid) {
+			channelresponse.Error(c, http.StatusBadRequest, response.CodeBadRequest, "validation_error", "error.bad_request", nil)
+			return
+		}
 		ginutil.RequestLog(c).Errorw("channel_affiliate_referrals_failed", "user_id", userID, "channel_user_id", channelUserID, "error", err)
 		channelresponse.Error(c, http.StatusInternalServerError, response.CodeInternal, "affiliate_referrals_failed", "error.user_fetch_failed", err)
 		return
