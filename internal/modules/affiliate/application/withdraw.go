@@ -8,6 +8,7 @@ import (
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	"github.com/dujiao-next/internal/shared/money"
 
 	"github.com/shopspring/decimal"
@@ -190,18 +191,72 @@ func (s *Service) ReviewWithdraw(adminID, withdrawID uint, action, rejectReason 
 		if act == constants.AffiliateWithdrawActionReject {
 			req.Status = constants.AffiliateWithdrawStatusRejected
 			req.RejectReason = rejectReason
-			if err := repoTx.BatchUpdateCommissions(ids, map[string]interface{}{
-				"withdraw_request_id": nil,
-				"updated_at":          now,
-			}); err != nil {
-				return err
+			cleanIDs := make([]uint, 0, len(commissions))
+			for i := range commissions {
+				item := commissions[i]
+				deduct := item.DeferredRefundDeduct.Decimal.Round(2)
+				if deduct.LessThanOrEqual(decimal.Zero) {
+					cleanIDs = append(cleanIDs, item.ID)
+					continue
+				}
+				curAmount := item.CommissionAmount.Decimal.Round(2)
+				nextAmount := curAmount.Sub(deduct).Round(2)
+				if nextAmount.IsNegative() {
+					nextAmount = decimal.Zero
+				}
+				curBase := item.BaseAmount.Decimal.Round(2)
+				nextBase := decimal.Zero
+				if nextAmount.GreaterThan(decimal.Zero) && curAmount.GreaterThan(decimal.Zero) && curBase.GreaterThan(decimal.Zero) {
+					nextBase = curBase.Mul(nextAmount).Div(curAmount).Round(2)
+					if nextBase.GreaterThan(curBase) {
+						nextBase = curBase
+					}
+				}
+				item.CommissionAmount = money.FromDecimal(nextAmount)
+				item.BaseAmount = money.FromDecimal(nextBase)
+				item.DeferredRefundDeduct = money.FromDecimal(decimal.Zero)
+				item.WithdrawRequestID = nil
+				item.UpdatedAt = now
+				if nextAmount.LessThanOrEqual(decimal.Zero) {
+					item.Status = constants.AffiliateCommissionStatusRejected
+					if strings.TrimSpace(item.InvalidReason) == "" {
+						item.InvalidReason = "order_refunded"
+					}
+					item.ConfirmAt = nil
+					item.AvailableAt = nil
+				} else {
+					item.Status = constants.AffiliateCommissionStatusAvailable
+				}
+				if err := repoTx.UpdateCommission(&item); err != nil {
+					return err
+				}
+			}
+			if len(cleanIDs) > 0 {
+				if err := repoTx.BatchUpdateCommissions(cleanIDs, map[string]interface{}{
+					"withdraw_request_id": nil,
+					"updated_at":          now,
+				}); err != nil {
+					return err
+				}
 			}
 		} else {
 			req.Status = constants.AffiliateWithdrawStatusPaid
 			req.RejectReason = ""
+			totalDeferred := decimal.Zero
+			for _, commission := range commissions {
+				totalDeferred = totalDeferred.Add(commission.DeferredRefundDeduct.Decimal.Round(2))
+			}
+			if totalDeferred.GreaterThan(decimal.Zero) {
+				logger.Warnw("affiliate_withdraw_paid_with_refund_warning",
+					"withdraw_id", withdrawID,
+					"admin_id", adminID,
+					"deferred_refund_deduct", totalDeferred.StringFixed(2),
+				)
+			}
 			if err := repoTx.BatchUpdateCommissions(ids, map[string]interface{}{
-				"status":     constants.AffiliateCommissionStatusWithdrawn,
-				"updated_at": now,
+				"status":                 constants.AffiliateCommissionStatusWithdrawn,
+				"deferred_refund_deduct": money.FromDecimal(decimal.Zero),
+				"updated_at":             now,
 			}); err != nil {
 				return err
 			}

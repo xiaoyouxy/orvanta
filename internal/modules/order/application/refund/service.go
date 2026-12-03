@@ -72,11 +72,9 @@ type staticIPOrderRevoker interface {
 }
 
 type affiliateRefundProcessor interface {
-	HandleOrderRefunded(
+	ReconcileOrderCommission(
 		store affiliatecontract.Store,
-		order *orderdomain.Order,
-		refundDelta decimal.Decimal,
-		refundedBefore decimal.Decimal,
+		rootOrder *orderdomain.Order,
 		reason string,
 	) error
 }
@@ -418,15 +416,23 @@ func (s *Service) AdminManualRefund(input AdminManualRefundInput) (*orderdomain.
 			return err
 		}
 		createdRecord = record
-		if s.affiliateRefund != nil && order.UserID > 0 {
-			if err := s.affiliateRefund.HandleOrderRefunded(
-				tx.Affiliates(),
-				&order,
-				amount,
-				refundedBefore,
-				"order_refunded_manual",
-			); err != nil {
+		if s.affiliateRefund != nil {
+			rootOrderID := order.ID
+			if order.ParentID != nil && *order.ParentID > 0 {
+				rootOrderID = *order.ParentID
+			}
+			rootOrder, err := orders.GetByID(rootOrderID)
+			if err != nil {
 				return err
+			}
+			if rootOrder != nil {
+				if err := s.affiliateRefund.ReconcileOrderCommission(
+					tx.Affiliates(),
+					rootOrder,
+					"order_refunded_manual",
+				); err != nil {
+					return err
+				}
 			}
 		}
 		if s.resellerAccounting != nil {

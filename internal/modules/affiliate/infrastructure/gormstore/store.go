@@ -44,6 +44,23 @@ func (r *Store) GetProfileByID(id uint) (*affiliatedomain.Profile, error) {
 	return &profile, nil
 }
 
+// GetProfileByIDForUpdate locks and loads an affiliate profile row inside a transaction.
+func (r *Store) GetProfileByIDForUpdate(id uint) (*affiliatedomain.Profile, error) {
+	if id == 0 {
+		return nil, nil
+	}
+	var profile affiliatedomain.Profile
+	if err := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("affiliate_profiles.deleted_at IS NULL").
+		First(&profile, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &profile, nil
+}
+
 // UpdateProfileStatus 更新推广档案状态
 func (r *Store) UpdateProfileStatus(id uint, status string, updatedAt time.Time) error {
 	if id == 0 {
@@ -413,6 +430,32 @@ func (r *Store) BatchUpdateCommissions(ids []uint, updates map[string]interface{
 		return nil
 	}
 	return r.db.Model(&affiliatedomain.Commission{}).Where("id IN ? AND deleted_at IS NULL", ids).Updates(updates).Error
+}
+
+// SumDeferredRefundDeductByWithdrawIDs aggregates pending deferred refund deductions per withdraw request.
+func (r *Store) SumDeferredRefundDeductByWithdrawIDs(withdrawIDs []uint) (map[uint]decimal.Decimal, error) {
+	result := make(map[uint]decimal.Decimal, len(withdrawIDs))
+	if len(withdrawIDs) == 0 {
+		return result, nil
+	}
+	var rows []struct {
+		WithdrawRequestID uint            `gorm:"column:withdraw_request_id"`
+		Total             decimal.Decimal `gorm:"column:total"`
+	}
+	if err := r.db.Model(&affiliatedomain.Commission{}).
+		Select("withdraw_request_id, COALESCE(SUM(deferred_refund_deduct), 0) AS total").
+		Where("withdraw_request_id IN ? AND deleted_at IS NULL", withdrawIDs).
+		Group("withdraw_request_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.WithdrawRequestID == 0 {
+			continue
+		}
+		result[row.WithdrawRequestID] = row.Total.Round(2)
+	}
+	return result, nil
 }
 
 // CreateWithdraw 创建提现申请

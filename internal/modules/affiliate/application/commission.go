@@ -14,6 +14,7 @@ import (
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 
 	"github.com/dujiao-next/internal/constants"
+	settingsintegration "github.com/dujiao-next/internal/modules/settings/schema/integration"
 	"github.com/dujiao-next/internal/shared/money"
 
 	"github.com/shopspring/decimal"
@@ -28,27 +29,114 @@ func (s *Service) HandleOrderPaid(orderID uint) error {
 	if err != nil {
 		return err
 	}
-	// 全站比例可能为 0：此时仍要处理商品/SKU 级覆盖的订单项，不能提前返回。
 	if !setting.Enabled {
 		return nil
 	}
 
-	order, err := s.orderRepo.GetByID(orderID)
+	preOrder, err := s.orderRepo.GetByID(orderID)
 	if err != nil {
 		return err
 	}
-	// 重试任务可能晚于退款/取消执行，此时退款流程已找不到佣金可冲销，不能再生成
-	if order == nil || order.Status == constants.OrderStatusRefunded || order.Status == constants.OrderStatusCanceled {
+	if isOrderUncommissionable(preOrder) {
 		return nil
 	}
-	profile, err := s.resolveAffiliateProfileForOrder(order)
+	if preOrder.AffiliateProfileID == nil && strings.TrimSpace(preOrder.AffiliateCode) == "" {
+		return nil
+	}
+
+	productMap, skuMap, err := s.preloadCommissionCatalog(preOrder)
 	if err != nil {
 		return err
 	}
-	if profile == nil {
+
+	if s.orderTxRunner != nil {
+		childItemsByID := make(map[uint][]orderdomain.OrderItem, len(preOrder.Children))
+		childIDs := make([]uint, 0, len(preOrder.Children))
+		for _, child := range preOrder.Children {
+			childIDs = append(childIDs, child.ID)
+			childItemsByID[child.ID] = child.Items
+		}
+		return s.orderTxRunner.WithinOrderTransaction(func(tx affiliatecontract.OrderCommissionTx) error {
+			lockedOrder, err := tx.GetOrderForUpdate(orderID)
+			if err != nil || lockedOrder == nil {
+				return err
+			}
+			lockedOrder.Items = preOrder.Items
+			if len(childIDs) > 0 {
+				if lockedOrder.RefundedAmount.Decimal.GreaterThan(decimal.Zero) {
+					freshChildren, err := tx.GetOrdersByIDs(childIDs)
+					if err != nil {
+						return err
+					}
+					for i := range freshChildren {
+						freshChildren[i].Items = childItemsByID[freshChildren[i].ID]
+					}
+					lockedOrder.Children = freshChildren
+				} else {
+					lockedOrder.Children = preOrder.Children
+				}
+			}
+			return s.createCommissionInOrderTx(tx.Affiliates(), lockedOrder, setting, productMap, skuMap)
+		})
+	}
+	return s.repo.WithinTransaction(func(repoTx affiliatecontract.Store) error {
+		return s.createCommissionInOrderTx(repoTx, preOrder, setting, productMap, skuMap)
+	})
+}
+
+func isOrderUncommissionable(order *orderdomain.Order) bool {
+	if order == nil || order.ID == 0 {
+		return true
+	}
+	if order.Status == constants.OrderStatusRefunded || order.Status == constants.OrderStatusCanceled {
+		return true
+	}
+	total := order.TotalAmount.Decimal.Round(2)
+	if total.GreaterThan(decimal.Zero) && order.RefundedAmount.Decimal.Round(2).GreaterThanOrEqual(total) {
+		return true
+	}
+	return false
+}
+
+func (s *Service) preloadCommissionCatalog(order *orderdomain.Order) (map[uint]productdomain.Product, map[uint]productdomain.ProductSKU, error) {
+	productMap := make(map[uint]productdomain.Product)
+	skuMap := make(map[uint]productdomain.ProductSKU)
+	if order == nil || s.productRepo == nil {
+		return productMap, skuMap, nil
+	}
+	productIDs := collectAffiliateItemIDs(order, func(item orderdomain.OrderItem) uint { return item.ProductID })
+	if len(productIDs) == 0 {
+		return productMap, skuMap, nil
+	}
+	products, err := s.productRepo.ListByIDs(productIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, product := range products {
+		productMap[product.ID] = product
+	}
+	skuMap, err = s.loadAffiliateSKUMap(order)
+	if err != nil {
+		return nil, nil, err
+	}
+	return productMap, skuMap, nil
+}
+
+func (s *Service) createCommissionInOrderTx(
+	repoTx affiliatecontract.Store,
+	order *orderdomain.Order,
+	setting settingsintegration.AffiliateSetting,
+	productMap map[uint]productdomain.Product,
+	skuMap map[uint]productdomain.ProductSKU,
+) error {
+	if repoTx == nil || isOrderUncommissionable(order) {
 		return nil
 	}
-	if strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
+	profile, err := resolveAffiliateProfileForOrderTx(repoTx, order)
+	if err != nil {
+		return err
+	}
+	if profile == nil || strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
 		return nil
 	}
 	if order.UserID > 0 && profile.UserID == order.UserID {
@@ -56,7 +144,7 @@ func (s *Service) HandleOrderPaid(orderID uint) error {
 	}
 
 	commissionType := constants.AffiliateCommissionTypeOrder
-	existing, err := s.repo.GetCommissionByOrderAndProfile(order.ID, profile.ID, commissionType)
+	existing, err := repoTx.GetCommissionByOrderAndProfile(order.ID, profile.ID, commissionType)
 	if err != nil {
 		return err
 	}
@@ -64,16 +152,20 @@ func (s *Service) HandleOrderPaid(orderID uint) error {
 		return nil
 	}
 
-	calculation, err := s.calculateCommission(order, setting.CommissionRate)
-	if err != nil {
-		return err
-	}
-	baseAmount := calculation.BaseAmount
-	commissionAmount := calculation.CommissionAmount
-	if commissionAmount.LessThanOrEqual(decimal.Zero) {
+	calculation := calculateCommissionFromCatalog(order, setting.CommissionRate, productMap, skuMap)
+	if calculation.CommissionAmount.LessThanOrEqual(decimal.Zero) || calculation.Snapshot == nil {
 		return nil
 	}
-	rate := calculation.RatePercent
+
+	targetCommission := computeTargetCommission(calculation.Snapshot, order)
+	if targetCommission.LessThanOrEqual(decimal.Zero) {
+		return nil
+	}
+
+	baseAmount := calculation.BaseAmount
+	if targetCommission.LessThan(calculation.CommissionAmount) && calculation.CommissionAmount.GreaterThan(decimal.Zero) {
+		baseAmount = baseAmount.Mul(targetCommission).Div(calculation.CommissionAmount).Round(2)
+	}
 
 	paidAt := time.Now()
 	if order.PaidAt != nil {
@@ -95,13 +187,15 @@ func (s *Service) HandleOrderPaid(orderID uint) error {
 		OrderID:            order.ID,
 		CommissionType:     commissionType,
 		BaseAmount:         money.FromDecimal(baseAmount),
-		RatePercent:        money.FromDecimal(rate),
-		CommissionAmount:   money.FromDecimal(commissionAmount),
+		RatePercent:        money.FromDecimal(calculation.RatePercent),
+		CommissionAmount:   money.FromDecimal(targetCommission),
+		RateSource:         calculation.RateSource,
+		CommissionSnapshot: calculation.Snapshot,
 		Status:             status,
 		ConfirmAt:          confirmAt,
 		AvailableAt:        availableAt,
 	}
-	return s.repo.CreateCommission(commission)
+	return repoTx.CreateCommission(commission)
 }
 
 // ConfirmDueCommissions 将到期佣金转可提现
@@ -137,7 +231,6 @@ func (s *Service) HandleOrderCanceled(orderID uint, reason string) error {
 	for i := range rows {
 		item := rows[i]
 		if item.WithdrawRequestID != nil {
-			// 已进入提现流程，按业务规则不影响用户提现。
 			continue
 		}
 		item.Status = constants.AffiliateCommissionStatusRejected
@@ -150,44 +243,16 @@ func (s *Service) HandleOrderCanceled(orderID uint, reason string) error {
 	return nil
 }
 
-// HandleOrderRefunded 使用调用方提供的事务 Store 处理退款后的佣金回滚。
-func (s *Service) HandleOrderRefunded(
+// ReconcileOrderCommission idempotently converges all non-deleted commission rows of a root order to the snapshot target.
+func (s *Service) ReconcileOrderCommission(
 	repoTx affiliatecontract.Store,
-	order *orderdomain.Order,
-	refundDelta decimal.Decimal,
-	refundedBefore decimal.Decimal,
+	rootOrder *orderdomain.Order,
 	reason string,
 ) error {
-	if repoTx == nil || order == nil || order.ID == 0 {
+	if repoTx == nil || rootOrder == nil || rootOrder.ID == 0 {
 		return nil
 	}
-	delta := refundDelta.Round(2)
-	if delta.LessThanOrEqual(decimal.Zero) {
-		return nil
-	}
-	totalAmount := order.TotalAmount.Decimal.Round(2)
-	if totalAmount.LessThanOrEqual(decimal.Zero) {
-		return nil
-	}
-	before := refundedBefore.Round(2)
-	if before.LessThan(decimal.Zero) {
-		before = decimal.Zero
-	}
-	if before.GreaterThan(totalAmount) {
-		before = totalAmount
-	}
-	remaining := totalAmount.Sub(before).Round(2)
-	if remaining.LessThanOrEqual(decimal.Zero) {
-		return nil
-	}
-	if delta.GreaterThan(remaining) {
-		delta = remaining
-	}
-
-	rows, err := repoTx.ListCommissionsByOrderForUpdate(order.ID, []string{
-		constants.AffiliateCommissionStatusPendingConfirm,
-		constants.AffiliateCommissionStatusAvailable,
-	})
+	rows, err := repoTx.ListCommissionsByOrderForUpdate(rootOrder.ID, nil)
 	if err != nil {
 		return err
 	}
@@ -200,67 +265,283 @@ func (s *Service) HandleOrderRefunded(
 	if reasonText == "" {
 		reasonText = "order_refunded"
 	}
-	for i := range rows {
-		item := rows[i]
-		if item.WithdrawRequestID != nil {
-			// 已进入提现流程，按业务规则不影响用户提现。
+
+	profileOrder := make([]uint, 0, 1)
+	grouped := make(map[uint][]affiliatedomain.Commission, 1)
+	for _, row := range rows {
+		if _, ok := grouped[row.AffiliateProfileID]; !ok {
+			profileOrder = append(profileOrder, row.AffiliateProfileID)
+		}
+		grouped[row.AffiliateProfileID] = append(grouped[row.AffiliateProfileID], row)
+	}
+
+	for _, profileID := range profileOrder {
+		group := grouped[profileID]
+		var snapshot *affiliatedomain.CommissionSnapshot
+		for i := range group {
+			if group[i].CommissionSnapshot != nil {
+				snapshot = group[i].CommissionSnapshot
+				break
+			}
+		}
+		if snapshot == nil {
 			continue
 		}
 
-		currentCommission := item.CommissionAmount.Decimal.Round(2)
-		if currentCommission.LessThanOrEqual(decimal.Zero) {
-			item.Status = constants.AffiliateCommissionStatusRejected
-			item.InvalidReason = reasonText
-			item.ConfirmAt = nil
-			item.AvailableAt = nil
+		targetCommission := computeTargetCommission(snapshot, rootOrder)
+
+		paidSum := decimal.Zero
+		freeSum := decimal.Zero
+		frozenNetSum := decimal.Zero
+		freeIndices := make([]int, 0, len(group))
+		frozenIndices := make([]int, 0, len(group))
+
+		for i := range group {
+			row := group[i]
+			if row.Status == constants.AffiliateCommissionStatusRejected {
+				continue
+			}
+			amount := row.CommissionAmount.Decimal.Round(2)
+			if row.Status == constants.AffiliateCommissionStatusWithdrawn {
+				paidSum = paidSum.Add(amount)
+				continue
+			}
+			if row.WithdrawRequestID != nil {
+				deduct := row.DeferredRefundDeduct.Decimal.Round(2)
+				net := amount.Sub(deduct).Round(2)
+				if net.IsNegative() {
+					net = decimal.Zero
+				}
+				frozenNetSum = frozenNetSum.Add(net)
+				frozenIndices = append(frozenIndices, i)
+				continue
+			}
+			freeSum = freeSum.Add(amount)
+			freeIndices = append(freeIndices, i)
+		}
+
+		currentNetSum := paidSum.Add(freeSum).Add(frozenNetSum).Round(2)
+		needDeduct := currentNetSum.Sub(targetCommission).Round(2)
+		if needDeduct.LessThanOrEqual(decimal.Zero) {
+			continue
+		}
+
+		for idx := len(freeIndices) - 1; idx >= 0 && needDeduct.GreaterThan(decimal.Zero); idx-- {
+			item := group[freeIndices[idx]]
+			curAmount := item.CommissionAmount.Decimal.Round(2)
+			if curAmount.LessThanOrEqual(decimal.Zero) {
+				item.Status = constants.AffiliateCommissionStatusRejected
+				item.InvalidReason = reasonText
+				item.ConfirmAt = nil
+				item.AvailableAt = nil
+				item.UpdatedAt = now
+				if err := repoTx.UpdateCommission(&item); err != nil {
+					return err
+				}
+				continue
+			}
+
+			take := curAmount
+			if needDeduct.LessThan(take) {
+				take = needDeduct
+			}
+			nextAmount := curAmount.Sub(take).Round(2)
+			if nextAmount.IsNegative() {
+				nextAmount = decimal.Zero
+			}
+			curBase := item.BaseAmount.Decimal.Round(2)
+			nextBase := decimal.Zero
+			if nextAmount.GreaterThan(decimal.Zero) && curBase.GreaterThan(decimal.Zero) {
+				nextBase = curBase.Mul(nextAmount).Div(curAmount).Round(2)
+				if nextBase.GreaterThan(curBase) {
+					nextBase = curBase
+				}
+			}
+
+			item.CommissionAmount = money.FromDecimal(nextAmount)
+			item.BaseAmount = money.FromDecimal(nextBase)
+			item.UpdatedAt = now
+			if nextAmount.LessThanOrEqual(decimal.Zero) {
+				item.Status = constants.AffiliateCommissionStatusRejected
+				item.InvalidReason = reasonText
+				item.ConfirmAt = nil
+				item.AvailableAt = nil
+			}
+			if err := repoTx.UpdateCommission(&item); err != nil {
+				return err
+			}
+			needDeduct = needDeduct.Sub(take).Round(2)
+		}
+
+		for idx := len(frozenIndices) - 1; idx >= 0 && needDeduct.GreaterThan(decimal.Zero); idx-- {
+			item := group[frozenIndices[idx]]
+			curAmount := item.CommissionAmount.Decimal.Round(2)
+			curDeduct := item.DeferredRefundDeduct.Decimal.Round(2)
+			room := curAmount.Sub(curDeduct).Round(2)
+			if room.LessThanOrEqual(decimal.Zero) {
+				continue
+			}
+			add := room
+			if needDeduct.LessThan(add) {
+				add = needDeduct
+			}
+			item.DeferredRefundDeduct = money.FromDecimal(curDeduct.Add(add).Round(2))
 			item.UpdatedAt = now
 			if err := repoTx.UpdateCommission(&item); err != nil {
 				return err
 			}
-			continue
-		}
-
-		// 按“本次退款金额 / 当前剩余未退款金额”比例扣减当前佣金，避免多次退款时重复放大扣减。
-		deduct := currentCommission.Mul(delta).Div(remaining).Round(2)
-		nextCommission := currentCommission.Sub(deduct).Round(2)
-		if nextCommission.LessThan(decimal.Zero) {
-			nextCommission = decimal.Zero
-		}
-		currentBase := item.BaseAmount.Decimal.Round(2)
-		nextBase := currentBase
-		if currentBase.GreaterThan(decimal.Zero) {
-			baseDeduct := currentBase.Mul(delta).Div(remaining).Round(2)
-			nextBase = currentBase.Sub(baseDeduct).Round(2)
-			if nextBase.LessThan(decimal.Zero) {
-				nextBase = decimal.Zero
-			}
-		}
-
-		item.CommissionAmount = money.FromDecimal(nextCommission)
-		item.BaseAmount = money.FromDecimal(nextBase)
-		item.UpdatedAt = now
-		if nextCommission.LessThanOrEqual(decimal.Zero) {
-			item.Status = constants.AffiliateCommissionStatusRejected
-			item.InvalidReason = reasonText
-			item.ConfirmAt = nil
-			item.AvailableAt = nil
-		}
-		if err := repoTx.UpdateCommission(&item); err != nil {
-			return err
+			needDeduct = needDeduct.Sub(add).Round(2)
 		}
 	}
 	return nil
 }
 
-func (s *Service) resolveAffiliateProfileForOrder(order *orderdomain.Order) (*affiliatedomain.Profile, error) {
-	if order == nil || s.repo == nil {
+// HandleOrderRefunded 使用调用方提供的事务 Store 处理退款后的佣金回滚。
+func (s *Service) HandleOrderRefunded(
+	repoTx affiliatecontract.Store,
+	order *orderdomain.Order,
+	_ decimal.Decimal,
+	_ decimal.Decimal,
+	reason string,
+) error {
+	return s.ReconcileOrderCommission(repoTx, order, reason)
+}
+
+func computeTargetCommission(snapshot *affiliatedomain.CommissionSnapshot, rootOrder *orderdomain.Order) decimal.Decimal {
+	if snapshot == nil || rootOrder == nil {
+		return decimal.Zero
+	}
+	if rootOrder.Status == constants.OrderStatusCanceled || rootOrder.Status == constants.OrderStatusRefunded {
+		return decimal.Zero
+	}
+	rootTotal := rootOrder.TotalAmount.Decimal.Round(2)
+	rootRefunded := rootOrder.RefundedAmount.Decimal.Round(2)
+	if rootRefunded.IsNegative() {
+		rootRefunded = decimal.Zero
+	}
+	if rootTotal.GreaterThan(decimal.Zero) && rootRefunded.GreaterThanOrEqual(rootTotal) {
+		return decimal.Zero
+	}
+	initial := snapshot.InitialCommission.Decimal.Round(2)
+	if initial.LessThanOrEqual(decimal.Zero) || len(snapshot.Items) == 0 {
+		return decimal.Zero
+	}
+	if rootTotal.LessThanOrEqual(decimal.Zero) {
+		if rootRefunded.GreaterThan(decimal.Zero) {
+			return decimal.Zero
+		}
+		return initial
+	}
+
+	isBaselineRootOnly := snapshot.BaselineRootRefunded.Decimal.GreaterThan(decimal.Zero) ||
+		(len(snapshot.Items) == 1 && snapshot.Items[0].OrderID == rootOrder.ID && len(rootOrder.Children) > 0)
+	if isBaselineRootOnly {
+		item := snapshot.Items[0]
+		itemTotal := item.OrderTotal.Decimal.Round(2)
+		if itemTotal.LessThanOrEqual(decimal.Zero) {
+			return decimal.Zero
+		}
+		deltaSinceBaseline := rootRefunded.Sub(snapshot.BaselineRootRefunded.Decimal.Round(2))
+		if deltaSinceBaseline.IsNegative() {
+			deltaSinceBaseline = decimal.Zero
+		}
+		remaining := itemTotal.Sub(deltaSinceBaseline)
+		if remaining.LessThanOrEqual(decimal.Zero) {
+			return decimal.Zero
+		}
+		target := initial.Mul(remaining).Div(itemTotal).Round(2)
+		if target.GreaterThan(initial) {
+			return initial
+		}
+		if target.IsNegative() {
+			return decimal.Zero
+		}
+		return target
+	}
+
+	uncappedRemaining := decimal.Zero
+	if len(rootOrder.Children) == 0 {
+		netRemaining := rootTotal.Sub(rootRefunded)
+		if netRemaining.LessThanOrEqual(decimal.Zero) {
+			return decimal.Zero
+		}
+		for _, item := range snapshot.Items {
+			itemTotal := item.OrderTotal.Decimal.Round(2)
+			if itemTotal.LessThanOrEqual(decimal.Zero) {
+				continue
+			}
+			ratio := netRemaining.Div(itemTotal)
+			if ratio.GreaterThan(decimal.NewFromInt(1)) {
+				ratio = decimal.NewFromInt(1)
+			}
+			uncappedRemaining = uncappedRemaining.Add(item.Commission.Decimal.Mul(ratio))
+		}
+	} else {
+		sumChildRefunded := decimal.Zero
+		childRemainingTotal := decimal.Zero
+		childRemaining := make(map[uint]decimal.Decimal, len(rootOrder.Children))
+		for _, child := range rootOrder.Children {
+			cRef := child.RefundedAmount.Decimal.Round(2)
+			if cRef.IsNegative() {
+				cRef = decimal.Zero
+			}
+			sumChildRefunded = sumChildRefunded.Add(cRef)
+			rem := child.TotalAmount.Decimal.Round(2).Sub(cRef)
+			if rem.IsNegative() {
+				rem = decimal.Zero
+			}
+			childRemaining[child.ID] = rem
+			childRemainingTotal = childRemainingTotal.Add(rem)
+		}
+		parentDirectRefunded := rootRefunded.Sub(sumChildRefunded)
+		if parentDirectRefunded.IsNegative() {
+			parentDirectRefunded = decimal.Zero
+		}
+		if childRemainingTotal.LessThanOrEqual(parentDirectRefunded) {
+			return decimal.Zero
+		}
+		parentFactor := decimal.NewFromInt(1).Sub(parentDirectRefunded.Div(childRemainingTotal))
+		for _, item := range snapshot.Items {
+			itemTotal := item.OrderTotal.Decimal.Round(2)
+			if itemTotal.LessThanOrEqual(decimal.Zero) {
+				continue
+			}
+			rem := childRemaining[item.OrderID]
+			if rem.LessThanOrEqual(decimal.Zero) {
+				continue
+			}
+			ratio := rem.Div(itemTotal).Mul(parentFactor)
+			if ratio.GreaterThan(decimal.NewFromInt(1)) {
+				ratio = decimal.NewFromInt(1)
+			}
+			uncappedRemaining = uncappedRemaining.Add(item.Commission.Decimal.Mul(ratio))
+		}
+	}
+
+	uncappedTotal := snapshot.UncappedTotal.Decimal.Round(2)
+	target := uncappedRemaining
+	if uncappedTotal.GreaterThan(decimal.Zero) && initial.LessThan(uncappedTotal) {
+		target = uncappedRemaining.Mul(initial).Div(uncappedTotal)
+	}
+	target = target.Round(2)
+	if target.IsNegative() {
+		return decimal.Zero
+	}
+	if target.GreaterThan(initial) {
+		return initial
+	}
+	return target
+}
+
+func resolveAffiliateProfileForOrderTx(repoTx affiliatecontract.Store, order *orderdomain.Order) (*affiliatedomain.Profile, error) {
+	if order == nil || repoTx == nil {
 		return nil, nil
 	}
 	if order.AffiliateProfileID != nil && *order.AffiliateProfileID > 0 {
-		return s.repo.GetProfileByID(*order.AffiliateProfileID)
+		return repoTx.GetProfileByID(*order.AffiliateProfileID)
 	}
 	if strings.TrimSpace(order.AffiliateCode) != "" {
-		return s.repo.GetProfileByCode(order.AffiliateCode)
+		return repoTx.GetProfileByCode(order.AffiliateCode)
 	}
 	return nil, nil
 }
@@ -296,52 +577,39 @@ func clampAffiliateRate(rate decimal.Decimal) decimal.Decimal {
 	return rate
 }
 
-// commissionCalculation 描述一次佣金计算的结果：可返利基数、佣金金额与加权平均比例。
 type commissionCalculation struct {
 	BaseAmount       decimal.Decimal
 	CommissionAmount decimal.Decimal
-	// RatePercent 是按各订单项金额加权后的平均比例，用于佣金记录快照展示。
-	RatePercent decimal.Decimal
+	RatePercent      decimal.Decimal
+	RateSource       string
+	Snapshot         *affiliatedomain.CommissionSnapshot
 }
 
-// calculateCommission 按订单项解析各自生效的返利比例并汇总佣金。
-//
-// 比例优先级为 SKU → 商品 → 全站；任一层显式配置 0 即表示该订单项不参与返利，
-// 因此不会回退到更上层的非零比例。
-func (s *Service) calculateCommission(order *orderdomain.Order, globalCommissionRate float64) (commissionCalculation, error) {
+func calculateCommissionFromCatalog(
+	order *orderdomain.Order,
+	globalCommissionRate float64,
+	productMap map[uint]productdomain.Product,
+	skuMap map[uint]productdomain.ProductSKU,
+) commissionCalculation {
 	result := commissionCalculation{}
-	if order == nil || s.productRepo == nil {
-		return result, nil
-	}
-	productIDs := collectAffiliateItemIDs(order, func(item orderdomain.OrderItem) uint { return item.ProductID })
-	if len(productIDs) == 0 {
-		return result, nil
-	}
-	products, err := s.productRepo.ListByIDs(productIDs)
-	if err != nil {
-		return result, err
-	}
-	productMap := make(map[uint]productdomain.Product, len(products))
-	for _, product := range products {
-		productMap[product.ID] = product
-	}
-	skuMap, err := s.loadAffiliateSKUMap(order)
-	if err != nil {
-		return result, err
+	if order == nil || len(productMap) == 0 {
+		return result
 	}
 
 	globalRate := decimal.NewFromFloat(globalCommissionRate).Round(2)
-
 	targetOrders := order.Children
 	if len(targetOrders) == 0 {
 		targetOrders = []orderdomain.Order{*order}
 	}
 
 	baseTotal := decimal.Zero
-	// 逐项金额先不取整，汇总后只取整一次：每个订单项各自四舍五入会让小额多行订单累计偏差，
-	// 也会让「记录里的加权比例」偏离实际比例（三项 0.33 元、比例 10% 时差 1 分钱）。
 	commissionRaw := decimal.Zero
+	snapshotItems := make([]affiliatedomain.CommissionSnapshotItem, 0, len(targetOrders))
+	rateSource := ""
+
 	for _, current := range targetOrders {
+		subBase := decimal.Zero
+		subCommRaw := decimal.Zero
 		for _, item := range current.Items {
 			product, ok := productMap[item.ProductID]
 			if !ok {
@@ -357,26 +625,87 @@ func (s *Service) calculateCommission(order *orderdomain.Order, globalCommission
 					skuRate = sku.AffiliateRatePercent
 				}
 			}
-			rate := ResolveAffiliateRate(skuRate, product.AffiliateRatePercent, globalRate)
+			rate, source := resolveRateAndSource(skuRate, product.AffiliateRatePercent, globalRate)
 			if rate.LessThanOrEqual(decimal.Zero) {
 				continue
 			}
-			baseTotal = baseTotal.Add(payable)
-			commissionRaw = commissionRaw.Add(payable.Mul(rate).Div(decimal.NewFromInt(100)))
+			if rateSource == "" {
+				rateSource = source
+			} else if rateSource != source {
+				rateSource = "mixed"
+			}
+			subBase = subBase.Add(payable)
+			subCommRaw = subCommRaw.Add(payable.Mul(rate).Div(decimal.NewFromInt(100)))
 		}
+		if subCommRaw.LessThanOrEqual(decimal.Zero) {
+			continue
+		}
+		baseTotal = baseTotal.Add(subBase)
+		commissionRaw = commissionRaw.Add(subCommRaw)
+		subBaseRounded := subBase.Round(2)
+		subCommRounded := subCommRaw.Round(2)
+		subRate := decimal.Zero
+		if subBaseRounded.GreaterThan(decimal.Zero) {
+			subRate = subCommRaw.Div(subBaseRounded).Mul(decimal.NewFromInt(100)).Round(2)
+		}
+		itemOrderTotal := current.TotalAmount.Decimal.Round(2)
+		if itemOrderTotal.LessThanOrEqual(decimal.Zero) {
+			itemOrderTotal = subBaseRounded
+		}
+		snapshotItems = append(snapshotItems, affiliatedomain.CommissionSnapshotItem{
+			OrderID:     current.ID,
+			OrderTotal:  money.FromDecimal(itemOrderTotal),
+			BaseAmount:  money.FromDecimal(subBaseRounded),
+			RatePercent: money.FromDecimal(subRate),
+			Commission:  money.FromDecimal(subCommRounded),
+		})
 	}
 
 	baseTotal = baseTotal.Round(2)
 	commissionTotal := commissionRaw.Round(2)
+	if commissionTotal.LessThanOrEqual(decimal.Zero) || len(snapshotItems) == 0 {
+		return result
+	}
+
+	sumItems := decimal.Zero
+	for _, it := range snapshotItems {
+		sumItems = sumItems.Add(it.Commission.Decimal)
+	}
+	if diff := commissionTotal.Sub(sumItems).Round(2); !diff.IsZero() {
+		last := &snapshotItems[len(snapshotItems)-1]
+		adjusted := last.Commission.Decimal.Add(diff).Round(2)
+		if adjusted.IsNegative() {
+			adjusted = decimal.Zero
+		}
+		last.Commission = money.FromDecimal(adjusted)
+	}
 
 	result.BaseAmount = baseTotal
 	result.CommissionAmount = commissionTotal
+	result.RateSource = rateSource
 	if baseTotal.GreaterThan(decimal.Zero) {
-		// 用未取整的佣金反推比例：拿取整后的佣金会让单一比例订单也漂移
-		// （9.99 元 × 10% → 佣金 1.00 → 显示 10.01%）。
 		result.RatePercent = commissionRaw.Div(baseTotal).Mul(decimal.NewFromInt(100)).Round(2)
 	}
-	return result, nil
+	result.Snapshot = &affiliatedomain.CommissionSnapshot{
+		BaselineRootRefunded: money.FromDecimal(decimal.Zero),
+		InitialCommission:    money.FromDecimal(commissionTotal),
+		UncappedTotal:        money.FromDecimal(commissionTotal),
+		Items:                snapshotItems,
+	}
+	return result
+}
+
+func resolveRateAndSource(skuRate, productRate *money.Amount, globalRate decimal.Decimal) (decimal.Decimal, string) {
+	if productRate != nil && clampAffiliateRate(productRate.Decimal).IsZero() {
+		return decimal.Zero, "product"
+	}
+	if skuRate != nil {
+		return clampAffiliateRate(skuRate.Decimal), "sku"
+	}
+	if productRate != nil {
+		return clampAffiliateRate(productRate.Decimal), "product"
+	}
+	return clampAffiliateRate(globalRate), "global"
 }
 
 // loadAffiliateSKUMap 批量读取订单项引用的 SKU，用于解析 SKU 级返利比例。

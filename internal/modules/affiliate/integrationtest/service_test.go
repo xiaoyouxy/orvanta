@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,13 +19,19 @@ import (
 	affiliatecontract "github.com/dujiao-next/internal/modules/affiliate/contract"
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 	affiliategormstore "github.com/dujiao-next/internal/modules/affiliate/infrastructure/gormstore"
+	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
+	productgormstore "github.com/dujiao-next/internal/modules/catalog/product/store/gormstore"
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	userstore "github.com/dujiao-next/internal/modules/identity/user/infrastructure/gormstore"
+	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
 	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
+	ordergormstore "github.com/dujiao-next/internal/modules/order/infrastructure/gormstore"
 	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
 	settingsintegration "github.com/dujiao-next/internal/modules/settings/schema/integration"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/dujiao-next/internal/testkit/memorysettings"
 
@@ -739,5 +747,524 @@ func TestPR01SnapshotBackfillMigration5000RowsPerf(t *testing.T) {
 	}
 	if maxAllocMB > 100 {
 		t.Fatalf("backfill alloc %.2f MB exceeded 100 MB threshold", maxAllocMB)
+	}
+}
+
+func TestPR02TenChildrenPerf(t *testing.T) {
+	if os.Getenv("RUN_AFFILIATE_PERF") != "1" {
+		t.Skip("set RUN_AFFILIATE_PERF=1 to run PR-02 perf test")
+	}
+	db, _ := openPostgresTestSchema(t, "pr02_perf")
+	prevDB := gormdb.DB
+	gormdb.DB = db
+	t.Cleanup(func() { gormdb.DB = prevDB })
+	if err := migrations.AutoMigrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	promoter := createAffiliateTestUser(t, db, "pr02-perf-promoter@example.com")
+	buyer := createAffiliateTestUser(t, db, "pr02-perf-buyer@example.com")
+	profile := createAffiliateTestProfile(t, db, promoter.ID, "PR02PRF1", constants.AffiliateProfileStatusActive)
+
+	cat := categorydomain.Category{
+		Slug:     "pr02-perf-cat",
+		NameJSON: jsonmap.JSON{"zh-CN": "测试分类"},
+	}
+	if err := db.Create(&cat).Error; err != nil {
+		t.Fatalf("seed category: %v", err)
+	}
+	zeroRate := money.FromDecimal(decimal.Zero)
+	tenRate := money.FromDecimal(decimal.NewFromInt(10))
+	products := make([]productdomain.Product, 10)
+	for i := 0; i < 10; i++ {
+		rate := &tenRate
+		if i%2 == 0 {
+			rate = &zeroRate
+		}
+		products[i] = productdomain.Product{
+			CategoryID:           cat.ID,
+			Slug:                 fmt.Sprintf("pr02-perf-prod-%d", i),
+			TitleJSON:            jsonmap.JSON{"zh-CN": fmt.Sprintf("商品%d", i)},
+			PriceAmount:          money.FromDecimal(decimal.NewFromInt(10)),
+			IsActive:             true,
+			AffiliateRatePercent: rate,
+		}
+	}
+	if err := db.Create(&products).Error; err != nil {
+		t.Fatalf("seed products: %v", err)
+	}
+
+	const iterations = 1000
+	now := time.Now()
+	parents := make([]orderdomain.Order, iterations)
+	for i := 0; i < iterations; i++ {
+		parents[i] = orderdomain.Order{
+			OrderNo:            fmt.Sprintf("PR02-P-%04d", i),
+			UserID:             buyer.ID,
+			Status:             constants.OrderStatusPaid,
+			Currency:           "CNY",
+			TotalAmount:        money.FromDecimal(decimal.NewFromInt(100)),
+			AffiliateProfileID: &profile.ID,
+			AffiliateCode:      profile.AffiliateCode,
+			PaidAt:             &now,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+	}
+	if err := db.CreateInBatches(&parents, 200).Error; err != nil {
+		t.Fatalf("seed parents: %v", err)
+	}
+	children := make([]orderdomain.Order, 0, iterations*10)
+	for i := 0; i < iterations; i++ {
+		pid := parents[i].ID
+		for c := 0; c < 10; c++ {
+			children = append(children, orderdomain.Order{
+				OrderNo:     fmt.Sprintf("PR02-C-%04d-%02d", i, c),
+				ParentID:    &pid,
+				UserID:      buyer.ID,
+				Status:      constants.OrderStatusPaid,
+				Currency:    "CNY",
+				TotalAmount: money.FromDecimal(decimal.NewFromInt(10)),
+				PaidAt:      &now,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			})
+		}
+	}
+	if err := db.CreateInBatches(&children, 500).Error; err != nil {
+		t.Fatalf("seed children: %v", err)
+	}
+	items := make([]orderdomain.OrderItem, 0, iterations*10)
+	for idx := range children {
+		c := idx % 10
+		items = append(items, orderdomain.OrderItem{
+			OrderID:    children[idx].ID,
+			ProductID:  products[c].ID,
+			TitleJSON:  jsonmap.JSON{"zh-CN": fmt.Sprintf("商品%d", c)},
+			Quantity:   1,
+			UnitPrice:  money.FromDecimal(decimal.NewFromInt(10)),
+			TotalPrice: money.FromDecimal(decimal.NewFromInt(10)),
+		})
+	}
+	if err := db.CreateInBatches(&items, 500).Error; err != nil {
+		t.Fatalf("seed items: %v", err)
+	}
+
+	settingSvc := settingsapp.NewService(memorysettings.New())
+	_, _ = settingSvc.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{Enabled: true, CommissionRate: 10})
+	affStore := affiliategormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	prodStore := productgormstore.NewProductStore(db)
+	skuStore := productgormstore.NewSKUStore(db)
+	svc := affiliateapp.NewService(affStore, userstore.New(db), orderStore, prodStore, skuStore, settingSvc)
+	svc.SetOrderTxRunner(testOrderTxRunner{orders: orderStore})
+
+	var sqlCount atomic.Int64
+	_ = db.Callback().Query().After("gorm:query").Register("pr02_count_query", func(*gorm.DB) { sqlCount.Add(1) })
+	_ = db.Callback().Update().After("gorm:update").Register("pr02_count_update", func(*gorm.DB) { sqlCount.Add(1) })
+	_ = db.Callback().Create().After("gorm:create").Register("pr02_count_create", func(*gorm.DB) { sqlCount.Add(1) })
+
+	paidLat := make([]time.Duration, 0, iterations)
+	for i := 0; i < iterations; i++ {
+		start := time.Now()
+		if err := svc.HandleOrderPaid(parents[i].ID); err != nil {
+			t.Fatalf("HandleOrderPaid %d: %v", i, err)
+		}
+		paidLat = append(paidLat, time.Since(start))
+	}
+
+	refundLat := make([]time.Duration, 0, iterations)
+	var maxReconcileSQL int64
+	for i := 0; i < iterations; i++ {
+		if err := db.Model(&orderdomain.Order{}).Where("id = ?", parents[i].ID).Updates(map[string]any{
+			"refunded_amount": money.FromDecimal(decimal.NewFromInt(50)),
+			"status":          constants.OrderStatusPartiallyRefunded,
+		}).Error; err != nil {
+			t.Fatalf("update parent refunded %d: %v", i, err)
+		}
+		ord, err := orderStore.GetByID(parents[i].ID)
+		if err != nil {
+			t.Fatalf("GetByID %d: %v", i, err)
+		}
+		before := sqlCount.Load()
+		start := time.Now()
+		if err := svc.ReconcileOrderCommission(affStore, ord, "perf"); err != nil {
+			t.Fatalf("ReconcileOrderCommission %d: %v", i, err)
+		}
+		refundLat = append(refundLat, time.Since(start))
+		if delta := sqlCount.Load() - before; delta > maxReconcileSQL {
+			maxReconcileSQL = delta
+		}
+	}
+
+	sort.Slice(paidLat, func(i, j int) bool { return paidLat[i] < paidLat[j] })
+	sort.Slice(refundLat, func(i, j int) bool { return refundLat[i] < refundLat[j] })
+	t.Logf("PR02 (10 children, %d iters): HandleOrderPaid p50=%v p95=%v; Reconcile p50=%v p95=%v maxReconcileSQL=%d",
+		iterations, paidLat[iterations/2], paidLat[iterations*95/100], refundLat[iterations/2], refundLat[iterations*95/100], maxReconcileSQL)
+	if maxReconcileSQL > 5 {
+		t.Fatalf("ReconcileOrderCommission executed %d SQL statements (> 5)", maxReconcileSQL)
+	}
+}
+
+type testOrderCommissionTx struct{ tx ordercontract.Transaction }
+
+func (a testOrderCommissionTx) GetOrderForUpdate(id uint) (*orderdomain.Order, error) {
+	return a.tx.Orders().GetByIDForUpdate(id)
+}
+func (a testOrderCommissionTx) GetOrdersByIDs(ids []uint) ([]orderdomain.Order, error) {
+	return a.tx.Orders().GetByIDs(ids)
+}
+func (a testOrderCommissionTx) Affiliates() affiliatecontract.Store { return a.tx.Affiliates() }
+
+type testOrderTxRunner struct{ orders ordercontract.Store }
+
+func (r testOrderTxRunner) WithinOrderTransaction(fn func(tx affiliatecontract.OrderCommissionTx) error) error {
+	return r.orders.WithinTransaction(func(tx ordercontract.Transaction) error {
+		return fn(testOrderCommissionTx{tx: tx})
+	})
+}
+
+func TestPR02FrozenCommissionConsecutiveRefundsWarningAndReject(t *testing.T) {
+	svc, db, store := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(&orderdomain.Order{}, &affiliatedomain.Commission{}, &affiliatedomain.WithdrawRequest{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	user := createAffiliateTestUser(t, db, "pr02-frozen@example.com")
+	profile := createAffiliateTestProfile(t, db, user.ID, "PR02FRZ1", constants.AffiliateProfileStatusActive)
+	order := orderdomain.Order{
+		OrderNo:     "ORD-PR02-FRZ-1",
+		Status:      constants.OrderStatusPaid,
+		Currency:    "CNY",
+		TotalAmount: money.FromDecimal(decimal.NewFromInt(100)),
+	}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	comm := affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            order.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(100)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionSnapshot: &affiliatedomain.CommissionSnapshot{
+			InitialCommission: money.FromDecimal(decimal.NewFromInt(10)),
+			UncappedTotal:     money.FromDecimal(decimal.NewFromInt(10)),
+			Items: []affiliatedomain.CommissionSnapshotItem{
+				{
+					OrderID:     order.ID,
+					OrderTotal:  money.FromDecimal(decimal.NewFromInt(100)),
+					BaseAmount:  money.FromDecimal(decimal.NewFromInt(100)),
+					RatePercent: money.FromDecimal(decimal.NewFromInt(10)),
+					Commission:  money.FromDecimal(decimal.NewFromInt(10)),
+				},
+			},
+		},
+		Status: constants.AffiliateCommissionStatusAvailable,
+	}
+	if err := db.Create(&comm).Error; err != nil {
+		t.Fatalf("create comm: %v", err)
+	}
+
+	req, err := svc.ApplyWithdraw(user.ID, affiliateapp.WithdrawApplyInput{
+		Amount:  decimal.NewFromInt(10),
+		Channel: "usdt",
+		Account: "TRC20-FRZ",
+	})
+	if err != nil {
+		t.Fatalf("ApplyWithdraw: %v", err)
+	}
+
+	order.RefundedAmount = money.FromDecimal(decimal.NewFromInt(50))
+	order.Status = constants.OrderStatusPartiallyRefunded
+	if err := svc.ReconcileOrderCommission(store, &order, "refund_1"); err != nil {
+		t.Fatalf("reconcile 1: %v", err)
+	}
+	order.RefundedAmount = money.FromDecimal(decimal.NewFromInt(75))
+	if err := svc.ReconcileOrderCommission(store, &order, "refund_2"); err != nil {
+		t.Fatalf("reconcile 2: %v", err)
+	}
+	if err := svc.ReconcileOrderCommission(store, &order, "refund_2_retry"); err != nil {
+		t.Fatalf("reconcile 2 retry: %v", err)
+	}
+
+	var frozen affiliatedomain.Commission
+	if err := db.First(&frozen, comm.ID).Error; err != nil {
+		t.Fatalf("reload frozen: %v", err)
+	}
+	if frozen.CommissionAmount.String() != "10.00" || frozen.DeferredRefundDeduct.String() != "7.50" {
+		t.Fatalf("expected amount=10.00 deferred=7.50, got amount=%s deferred=%s", frozen.CommissionAmount.String(), frozen.DeferredRefundDeduct.String())
+	}
+
+	withdraws, total, err := svc.ListAdminWithdraws(affiliateapp.AdminWithdrawListFilter{Page: 1, PageSize: 10})
+	if err != nil || total != 1 || len(withdraws) != 1 {
+		t.Fatalf("ListAdminWithdraws: total=%d len=%d err=%v", total, len(withdraws), err)
+	}
+	if !withdraws[0].HasRefundWarning || withdraws[0].RefundDeductWarningAmount.String() != "7.50" {
+		t.Fatalf("expected refund warning 7.50, got has=%v amount=%s", withdraws[0].HasRefundWarning, withdraws[0].RefundDeductWarningAmount.String())
+	}
+
+	if _, err := svc.ReviewWithdraw(1, req.ID, constants.AffiliateWithdrawActionReject, "refund happened"); err != nil {
+		t.Fatalf("reject withdraw: %v", err)
+	}
+	var afterReject affiliatedomain.Commission
+	if err := db.First(&afterReject, comm.ID).Error; err != nil {
+		t.Fatalf("reload after reject: %v", err)
+	}
+	if afterReject.CommissionAmount.String() != "2.50" || afterReject.BaseAmount.String() != "25.00" ||
+		afterReject.DeferredRefundDeduct.String() != "0.00" || afterReject.WithdrawRequestID != nil ||
+		afterReject.Status != constants.AffiliateCommissionStatusAvailable {
+		t.Fatalf("unexpected row after reject: %+v", afterReject)
+	}
+}
+
+func TestPR02RejectedOriginalRowStillSuppliesSnapshotForFrozenSplitRow(t *testing.T) {
+	svc, db, store := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(&orderdomain.Order{}, &affiliatedomain.Commission{}, &affiliatedomain.WithdrawRequest{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	user := createAffiliateTestUser(t, db, "pr02-rej-snap@example.com")
+	profile := createAffiliateTestProfile(t, db, user.ID, "PR02REJS", constants.AffiliateProfileStatusActive)
+	order := orderdomain.Order{
+		OrderNo:     "ORD-PR02-REJS-1",
+		Status:      constants.OrderStatusPaid,
+		Currency:    "CNY",
+		TotalAmount: money.FromDecimal(decimal.NewFromInt(100)),
+	}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	req := affiliatedomain.WithdrawRequest{
+		AffiliateProfileID: profile.ID,
+		Amount:             money.FromDecimal(decimal.NewFromInt(10)),
+		Channel:            "usdt",
+		Account:            "A1",
+		Status:             constants.AffiliateWithdrawStatusPendingReview,
+	}
+	if err := db.Create(&req).Error; err != nil {
+		t.Fatalf("create withdraw: %v", err)
+	}
+	origFree := affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            order.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(50)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(20)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionSnapshot: &affiliatedomain.CommissionSnapshot{
+			InitialCommission: money.FromDecimal(decimal.NewFromInt(20)),
+			UncappedTotal:     money.FromDecimal(decimal.NewFromInt(20)),
+			Items: []affiliatedomain.CommissionSnapshotItem{
+				{
+					OrderID:     order.ID,
+					OrderTotal:  money.FromDecimal(decimal.NewFromInt(100)),
+					BaseAmount:  money.FromDecimal(decimal.NewFromInt(100)),
+					RatePercent: money.FromDecimal(decimal.NewFromInt(20)),
+					Commission:  money.FromDecimal(decimal.NewFromInt(20)),
+				},
+			},
+		},
+		Status: constants.AffiliateCommissionStatusAvailable,
+	}
+	splitFrozen := affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            order.ID,
+		CommissionType:     "sp001122334455",
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(50)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(20)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+		WithdrawRequestID:  &req.ID,
+		Status:             constants.AffiliateCommissionStatusAvailable,
+	}
+	if err := db.Create(&origFree).Error; err != nil {
+		t.Fatalf("seed orig: %v", err)
+	}
+	if err := db.Create(&splitFrozen).Error; err != nil {
+		t.Fatalf("seed split: %v", err)
+	}
+
+	order.RefundedAmount = money.FromDecimal(decimal.NewFromInt(50))
+	order.Status = constants.OrderStatusPartiallyRefunded
+	if err := svc.ReconcileOrderCommission(store, &order, "refund_half"); err != nil {
+		t.Fatalf("reconcile half: %v", err)
+	}
+	var gotOrig affiliatedomain.Commission
+	_ = db.First(&gotOrig, origFree.ID).Error
+	if gotOrig.Status != constants.AffiliateCommissionStatusRejected || gotOrig.CommissionAmount.String() != "0.00" {
+		t.Fatalf("orig row should be rejected & 0, got status=%s amount=%s", gotOrig.Status, gotOrig.CommissionAmount.String())
+	}
+
+	order.RefundedAmount = money.FromDecimal(decimal.NewFromInt(80))
+	if err := svc.ReconcileOrderCommission(store, &order, "refund_more"); err != nil {
+		t.Fatalf("reconcile more: %v", err)
+	}
+	var gotSplit affiliatedomain.Commission
+	_ = db.First(&gotSplit, splitFrozen.ID).Error
+	if gotSplit.DeferredRefundDeduct.String() != "6.00" {
+		t.Fatalf("expected frozen split row deferred=6.00 read from rejected orig snapshot, got %s", gotSplit.DeferredRefundDeduct.String())
+	}
+
+	if _, err := svc.ReviewWithdraw(1, req.ID, constants.AffiliateWithdrawActionPay, ""); err != nil {
+		t.Fatalf("pay withdraw: %v", err)
+	}
+	_ = db.First(&gotSplit, splitFrozen.ID).Error
+	if gotSplit.Status != constants.AffiliateCommissionStatusWithdrawn || gotSplit.DeferredRefundDeduct.String() != "0.00" {
+		t.Fatalf("pay must mark withdrawn and clear deferred_refund_deduct, got status=%s deferred=%s", gotSplit.Status, gotSplit.DeferredRefundDeduct.String())
+	}
+}
+
+func TestPR02HistoricalBaselineRefundDoesNotDoubleDeduct(t *testing.T) {
+	svc, db, store := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(&orderdomain.Order{}, &affiliatedomain.Commission{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	user := createAffiliateTestUser(t, db, "pr02-base@example.com")
+	profile := createAffiliateTestProfile(t, db, user.ID, "PR02BASE", constants.AffiliateProfileStatusActive)
+	order := orderdomain.Order{
+		OrderNo:        "ORD-PR02-BASE-1",
+		Status:         constants.OrderStatusPartiallyRefunded,
+		Currency:       "CNY",
+		TotalAmount:    money.FromDecimal(decimal.NewFromInt(200)),
+		RefundedAmount: money.FromDecimal(decimal.NewFromInt(125)),
+	}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	comm := affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            order.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(150)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(15)),
+		CommissionSnapshot: &affiliatedomain.CommissionSnapshot{
+			BaselineRootRefunded: money.FromDecimal(decimal.NewFromInt(50)),
+			InitialCommission:    money.FromDecimal(decimal.NewFromInt(15)),
+			UncappedTotal:        money.FromDecimal(decimal.NewFromInt(15)),
+			Items: []affiliatedomain.CommissionSnapshotItem{
+				{
+					OrderID:     order.ID,
+					OrderTotal:  money.FromDecimal(decimal.NewFromInt(150)),
+					BaseAmount:  money.FromDecimal(decimal.NewFromInt(150)),
+					RatePercent: money.FromDecimal(decimal.NewFromInt(10)),
+					Commission:  money.FromDecimal(decimal.NewFromInt(15)),
+				},
+			},
+		},
+		Status: constants.AffiliateCommissionStatusAvailable,
+	}
+	if err := db.Create(&comm).Error; err != nil {
+		t.Fatalf("seed comm: %v", err)
+	}
+
+	if err := svc.ReconcileOrderCommission(store, &order, "post_migration_refund"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	var got affiliatedomain.Commission
+	if err := db.First(&got, comm.ID).Error; err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got.CommissionAmount.String() != "7.50" {
+		t.Fatalf("expected 7.50 (50%% of 15.00 baseline), got %s", got.CommissionAmount.String())
+	}
+}
+
+func TestPR02PostgresConcurrentHandleOrderPaidAndRefund(t *testing.T) {
+	db, _ := openPostgresTestSchema(t, "pr02_conc")
+	prevDB := gormdb.DB
+	gormdb.DB = db
+	t.Cleanup(func() { gormdb.DB = prevDB })
+	if err := migrations.AutoMigrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	promoter := createAffiliateTestUser(t, db, "conc-promo@example.com")
+	buyer := createAffiliateTestUser(t, db, "conc-buyer@example.com")
+	profile := createAffiliateTestProfile(t, db, promoter.ID, "CONCPR02", constants.AffiliateProfileStatusActive)
+	cat := categorydomain.Category{Slug: "conc-cat", NameJSON: jsonmap.JSON{"zh-CN": "并发分类"}}
+	if err := db.Create(&cat).Error; err != nil {
+		t.Fatalf("seed cat: %v", err)
+	}
+	ten := money.FromDecimal(decimal.NewFromInt(10))
+	prod := productdomain.Product{
+		CategoryID: cat.ID, Slug: "conc-prod", TitleJSON: jsonmap.JSON{"zh-CN": "并发商品"},
+		PriceAmount: money.FromDecimal(decimal.NewFromInt(100)), IsActive: true, AffiliateRatePercent: &ten,
+	}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("seed prod: %v", err)
+	}
+
+	settingSvc := settingsapp.NewService(memorysettings.New())
+	_, _ = settingSvc.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{Enabled: true, CommissionRate: 10})
+	affStore := affiliategormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+	svc := affiliateapp.NewService(affStore, userstore.New(db), orderStore, productgormstore.NewProductStore(db), productgormstore.NewSKUStore(db), settingSvc)
+	svc.SetOrderTxRunner(testOrderTxRunner{orders: orderStore})
+
+	now := time.Now()
+	const rounds = 10
+	for r := 0; r < rounds; r++ {
+		order := orderdomain.Order{
+			OrderNo: fmt.Sprintf("CONC-ORD-%d", r), UserID: buyer.ID, Status: constants.OrderStatusPaid,
+			Currency: "CNY", TotalAmount: money.FromDecimal(decimal.NewFromInt(100)),
+			AffiliateProfileID: &profile.ID, AffiliateCode: profile.AffiliateCode, PaidAt: &now,
+		}
+		if err := db.Create(&order).Error; err != nil {
+			t.Fatalf("create order %d: %v", r, err)
+		}
+		item := orderdomain.OrderItem{
+			OrderID: order.ID, ProductID: prod.ID, TitleJSON: prod.TitleJSON,
+			Quantity: 1, UnitPrice: money.FromDecimal(decimal.NewFromInt(100)), TotalPrice: money.FromDecimal(decimal.NewFromInt(100)),
+		}
+		if err := db.Create(&item).Error; err != nil {
+			t.Fatalf("create item %d: %v", r, err)
+		}
+
+		start := make(chan struct{})
+		errCh := make(chan error, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			errCh <- svc.HandleOrderPaid(order.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			errCh <- orderStore.WithinTransaction(func(tx ordercontract.Transaction) error {
+				locked, err := tx.Orders().GetByIDForUpdate(order.ID)
+				if err != nil || locked == nil {
+					return err
+				}
+				if err := tx.Orders().UpdateFields(order.ID, map[string]any{
+					"refunded_amount": money.FromDecimal(decimal.NewFromInt(40)),
+					"status":          constants.OrderStatusPartiallyRefunded,
+				}); err != nil {
+					return err
+				}
+				updated, err := tx.Orders().GetByID(order.ID)
+				if err != nil {
+					return err
+				}
+				return svc.ReconcileOrderCommission(tx.Affiliates(), updated, "concurrent_refund")
+			})
+		}()
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			if err != nil {
+				t.Fatalf("round %d concurrent error: %v", r, err)
+			}
+		}
+
+		got, err := affStore.GetCommissionByOrderAndProfile(order.ID, profile.ID, constants.AffiliateCommissionTypeOrder)
+		if err != nil || got == nil {
+			t.Fatalf("round %d missing commission: got=%+v err=%v", r, got, err)
+		}
+		if got.CommissionAmount.String() != "6.00" {
+			t.Fatalf("round %d race detected: CommissionAmount=%s, want 6.00", r, got.CommissionAmount.String())
+		}
 	}
 }

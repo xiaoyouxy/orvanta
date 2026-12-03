@@ -179,3 +179,47 @@ func TestStoreWithinTransactionRollsBack(t *testing.T) {
 		t.Fatalf("transaction committed %d profile rows", count)
 	}
 }
+
+func TestStoreGetProfileByIDForUpdateAndSumDeferredDeduct(t *testing.T) {
+	store, db := openTestStore(t)
+	if err := db.AutoMigrate(&affiliatedomain.WithdrawRequest{}); err != nil {
+		t.Fatalf("migrate withdraw: %v", err)
+	}
+	user := userdomain.User{Email: "lock-test@example.com", PasswordHash: "hash", Status: constants.UserStatusActive}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	profile := affiliatedomain.Profile{UserID: user.ID, AffiliateCode: "LOCKTEST", Status: constants.AffiliateProfileStatusActive}
+	if err := db.Create(&profile).Error; err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	locked, err := store.GetProfileByIDForUpdate(profile.ID)
+	if err != nil || locked == nil || locked.ID != profile.ID {
+		t.Fatalf("GetProfileByIDForUpdate failed: %+v err=%v", locked, err)
+	}
+
+	req1 := affiliatedomain.WithdrawRequest{AffiliateProfileID: profile.ID, Amount: money.FromDecimal(decimal.NewFromInt(20)), Channel: "usdt", Account: "a1", Status: constants.AffiliateWithdrawStatusPendingReview}
+	req2 := affiliatedomain.WithdrawRequest{AffiliateProfileID: profile.ID, Amount: money.FromDecimal(decimal.NewFromInt(10)), Channel: "usdt", Account: "a2", Status: constants.AffiliateWithdrawStatusPendingReview}
+	if err := db.Create(&req1).Error; err != nil {
+		t.Fatalf("create req1: %v", err)
+	}
+	if err := db.Create(&req2).Error; err != nil {
+		t.Fatalf("create req2: %v", err)
+	}
+	for _, c := range []affiliatedomain.Commission{
+		{AffiliateProfileID: profile.ID, OrderID: 1, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(10)), DeferredRefundDeduct: money.FromDecimal(decimal.RequireFromString("3.50")), WithdrawRequestID: &req1.ID, Status: constants.AffiliateCommissionStatusAvailable},
+		{AffiliateProfileID: profile.ID, OrderID: 2, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(10)), DeferredRefundDeduct: money.FromDecimal(decimal.RequireFromString("4.00")), WithdrawRequestID: &req1.ID, Status: constants.AffiliateCommissionStatusAvailable},
+		{AffiliateProfileID: profile.ID, OrderID: 3, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(10)), DeferredRefundDeduct: money.FromDecimal(decimal.Zero), WithdrawRequestID: &req2.ID, Status: constants.AffiliateCommissionStatusAvailable},
+	} {
+		if err := db.Create(&c).Error; err != nil {
+			t.Fatalf("seed commission: %v", err)
+		}
+	}
+	sums, err := store.SumDeferredRefundDeductByWithdrawIDs([]uint{req1.ID, req2.ID})
+	if err != nil {
+		t.Fatalf("SumDeferredRefundDeductByWithdrawIDs: %v", err)
+	}
+	if sums[req1.ID].StringFixed(2) != "7.50" || sums[req2.ID].StringFixed(2) != "0.00" {
+		t.Fatalf("unexpected deferred sums: %+v", sums)
+	}
+}

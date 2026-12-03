@@ -413,9 +413,22 @@ func TestWalletServiceAdminRefundToWallet(t *testing.T) {
 		BaseAmount:         money.FromDecimal(decimal.NewFromInt(40)),
 		RatePercent:        money.FromDecimal(decimal.NewFromInt(50)),
 		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(20)),
-		Status:             constants.AffiliateCommissionStatusAvailable,
-		CreatedAt:          time.Now(),
-		UpdatedAt:          time.Now(),
+		CommissionSnapshot: &affiliatedomain.CommissionSnapshot{
+			InitialCommission: money.FromDecimal(decimal.NewFromInt(20)),
+			UncappedTotal:     money.FromDecimal(decimal.NewFromInt(20)),
+			Items: []affiliatedomain.CommissionSnapshotItem{
+				{
+					OrderID:     order.ID,
+					OrderTotal:  money.FromDecimal(decimal.NewFromInt(40)),
+					BaseAmount:  money.FromDecimal(decimal.NewFromInt(40)),
+					RatePercent: money.FromDecimal(decimal.NewFromInt(50)),
+					Commission:  money.FromDecimal(decimal.NewFromInt(20)),
+				},
+			},
+		},
+		Status:    constants.AffiliateCommissionStatusAvailable,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
 	}
 	if err := db.Create(&commission).Error; err != nil {
 		t.Fatalf("create affiliate commission failed: %v", err)
@@ -784,9 +797,22 @@ func TestOrderWalletAutoRefundIdempotentByReference(t *testing.T) {
 		BaseAmount:         money.FromDecimal(decimal.RequireFromString("60.00")),
 		RatePercent:        money.FromDecimal(decimal.NewFromInt(50)),
 		CommissionAmount:   money.FromDecimal(decimal.RequireFromString("30.00")),
-		Status:             constants.AffiliateCommissionStatusAvailable,
-		CreatedAt:          time.Now(),
-		UpdatedAt:          time.Now(),
+		CommissionSnapshot: &affiliatedomain.CommissionSnapshot{
+			InitialCommission: money.FromDecimal(decimal.RequireFromString("30.00")),
+			UncappedTotal:     money.FromDecimal(decimal.RequireFromString("30.00")),
+			Items: []affiliatedomain.CommissionSnapshotItem{
+				{
+					OrderID:     order.ID,
+					OrderTotal:  money.FromDecimal(decimal.RequireFromString("60.00")),
+					BaseAmount:  money.FromDecimal(decimal.RequireFromString("60.00")),
+					RatePercent: money.FromDecimal(decimal.NewFromInt(50)),
+					Commission:  money.FromDecimal(decimal.RequireFromString("30.00")),
+				},
+			},
+		},
+		Status:    constants.AffiliateCommissionStatusAvailable,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
 	}
 	if err := db.Create(&commission).Error; err != nil {
 		t.Fatalf("create affiliate commission failed: %v", err)
@@ -1354,4 +1380,80 @@ func TestOrderFullRefundRevokesStaticIPsPostCommitForParentAndChildren(t *testin
 			t.Fatalf("expected parent (%d) and child (%d) revoked on full manual refund, got %+v", parent.ID, child.ID, revoker.calls)
 		}
 	})
+}
+
+func TestPR02ChildOrderWalletRefundDeductsRootCommission(t *testing.T) {
+	svc, db := setupOrderRefundWalletTest(t)
+	createTestUser(t, db, 9901)
+	createTestUser(t, db, 9902)
+	parent := createTestOrder(t, db, 9901, "DJ-CHILD-WALLET-P", decimal.NewFromInt(200))
+	paidAt := time.Now()
+	if err := db.Model(&orderdomain.Order{}).Where("id = ?", parent.ID).Updates(map[string]any{
+		"status": constants.OrderStatusDelivered, "paid_at": paidAt,
+	}).Error; err != nil {
+		t.Fatalf("update parent: %v", err)
+	}
+	parent.PaidAt = &paidAt
+	childA := createTestChildOrderWithFulfillmentType(t, db, parent, "DJ-CHILD-WALLET-A", constants.OrderStatusDelivered, decimal.NewFromInt(100), constants.FulfillmentTypeManual, false)
+	childB := createTestChildOrderWithFulfillmentType(t, db, parent, "DJ-CHILD-WALLET-B", constants.OrderStatusDelivered, decimal.NewFromInt(100), constants.FulfillmentTypeManual, false)
+
+	profile := affiliatedomain.Profile{UserID: 9902, AffiliateCode: "CHLDWAL1", Status: constants.AffiliateProfileStatusActive}
+	if err := db.Create(&profile).Error; err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	commission := affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            parent.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(100)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionSnapshot: &affiliatedomain.CommissionSnapshot{
+			InitialCommission: money.FromDecimal(decimal.NewFromInt(10)),
+			UncappedTotal:     money.FromDecimal(decimal.NewFromInt(10)),
+			Items: []affiliatedomain.CommissionSnapshotItem{
+				{
+					OrderID:     childA.ID,
+					OrderTotal:  money.FromDecimal(decimal.NewFromInt(100)),
+					BaseAmount:  money.FromDecimal(decimal.NewFromInt(100)),
+					RatePercent: money.FromDecimal(decimal.NewFromInt(10)),
+					Commission:  money.FromDecimal(decimal.NewFromInt(10)),
+				},
+			},
+		},
+		Status: constants.AffiliateCommissionStatusAvailable,
+	}
+	if err := db.Create(&commission).Error; err != nil {
+		t.Fatalf("create commission: %v", err)
+	}
+
+	if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+		OrderID: childB.ID,
+		Amount:  money.FromDecimal(decimal.NewFromInt(100)),
+		Remark:  "refund 0% childB",
+	}); err != nil {
+		t.Fatalf("refund childB failed: %v", err)
+	}
+	var afterB affiliatedomain.Commission
+	if err := db.First(&afterB, commission.ID).Error; err != nil {
+		t.Fatalf("reload after childB: %v", err)
+	}
+	if afterB.CommissionAmount.String() != "10.00" {
+		t.Fatalf("refunding 0%% childB must keep commission 10.00, got %s", afterB.CommissionAmount.String())
+	}
+
+	if _, _, _, err := svc.AdminRefundToWallet(AdminRefundToWalletInput{
+		OrderID: childA.ID,
+		Amount:  money.FromDecimal(decimal.NewFromInt(100)),
+		Remark:  "refund 10% childA",
+	}); err != nil {
+		t.Fatalf("refund childA failed: %v", err)
+	}
+	var afterA affiliatedomain.Commission
+	if err := db.First(&afterA, commission.ID).Error; err != nil {
+		t.Fatalf("reload after childA: %v", err)
+	}
+	if afterA.CommissionAmount.String() != "0.00" || afterA.Status != constants.AffiliateCommissionStatusRejected {
+		t.Fatalf("refunding 10%% childA must zero & reject commission, got amount=%s status=%s", afterA.CommissionAmount.String(), afterA.Status)
+	}
 }

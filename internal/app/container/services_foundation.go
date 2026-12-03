@@ -8,6 +8,7 @@ import (
 	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/logger"
 	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
+	affiliatecontract "github.com/dujiao-next/internal/modules/affiliate/contract"
 	captchaapp "github.com/dujiao-next/internal/modules/captcha/application"
 	captchaturnstile "github.com/dujiao-next/internal/modules/captcha/infrastructure/turnstile"
 	complianceapp "github.com/dujiao-next/internal/modules/compliance/application"
@@ -23,6 +24,8 @@ import (
 	usertotpapp "github.com/dujiao-next/internal/modules/identity/userauth/totp/application"
 	notificationsmtp "github.com/dujiao-next/internal/modules/notification/infrastructure/smtp"
 	orderapp "github.com/dujiao-next/internal/modules/order/application"
+	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
+	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	reseller "github.com/dujiao-next/internal/modules/reseller/application"
 	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
 	settingsmessaging "github.com/dujiao-next/internal/modules/settings/schema/messaging"
@@ -126,6 +129,7 @@ func (c *Container) initIdentityAndCatalogServices() {
 		MaxHeight:         c.Config.Upload.MaxHeight,
 	}, uploadlocal.New("uploads"))
 	c.AffiliateService = affiliateapp.NewService(c.AffiliateRepo, c.UserStore, c.OrderStore, c.ProductRepo, c.ProductSKURepo, c.SettingService)
+	c.AffiliateService.SetOrderTxRunner(affiliateOrderTxRunner{orders: c.OrderStore})
 	productServices := catalogproductbootstrap.New(catalogproductbootstrap.Dependencies{
 		Products:          c.ProductRepo,
 		SKUs:              c.ProductSKURepo,
@@ -142,4 +146,30 @@ func (c *Container) initIdentityAndCatalogServices() {
 	c.ProductReadService = productServices.Read
 	c.ProductAdminService = productServices.Admin
 	c.ProductWriteService = productServices.Write
+}
+
+type affiliateOrderCommissionTx struct {
+	tx ordercontract.Transaction
+}
+
+func (a affiliateOrderCommissionTx) GetOrderForUpdate(id uint) (*orderdomain.Order, error) {
+	return a.tx.Orders().GetByIDForUpdate(id)
+}
+
+func (a affiliateOrderCommissionTx) GetOrdersByIDs(ids []uint) ([]orderdomain.Order, error) {
+	return a.tx.Orders().GetByIDs(ids)
+}
+
+func (a affiliateOrderCommissionTx) Affiliates() affiliatecontract.Store {
+	return a.tx.Affiliates()
+}
+
+type affiliateOrderTxRunner struct {
+	orders ordercontract.Store
+}
+
+func (r affiliateOrderTxRunner) WithinOrderTransaction(fn func(tx affiliatecontract.OrderCommissionTx) error) error {
+	return r.orders.WithinTransaction(func(tx ordercontract.Transaction) error {
+		return fn(affiliateOrderCommissionTx{tx: tx})
+	})
 }

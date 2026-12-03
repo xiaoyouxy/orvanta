@@ -17,6 +17,18 @@ type OrderReader interface {
 	GetByID(id uint) (*orderdomain.Order, error)
 }
 
+// OrderCommissionTx exposes the locked root order and affiliate store inside a single order transaction.
+type OrderCommissionTx interface {
+	GetOrderForUpdate(id uint) (*orderdomain.Order, error)
+	GetOrdersByIDs(ids []uint) ([]orderdomain.Order, error)
+	Affiliates() Store
+}
+
+// OrderTxRunner runs affiliate commission writes inside an order-store transaction without importing order/contract.
+type OrderTxRunner interface {
+	WithinOrderTransaction(fn func(tx OrderCommissionTx) error) error
+}
+
 // ProductReader 是 Affiliate 计算可返利金额所需的最小商品读取端口。
 type ProductReader interface {
 	ListByIDs(ids []uint) ([]productdomain.Product, error)
@@ -76,6 +88,7 @@ type Store interface {
 	WithinTransaction(fn func(Store) error) error
 
 	GetProfileByID(id uint) (*domain.Profile, error)
+	GetProfileByIDForUpdate(id uint) (*domain.Profile, error)
 	UpdateProfileStatus(id uint, status string, updatedAt time.Time) error
 	BatchUpdateProfileStatus(ids []uint, status string, updatedAt time.Time) (int64, error)
 	GetProfileByUserID(userID uint) (*domain.Profile, error)
@@ -100,6 +113,7 @@ type Store interface {
 	SumCommissionByProfile(profileID uint, statuses []string, unboundOnly bool) (decimal.Decimal, error)
 	ListAvailableCommissionsForUpdate(profileID uint) ([]domain.Commission, error)
 	BatchUpdateCommissions(ids []uint, updates map[string]interface{}) error
+	SumDeferredRefundDeductByWithdrawIDs(withdrawIDs []uint) (map[uint]decimal.Decimal, error)
 
 	CreateWithdraw(request *domain.WithdrawRequest) error
 	UpdateWithdraw(request *domain.WithdrawRequest) error

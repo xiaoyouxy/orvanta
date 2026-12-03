@@ -760,3 +760,183 @@ func TestOrderRefundServiceChildRefundCountsAgainstParent(t *testing.T) {
 		t.Fatalf("parent refund after full child refund must be rejected, got %v", err)
 	}
 }
+
+func TestPR02GuestManualRefundDeductsCommission(t *testing.T) {
+	svc, db := setupOrderRefundServiceTest(t)
+	now := time.Now()
+	promoter := userdomain.User{Email: "guest-promo@example.com", PasswordHash: "h", Status: constants.UserStatusActive}
+	if err := db.Create(&promoter).Error; err != nil {
+		t.Fatalf("create promoter: %v", err)
+	}
+	profile := affiliatedomain.Profile{UserID: promoter.ID, AffiliateCode: "GUESTREF", Status: constants.AffiliateProfileStatusActive}
+	if err := db.Create(&profile).Error; err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	order := &orderdomain.Order{
+		OrderNo:            "REFUND-GUEST-AFF-1",
+		UserID:             0,
+		GuestEmail:         "guest-buyer@example.com",
+		Status:             constants.OrderStatusCompleted,
+		Currency:           "CNY",
+		TotalAmount:        money.FromDecimal(decimal.NewFromInt(100)),
+		RefundedAmount:     money.FromDecimal(decimal.Zero),
+		AffiliateProfileID: &profile.ID,
+		PaidAt:             &now,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+	if err := db.Create(order).Error; err != nil {
+		t.Fatalf("create guest order: %v", err)
+	}
+	commission := affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            order.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(100)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionSnapshot: &affiliatedomain.CommissionSnapshot{
+			InitialCommission: money.FromDecimal(decimal.NewFromInt(10)),
+			UncappedTotal:     money.FromDecimal(decimal.NewFromInt(10)),
+			Items: []affiliatedomain.CommissionSnapshotItem{
+				{
+					OrderID:     order.ID,
+					OrderTotal:  money.FromDecimal(decimal.NewFromInt(100)),
+					BaseAmount:  money.FromDecimal(decimal.NewFromInt(100)),
+					RatePercent: money.FromDecimal(decimal.NewFromInt(10)),
+					Commission:  money.FromDecimal(decimal.NewFromInt(10)),
+				},
+			},
+		},
+		Status: constants.AffiliateCommissionStatusAvailable,
+	}
+	if err := db.Create(&commission).Error; err != nil {
+		t.Fatalf("create commission: %v", err)
+	}
+
+	if _, _, err := svc.AdminManualRefund(AdminManualRefundInput{
+		OrderID: order.ID,
+		Amount:  money.FromDecimal(decimal.NewFromInt(50)),
+		Remark:  "guest partial refund",
+	}); err != nil {
+		t.Fatalf("guest manual refund failed: %v", err)
+	}
+	var got affiliatedomain.Commission
+	if err := db.First(&got, commission.ID).Error; err != nil {
+		t.Fatalf("reload commission: %v", err)
+	}
+	if got.CommissionAmount.String() != "5.00" || got.BaseAmount.String() != "50.00" {
+		t.Fatalf("guest manual refund did not deduct commission: amount=%s base=%s", got.CommissionAmount.String(), got.BaseAmount.String())
+	}
+}
+
+func TestPR02ChildManualRefundDeductsParentCommission(t *testing.T) {
+	svc, db := setupOrderRefundServiceTest(t)
+	now := time.Now()
+	promoter := userdomain.User{Email: "child-manual-promo@example.com", PasswordHash: "h", Status: constants.UserStatusActive}
+	if err := db.Create(&promoter).Error; err != nil {
+		t.Fatalf("create promoter: %v", err)
+	}
+	profile := affiliatedomain.Profile{UserID: promoter.ID, AffiliateCode: "CHLDMAN1", Status: constants.AffiliateProfileStatusActive}
+	if err := db.Create(&profile).Error; err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	parent := &orderdomain.Order{
+		OrderNo:            "REFUND-PARENT-MIX-1",
+		UserID:             0,
+		GuestEmail:         "mix@example.com",
+		Status:             constants.OrderStatusDelivered,
+		Currency:           "CNY",
+		TotalAmount:        money.FromDecimal(decimal.NewFromInt(200)),
+		AffiliateProfileID: &profile.ID,
+		PaidAt:             &now,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+	if err := db.Create(parent).Error; err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	childA := &orderdomain.Order{
+		OrderNo:     "REFUND-PARENT-MIX-1-A",
+		ParentID:    &parent.ID,
+		GuestEmail:  parent.GuestEmail,
+		Status:      constants.OrderStatusDelivered,
+		Currency:    "CNY",
+		TotalAmount: money.FromDecimal(decimal.NewFromInt(100)),
+		PaidAt:      &now,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	childB := &orderdomain.Order{
+		OrderNo:     "REFUND-PARENT-MIX-1-B",
+		ParentID:    &parent.ID,
+		GuestEmail:  parent.GuestEmail,
+		Status:      constants.OrderStatusDelivered,
+		Currency:    "CNY",
+		TotalAmount: money.FromDecimal(decimal.NewFromInt(100)),
+		PaidAt:      &now,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := db.Create(childA).Error; err != nil {
+		t.Fatalf("create childA: %v", err)
+	}
+	if err := db.Create(childB).Error; err != nil {
+		t.Fatalf("create childB: %v", err)
+	}
+	commission := affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            parent.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(100)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(20)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(20)),
+		CommissionSnapshot: &affiliatedomain.CommissionSnapshot{
+			InitialCommission: money.FromDecimal(decimal.NewFromInt(20)),
+			UncappedTotal:     money.FromDecimal(decimal.NewFromInt(20)),
+			Items: []affiliatedomain.CommissionSnapshotItem{
+				{
+					OrderID:     childA.ID,
+					OrderTotal:  money.FromDecimal(decimal.NewFromInt(100)),
+					BaseAmount:  money.FromDecimal(decimal.NewFromInt(100)),
+					RatePercent: money.FromDecimal(decimal.NewFromInt(20)),
+					Commission:  money.FromDecimal(decimal.NewFromInt(20)),
+				},
+			},
+		},
+		Status: constants.AffiliateCommissionStatusAvailable,
+	}
+	if err := db.Create(&commission).Error; err != nil {
+		t.Fatalf("create commission: %v", err)
+	}
+
+	if _, _, err := svc.AdminManualRefund(AdminManualRefundInput{
+		OrderID: parent.ID,
+		Amount:  money.FromDecimal(decimal.NewFromInt(100)),
+		Remark:  "parent partial 100",
+	}); err != nil {
+		t.Fatalf("parent refund failed: %v", err)
+	}
+	var afterParent affiliatedomain.Commission
+	if err := db.First(&afterParent, commission.ID).Error; err != nil {
+		t.Fatalf("reload after parent refund: %v", err)
+	}
+	if afterParent.CommissionAmount.String() != "10.00" {
+		t.Fatalf("expected 10.00 after parent direct 100 refund, got %s", afterParent.CommissionAmount.String())
+	}
+
+	if _, _, err := svc.AdminManualRefund(AdminManualRefundInput{
+		OrderID: childB.ID,
+		Amount:  money.FromDecimal(decimal.NewFromInt(100)),
+		Remark:  "zero-rate childB full 100",
+	}); err != nil {
+		t.Fatalf("childB refund failed: %v", err)
+	}
+	var afterMixedFull affiliatedomain.Commission
+	if err := db.First(&afterMixedFull, commission.ID).Error; err != nil {
+		t.Fatalf("reload after childB refund: %v", err)
+	}
+	if afterMixedFull.CommissionAmount.String() != "0.00" || afterMixedFull.Status != constants.AffiliateCommissionStatusRejected {
+		t.Fatalf("mixed full refund must zero & reject commission, got amount=%s status=%s", afterMixedFull.CommissionAmount.String(), afterMixedFull.Status)
+	}
+}

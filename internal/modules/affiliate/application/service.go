@@ -16,12 +16,13 @@ const (
 
 // Service 推广返利业务服务
 type Service struct {
-	repo        affiliatecontract.Store
-	userRepo    usercontract.Store
-	orderRepo   affiliatecontract.OrderReader
-	productRepo affiliatecontract.ProductReader
-	skuRepo     affiliatecontract.SKUReader
-	settings    affiliatecontract.SettingsReader
+	repo          affiliatecontract.Store
+	userRepo      usercontract.Store
+	orderRepo     affiliatecontract.OrderReader
+	orderTxRunner affiliatecontract.OrderTxRunner
+	productRepo   affiliatecontract.ProductReader
+	skuRepo       affiliatecontract.SKUReader
+	settings      affiliatecontract.SettingsReader
 }
 
 // NewService 创建推广返利服务
@@ -41,4 +42,12 @@ func NewService(
 		skuRepo:     skuRepo,
 		settings:    settings,
 	}
+}
+
+// SetOrderTxRunner injects the order-transaction runner used to serialize HandleOrderPaid with refunds.
+func (s *Service) SetOrderTxRunner(runner affiliatecontract.OrderTxRunner) {
+	if s == nil {
+		return
+	}
+	s.orderTxRunner = runner
 }

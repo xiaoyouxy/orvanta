@@ -22,8 +22,10 @@ type WithdrawRequest struct {
 	UpdatedAt          time.Time    `gorm:"index" json:"updated_at"`                             // 更新时间
 	DeletedAt          *time.Time   `gorm:"index" json:"-"`                                      // 软删除时间
 
-	AffiliateProfile Profile            `gorm:"foreignKey:AffiliateProfileID" json:"affiliate_profile,omitempty"` // 推广用户
-	Processor        *admindomain.Admin `gorm:"foreignKey:ProcessedBy" json:"processor,omitempty"`                // 审核管理员
+	AffiliateProfile          Profile            `gorm:"foreignKey:AffiliateProfileID" json:"affiliate_profile,omitempty"` // 推广用户
+	Processor                 *admindomain.Admin `gorm:"foreignKey:ProcessedBy" json:"processor,omitempty"`                // 审核管理员
+	RefundDeductWarningAmount money.Amount       `gorm:"-" json:"refund_deduct_warning_amount"`
+	HasRefundWarning          bool               `gorm:"-" json:"has_refund_warning"`
 }
 
 // TableName 指定表名

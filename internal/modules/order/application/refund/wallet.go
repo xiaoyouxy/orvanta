@@ -153,14 +153,22 @@ func (s *Service) AdminRefundToWallet(
 			return ErrOrderUpdateFailed
 		}
 		if s.affiliateRefund != nil {
-			if err := s.affiliateRefund.HandleOrderRefunded(
-				tx.Affiliates(),
-				&order,
-				amount,
-				refundedBefore,
-				"order_refunded_to_wallet",
-			); err != nil {
+			rootOrderID := order.ID
+			if order.ParentID != nil && *order.ParentID > 0 {
+				rootOrderID = *order.ParentID
+			}
+			rootOrder, err := orderRepository.GetByID(rootOrderID)
+			if err != nil {
 				return err
+			}
+			if rootOrder != nil {
+				if err := s.affiliateRefund.ReconcileOrderCommission(
+					tx.Affiliates(),
+					rootOrder,
+					"order_refunded_to_wallet",
+				); err != nil {
+					return err
+				}
 			}
 		}
 

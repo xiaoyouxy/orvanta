@@ -204,13 +204,32 @@ func (s *Service) ListAdminWithdraws(filter AdminWithdrawListFilter) ([]affiliat
 	if s.repo == nil {
 		return []affiliatedomain.WithdrawRequest{}, 0, nil
 	}
-	return s.repo.ListWithdraws(affiliatecontract.WithdrawListFilter{
+	rows, total, err := s.repo.ListWithdraws(affiliatecontract.WithdrawListFilter{
 		Page:               filter.Page,
 		PageSize:           filter.PageSize,
 		AffiliateProfileID: filter.AffiliateProfileID,
 		Status:             strings.TrimSpace(filter.Status),
 		Keyword:            strings.TrimSpace(filter.Keyword),
 	})
+	if err != nil || len(rows) == 0 {
+		return rows, total, err
+	}
+	withdrawIDs := make([]uint, 0, len(rows))
+	for _, row := range rows {
+		if row.ID > 0 {
+			withdrawIDs = append(withdrawIDs, row.ID)
+		}
+	}
+	warnings, err := s.repo.SumDeferredRefundDeductByWithdrawIDs(withdrawIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range rows {
+		warnAmount := warnings[rows[i].ID].Round(2)
+		rows[i].RefundDeductWarningAmount = money.FromDecimal(warnAmount)
+		rows[i].HasRefundWarning = warnAmount.GreaterThan(decimal.Zero)
+	}
+	return rows, total, nil
 }
 
 func (s *Service) buildProfileStats(profileID uint) (Stats, error) {

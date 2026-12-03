@@ -49,7 +49,8 @@ func TestHandleOrderPaidSkipsRefundedOrder(t *testing.T) {
 
 			order := &orderdomain.Order{
 				ID: 10, UserID: promoter.ID + 1, Status: tc.status, AffiliateProfileID: &profile.ID,
-				Items: []orderdomain.OrderItem{{ProductID: 1, TotalPrice: money.FromDecimal(decimal.NewFromInt(100))}},
+				TotalAmount: money.FromDecimal(decimal.NewFromInt(100)),
+				Items:       []orderdomain.OrderItem{{ProductID: 1, TotalPrice: money.FromDecimal(decimal.NewFromInt(100))}},
 			}
 			store := affiliategormstore.New(db)
 			settings := settingsapp.NewService(memorysettings.New())
@@ -68,5 +69,46 @@ func TestHandleOrderPaidSkipsRefundedOrder(t *testing.T) {
 				t.Fatalf("status %s: commission created=%v, want %v", tc.status, got != nil, tc.want)
 			}
 		})
+	}
+}
+
+func TestHandleOrderPaidPartiallyRefundedComputesScaledAmountInOneStep(t *testing.T) {
+	_, db, _ := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(&affiliatedomain.Commission{}); err != nil {
+		t.Fatalf("migrate commission: %v", err)
+	}
+	promoter := createAffiliateTestUser(t, db, "partial-promoter@example.com")
+	profile := createAffiliateTestProfile(t, db, promoter.ID, "PARTIAL1", constants.AffiliateProfileStatusActive)
+
+	order := &orderdomain.Order{
+		ID:                 20,
+		UserID:             promoter.ID + 1,
+		Status:             constants.OrderStatusPartiallyRefunded,
+		TotalAmount:        money.FromDecimal(decimal.NewFromInt(100)),
+		RefundedAmount:     money.FromDecimal(decimal.NewFromInt(40)),
+		AffiliateProfileID: &profile.ID,
+		Items:              []orderdomain.OrderItem{{ProductID: 1, TotalPrice: money.FromDecimal(decimal.NewFromInt(100))}},
+	}
+	store := affiliategormstore.New(db)
+	settings := settingsapp.NewService(memorysettings.New())
+	if _, err := settings.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{Enabled: true, CommissionRate: 20}); err != nil {
+		t.Fatalf("init affiliate setting: %v", err)
+	}
+	svc := affiliateapp.NewService(store, userstore.New(db), staticOrderReader{order}, staticProductReader{}, nil, settings)
+	if err := svc.HandleOrderPaid(order.ID); err != nil {
+		t.Fatalf("HandleOrderPaid: %v", err)
+	}
+	got, err := store.GetCommissionByOrderAndProfile(order.ID, profile.ID, constants.AffiliateCommissionTypeOrder)
+	if err != nil || got == nil {
+		t.Fatalf("expected commission, got=%+v err=%v", got, err)
+	}
+	if got.CommissionAmount.String() != "12.00" {
+		t.Fatalf("CommissionAmount=%s, want 12.00", got.CommissionAmount.String())
+	}
+	if got.BaseAmount.String() != "60.00" {
+		t.Fatalf("BaseAmount=%s, want 60.00", got.BaseAmount.String())
+	}
+	if got.CommissionSnapshot == nil || got.CommissionSnapshot.InitialCommission.String() != "20.00" {
+		t.Fatalf("expected immutable initial snapshot 20.00, got %+v", got.CommissionSnapshot)
 	}
 }
