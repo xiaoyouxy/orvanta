@@ -35,6 +35,7 @@ type GoogleRedirectIntent struct {
 	Flow      string
 	UserID    uint
 	Tenant    GoogleRedirectTenant
+	Affiliate AffiliateBindContext
 	CreatedAt time.Time
 }
 
@@ -75,10 +76,15 @@ func (s *Service) CreateGoogleRedirectIntent(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	aff := AffiliateBindContextFromContext(ctx)
+	if !normalizedTenant.IsMain && normalizedTenant.ResellerID > 0 {
+		aff.ResellerID = normalizedTenant.ResellerID
+	}
 	intent := GoogleRedirectIntent{
 		Flow:      flow,
 		UserID:    userID,
 		Tenant:    normalizedTenant,
+		Affiliate: aff,
 		CreatedAt: time.Now().UTC(),
 	}
 	if err = s.googleRedirectStore.PutIntent(ctx, state, intent, GoogleRedirectIntentTTL); err != nil {
@@ -143,6 +149,7 @@ func (s *Service) CompleteGoogleRedirect(
 		Flow:      intent.Flow,
 		UserID:    intent.UserID,
 		Tenant:    intent.Tenant,
+		Affiliate: intent.Affiliate,
 		Identity:  *verified,
 		CreatedAt: time.Now().UTC(),
 	}
@@ -173,7 +180,15 @@ func (s *Service) ExchangeGoogleRedirectLogin(
 	if err = s.validateGoogleRedirectHandoffRuntime(handoff); err != nil {
 		return nil, err
 	}
-	return s.loginVerifiedGoogle(ctx, &handoff.Identity, "")
+	aff := handoff.Affiliate
+	if ctxAff := AffiliateBindContextFromContext(ctx); aff.Code == "" && aff.VisitorKey == "" {
+		aff.Code = ctxAff.Code
+		aff.VisitorKey = ctxAff.VisitorKey
+	}
+	if !handoff.Tenant.IsMain && handoff.Tenant.ResellerID > 0 {
+		aff.ResellerID = handoff.Tenant.ResellerID
+	}
+	return s.loginVerifiedGoogle(ctx, &handoff.Identity, "", aff)
 }
 
 // ExchangeGoogleRedirectBind atomically consumes a bind handoff. The

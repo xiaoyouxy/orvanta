@@ -30,7 +30,14 @@ type AdminService interface {
 	BatchUpdateAffiliateProfileStatus(profileIDs []uint, status string) (int64, error)
 	UpdateAffiliateProfileConfig(profileID uint, input affiliateapp.ProfileConfigInput) (*affiliatedomain.Profile, error)
 	BatchUpdateAffiliateProfileConfig(profileIDs []uint, input affiliateapp.ProfileConfigInput) (int64, error)
+	ListAdminProfileReferrals(profileID uint, page, pageSize int, status string) ([]affiliateapp.AdminReferralItem, int64, error)
+	GetAdminUserReferrer(userID uint) (*affiliateapp.AdminUserReferrer, error)
+	SetAdminUserReferrer(userID uint, affiliateCode string) (*affiliateapp.AdminUserReferrer, error)
 	ReviewWithdraw(adminID, withdrawID uint, action, reason string) (*affiliatedomain.WithdrawRequest, error)
+}
+
+type setUserReferrerRequest struct {
+	AffiliateCode string `json:"affiliate_code"`
 }
 
 // AuditRecorder persists admin operational audit records.
@@ -327,6 +334,80 @@ func (h *AdminHandler) BatchUpdateAffiliateUserConfig(c *gin.Context) {
 	}
 	h.recordAudit(c, "affiliate_profile_config_batch_update", "/admin/affiliates/users/batch-config", buildProfileConfigAuditDetail(input, gin.H{"profile_ids": req.ProfileIDs, "updated": updated}))
 	response.Success(c, gin.H{"updated": updated})
+}
+
+// ListAffiliateUserReferrals lists referred customers under an affiliate profile.
+func (h *AdminHandler) ListAffiliateUserReferrals(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
+	page, pageSize := ginutil.ParsePagination(c)
+	status := strings.TrimSpace(c.Query("status"))
+	rows, total, err := h.svc.ListAdminProfileReferrals(id, page, pageSize, status)
+	if err != nil {
+		if errors.Is(err, affiliateapp.ErrNotFound) {
+			ginutil.RespondError(c, response.CodeNotFound, "error.bad_request", nil)
+			return
+		}
+		ginutil.RespondError(c, response.CodeInternal, "error.user_fetch_failed", err)
+		return
+	}
+	response.SuccessWithPage(c, rows, response.BuildPagination(page, pageSize, total))
+}
+
+// GetUserAffiliateReferrer returns a user's bound affiliate referrer.
+func (h *AdminHandler) GetUserAffiliateReferrer(c *gin.Context) {
+	userID, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
+	referrer, err := h.svc.GetAdminUserReferrer(userID)
+	if err != nil {
+		if errors.Is(err, affiliateapp.ErrNotFound) {
+			ginutil.RespondError(c, response.CodeNotFound, "error.user_not_found", nil)
+			return
+		}
+		ginutil.RespondError(c, response.CodeInternal, "error.user_fetch_failed", err)
+		return
+	}
+	response.Success(c, referrer)
+}
+
+// SetUserAffiliateReferrer binds or unbinds a user's affiliate referrer and logs an audit entry.
+func (h *AdminHandler) SetUserAffiliateReferrer(c *gin.Context) {
+	userID, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
+	var req setUserReferrerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	referrer, err := h.svc.SetAdminUserReferrer(userID, req.AffiliateCode)
+	if err != nil {
+		switch {
+		case errors.Is(err, affiliateapp.ErrNotFound):
+			ginutil.RespondError(c, response.CodeNotFound, "error.user_not_found", nil)
+		case errors.Is(err, affiliateapp.ErrCodeInvalid):
+			ginutil.RespondError(c, response.CodeBadRequest, "error.affiliate_code_invalid", nil)
+		case errors.Is(err, affiliateapp.ErrSelfReferralForbidden):
+			ginutil.RespondError(c, response.CodeBadRequest, "error.affiliate_self_referral_forbidden", nil)
+		default:
+			ginutil.RespondError(c, response.CodeInternal, "error.save_failed", err)
+		}
+		return
+	}
+	h.recordAudit(c, "admin_user_affiliate_referrer_update", fmt.Sprintf("/admin/users/%d/affiliate-referrer", userID), gin.H{
+		"user_id":        userID,
+		"affiliate_code": strings.TrimSpace(req.AffiliateCode),
+		"unbound":        referrer == nil,
+	})
+	response.Success(c, referrer)
 }
 
 func (h *AdminHandler) recordAudit(c *gin.Context, action, object string, detail gin.H) {

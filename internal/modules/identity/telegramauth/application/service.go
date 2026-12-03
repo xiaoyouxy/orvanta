@@ -67,6 +67,20 @@ func WithOIDCStateStore(set OIDCStateSetFunc, take OIDCStateTakeFunc) Option {
 	}
 }
 
+func WithOIDCEndpoints(authURL, tokenURL, jwksURL string) Option {
+	return func(service *Service) {
+		if authURL != "" {
+			service.oidcAuthEndpoint = authURL
+		}
+		if tokenURL != "" {
+			service.oidcTokenEndpoint = tokenURL
+		}
+		if jwksURL != "" {
+			service.oidcJWKSEndpoint = jwksURL
+		}
+	}
+}
+
 // Service verifies Telegram authentication payloads.
 type Service struct {
 	cfg         config.TelegramAuthConfig

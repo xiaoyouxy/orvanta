@@ -41,3 +41,24 @@ type Profile struct {
 func (Profile) TableName() string {
 	return "affiliate_profiles"
 }
+
+const (
+	ReferralSourceRegister  = "register"
+	ReferralSourceAdminBind = "admin_bind"
+	ReferralSourceBackfill  = "backfill"
+)
+
+// Referral persists the permanent promoter-to-referred-user binding (hard-deleted on admin unbind).
+type Referral struct {
+	ID                 uint      `gorm:"primarykey" json:"id"`
+	AffiliateProfileID uint      `gorm:"not null;index:idx_affiliate_referrals_profile_created,priority:1" json:"affiliate_profile_id"`
+	ReferredUserID     uint      `gorm:"not null;uniqueIndex" json:"referred_user_id"`
+	AffiliateCode      string    `gorm:"type:varchar(32);not null" json:"affiliate_code"`
+	Source             string    `gorm:"type:varchar(24);not null" json:"source"`
+	CreatedAt          time.Time `gorm:"not null;index:idx_affiliate_referrals_profile_created,priority:2" json:"created_at"`
+}
+
+// TableName 指定表名
+func (Referral) TableName() string {
+	return "affiliate_referrals"
+}

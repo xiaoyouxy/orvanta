@@ -79,8 +79,10 @@ func NewUserTelegramOIDCHandler(service UserTelegramOIDCService, recorder LoginR
 }
 
 type telegramOIDCCallbackRequest struct {
-	Code  string `json:"code" binding:"required"`
-	State string `json:"state" binding:"required"`
+	Code                string `json:"code" binding:"required"`
+	State               string `json:"state" binding:"required"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 func respondTelegramOIDCError(c *gin.Context, err error) {
@@ -122,7 +124,11 @@ func (h *UserTelegramOIDCHandler) recordLogin(c *gin.Context, email string, user
 
 // StartTelegramOIDCLogin 返回 Telegram OIDC 授权 URL（登录流程）。
 func (h *UserTelegramOIDCHandler) StartTelegramOIDCLogin(c *gin.Context) {
-	authURL, err := h.service.StartTelegramOIDC(c.Request.Context(), "login", 0)
+	oidcCtx := WithAffiliateAttribution(c.Request.Context(), AffiliateAttribution{
+		Code:       c.Query("affiliate_code"),
+		VisitorKey: c.Query("affiliate_visitor_key"),
+	})
+	authURL, err := h.service.StartTelegramOIDC(oidcCtx, "login", 0)
 	if err != nil {
 		respondTelegramOIDCError(c, err)
 		return
@@ -138,7 +144,11 @@ func (h *UserTelegramOIDCHandler) TelegramOIDCLoginCallback(c *gin.Context) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
 		return
 	}
-	res, err := h.service.LoginWithTelegramOIDC(c.Request.Context(), req.Code, req.State)
+	oidcCtx := WithAffiliateAttribution(c.Request.Context(), AffiliateAttribution{
+		Code:       req.AffiliateCode,
+		VisitorKey: req.AffiliateVisitorKey,
+	})
+	res, err := h.service.LoginWithTelegramOIDC(oidcCtx, req.Code, req.State)
 	if err != nil {
 		h.recordLogin(c, "", 0, constants.LoginLogStatusFailed, constants.LoginLogFailReasonTelegramInvalid, constants.LoginLogSourceTelegram)
 		respondTelegramOIDCError(c, err)

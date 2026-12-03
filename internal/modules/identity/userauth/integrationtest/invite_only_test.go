@@ -2,17 +2,28 @@ package integrationtest
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
+	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
+	googleauthapp "github.com/dujiao-next/internal/modules/identity/googleauth/application"
 	invitecodeapp "github.com/dujiao-next/internal/modules/identity/invitecode/application"
 	invitecodedomain "github.com/dujiao-next/internal/modules/identity/invitecode/domain"
 	invitecodestore "github.com/dujiao-next/internal/modules/identity/invitecode/infrastructure/gormstore"
 	telegramauthapp "github.com/dujiao-next/internal/modules/identity/telegramauth/application"
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	userauthapp "github.com/dujiao-next/internal/modules/identity/userauth/application"
+	"github.com/golang-jwt/jwt/v5"
 
 	"gorm.io/gorm"
 )
@@ -218,4 +229,303 @@ func TestInviteOnlySendVerifyCodeRequiresUsableCode(t *testing.T) {
 	if code.UsedCount != 0 {
 		t.Fatalf("sending a verify code must not consume the invite code")
 	}
+}
+
+type recordedAffiliateBind struct {
+	UserID     uint
+	Code       string
+	VisitorKey string
+}
+
+type stubAffiliateBinder struct {
+	calls []recordedAffiliateBind
+	err   error
+}
+
+func (b *stubAffiliateBinder) BindReferralOnRegister(userID uint, rawCode, rawVisitorKey string) error {
+	b.calls = append(b.calls, recordedAffiliateBind{UserID: userID, Code: rawCode, VisitorKey: rawVisitorKey})
+	return b.err
+}
+
+type memGoogleRedirectStore struct {
+	intents  map[string]userauthapp.GoogleRedirectIntent
+	handoffs map[string]userauthapp.GoogleRedirectHandoff
+}
+
+func newMemGoogleRedirectStore() *memGoogleRedirectStore {
+	return &memGoogleRedirectStore{
+		intents:  map[string]userauthapp.GoogleRedirectIntent{},
+		handoffs: map[string]userauthapp.GoogleRedirectHandoff{},
+	}
+}
+
+func (s *memGoogleRedirectStore) PutIntent(_ context.Context, state string, intent userauthapp.GoogleRedirectIntent, _ time.Duration) error {
+	s.intents[state] = intent
+	return nil
+}
+
+func (s *memGoogleRedirectStore) TakeIntent(_ context.Context, state string) (*userauthapp.GoogleRedirectIntent, error) {
+	v, ok := s.intents[state]
+	if !ok {
+		return nil, nil
+	}
+	delete(s.intents, state)
+	return &v, nil
+}
+
+func (s *memGoogleRedirectStore) PutHandoff(_ context.Context, handle string, handoff userauthapp.GoogleRedirectHandoff, _ time.Duration) error {
+	s.handoffs[handle] = handoff
+	return nil
+}
+
+func (s *memGoogleRedirectStore) TakeHandoff(_ context.Context, handle string) (*userauthapp.GoogleRedirectHandoff, error) {
+	v, ok := s.handoffs[handle]
+	if !ok {
+		return nil, nil
+	}
+	delete(s.handoffs, handle)
+	return &v, nil
+}
+
+func TestPR06AllRegistrationPathsAffiliateBindingAndResellerSkip(t *testing.T) {
+	t.Run("email_bot_reseller_and_best_effort_error", func(t *testing.T) {
+		svc, _, _ := setupTelegramOAuthTestService(t)
+		binder := &stubAffiliateBinder{}
+		svc.SetAffiliateReferralBinder(binder)
+
+		u1, _, _, err := svc.RegisterWithAffiliate("aff-email@example.com", "VerifyPass123!", "", "", true, false, userauthapp.AffiliateBindContext{
+			Code: "PARTNER1", VisitorKey: "vk-email",
+		})
+		if err != nil {
+			t.Fatalf("email register: %v", err)
+		}
+		if len(binder.calls) != 1 || binder.calls[0].UserID != u1.ID || binder.calls[0].Code != "PARTNER1" || binder.calls[0].VisitorKey != "vk-email" {
+			t.Fatalf("email register bind mismatch: %+v", binder.calls)
+		}
+
+		if _, _, _, err := svc.RegisterWithAffiliate("aff-reseller@example.com", "VerifyPass123!", "", "", true, false, userauthapp.AffiliateBindContext{
+			Code: "PARTNER1", VisitorKey: "vk-reseller", ResellerID: 42,
+		}); err != nil {
+			t.Fatalf("reseller email register: %v", err)
+		}
+		if len(binder.calls) != 1 {
+			t.Fatalf("reseller tenant registration must skip main-site affiliate binding, calls=%+v", binder.calls)
+		}
+
+		binder.err = errors.New("simulated binder outage")
+		u3, _, _, err := svc.RegisterWithAffiliate("aff-err@example.com", "VerifyPass123!", "", "", true, false, userauthapp.AffiliateBindContext{
+			Code: "PARTNER1",
+		})
+		if err != nil || u3 == nil {
+			t.Fatalf("affiliate bind error must never fail user registration: user=%v err=%v", u3, err)
+		}
+		binder.err = nil
+
+		uBot, _, created, err := svc.ProvisionTelegramChannelIdentity(userauthapp.TelegramChannelIdentityInput{
+			ChannelUserID: "880011",
+			Username:      "bot_ref_user",
+			AffiliateCode: "PARTNER1",
+		})
+		if err != nil || !created {
+			t.Fatalf("bot provision: created=%v err=%v", created, err)
+		}
+		last := binder.calls[len(binder.calls)-1]
+		if last.UserID != uBot.ID || last.Code != "PARTNER1" || last.VisitorKey != "880011" {
+			t.Fatalf("bot provision must pass channel_user_id as visitor_key: %+v", last)
+		}
+	})
+
+	t.Run("google_popup_redirect_and_invite_two_step", func(t *testing.T) {
+		priv, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const kid = "pr06-g-kid"
+		const clientID = "pr06-google-client-id"
+		jwksBody, _ := json.Marshal(map[string]any{
+			"keys": []map[string]string{{
+				"kty": "RSA", "alg": "RS256", "use": "sig", "kid": kid,
+				"n": base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+				"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
+			}},
+		})
+		jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(jwksBody)
+		}))
+		t.Cleanup(jwksSrv.Close)
+
+		signGoogle := func(sub, email string) string {
+			now := time.Now()
+			tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+				"iss": "https://accounts.google.com", "aud": clientID, "sub": sub,
+				"email": email, "email_verified": true, "name": "Google User",
+				"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			})
+			tok.Header["kid"] = kid
+			signed, err := tok.SignedString(priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return signed
+		}
+
+		svc, settings, db := setupTelegramOAuthTestService(t)
+		_ = db.AutoMigrate(&invitecodedomain.InviteCode{})
+		svc.SetInviteCodeChecker(invitecodeapp.NewService(invitecodestore.New(db)))
+		gSvc := googleauthapp.NewService(
+			config.GoogleAuthConfig{Enabled: true, ClientID: clientID},
+			googleauthapp.WithJWKSURL(jwksSrv.URL),
+		)
+		svc.SetGoogleAuthService(gSvc)
+		redirectStore := newMemGoogleRedirectStore()
+		svc.SetGoogleRedirectStore(redirectStore)
+		binder := &stubAffiliateBinder{}
+		svc.SetAffiliateReferralBinder(binder)
+
+		resPopup, err := svc.LoginWithGoogle(userauthapp.LoginWithGoogleInput{
+			Credential: signGoogle("g-sub-popup", "gpopup@gmail.com"),
+			Context:    context.Background(),
+			Affiliate:  userauthapp.AffiliateBindContext{Code: "GPOP1", VisitorKey: "vk-gpop"},
+		})
+		if err != nil || resPopup.User == nil {
+			t.Fatalf("google popup login: %v", err)
+		}
+		if len(binder.calls) != 1 || binder.calls[0].UserID != resPopup.User.ID || binder.calls[0].Code != "GPOP1" || binder.calls[0].VisitorKey != "vk-gpop" {
+			t.Fatalf("google popup bind mismatch: %+v", binder.calls)
+		}
+
+		mainTenant := userauthapp.GoogleRedirectTenant{Host: "shop.example.com", IsMain: true}
+		intentCtx := userauthapp.WithAffiliateBindContext(context.Background(), userauthapp.AffiliateBindContext{Code: "GRED1", VisitorKey: "vk-gred"})
+		state, err := svc.CreateGoogleRedirectIntent(intentCtx, userauthapp.GoogleRedirectFlowLogin, 0, mainTenant)
+		if err != nil {
+			t.Fatalf("CreateGoogleRedirectIntent: %v", err)
+		}
+		comp, err := svc.CompleteGoogleRedirect(context.Background(), state, signGoogle("g-sub-redir", "gredir@gmail.com"), mainTenant)
+		if err != nil {
+			t.Fatalf("CompleteGoogleRedirect: %v", err)
+		}
+		resRedir, err := svc.ExchangeGoogleRedirectLogin(context.Background(), comp.HandoffHandle, mainTenant)
+		if err != nil || resRedir.User == nil {
+			t.Fatalf("ExchangeGoogleRedirectLogin: %v", err)
+		}
+		if len(binder.calls) != 2 || binder.calls[1].UserID != resRedir.User.ID || binder.calls[1].Code != "GRED1" || binder.calls[1].VisitorKey != "vk-gred" {
+			t.Fatalf("google redirect bind mismatch: %+v", binder.calls)
+		}
+
+		resellerTenant := userauthapp.GoogleRedirectTenant{Host: "r1.example.com", IsMain: false, HasResellerID: true, ResellerID: 7}
+		rState, err := svc.CreateGoogleRedirectIntent(intentCtx, userauthapp.GoogleRedirectFlowLogin, 0, resellerTenant)
+		if err != nil {
+			t.Fatalf("reseller redirect intent: %v", err)
+		}
+		rComp, err := svc.CompleteGoogleRedirect(context.Background(), rState, signGoogle("g-sub-res", "gres@gmail.com"), resellerTenant)
+		if err != nil {
+			t.Fatalf("reseller redirect complete: %v", err)
+		}
+		if _, err := svc.ExchangeGoogleRedirectLogin(context.Background(), rComp.HandoffHandle, resellerTenant); err != nil {
+			t.Fatalf("reseller redirect exchange: %v", err)
+		}
+		if len(binder.calls) != 2 {
+			t.Fatalf("reseller google redirect must skip main-site bind: %+v", binder.calls)
+		}
+
+		_, _ = settings.Update(constants.SettingKeyRegistrationConfig, map[string]interface{}{
+			constants.SettingFieldRegistrationEnabled:    true,
+			constants.SettingFieldRegistrationInviteOnly: true,
+		})
+		createInviteCode(t, db, "INVG1", 2)
+		invRes, err := svc.LoginWithGoogle(userauthapp.LoginWithGoogleInput{
+			Credential: signGoogle("g-sub-inv", "ginv@gmail.com"),
+			Context:    context.Background(),
+			Affiliate:  userauthapp.AffiliateBindContext{Code: "GINV1", VisitorKey: "vk-ginv"},
+		})
+		if err != nil || !invRes.InviteRequired || invRes.InviteTicket == "" {
+			t.Fatalf("expected invite ticket, got %+v err=%v", invRes, err)
+		}
+		doneRes, err := svc.CompleteInviteRegistration(context.Background(), invRes.InviteTicket, "INVG1")
+		if err != nil || doneRes.User == nil {
+			t.Fatalf("CompleteInviteRegistration: %v", err)
+		}
+		if len(binder.calls) != 3 || binder.calls[2].UserID != doneRes.User.ID || binder.calls[2].Code != "GINV1" || binder.calls[2].VisitorKey != "vk-ginv" {
+			t.Fatalf("invite two-step bind mismatch: %+v", binder.calls)
+		}
+	})
+
+	t.Run("telegram_oidc_state_passthrough", func(t *testing.T) {
+		priv, _ := rsa.GenerateKey(rand.Reader, 2048)
+		const kid = "pr06-tg-kid"
+		const botToken = "123456789:test-secret"
+		const clientID = "123456789"
+		jwksBody, _ := json.Marshal(map[string]any{
+			"keys": []map[string]string{{
+				"kty": "RSA", "alg": "RS256", "use": "sig", "kid": kid,
+				"n": base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+				"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
+			}},
+		})
+		now := time.Now()
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"iss": "https://oauth.telegram.org", "aud": clientID, "sub": "9912345",
+			"id": 9912345, "name": "TG OIDC User", "preferred_username": "tgoidc",
+			"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+		})
+		tok.Header["kid"] = kid
+		idToken, _ := tok.SignedString(priv)
+		oidcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/jwks" {
+				_, _ = w.Write(jwksBody)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id_token": idToken})
+		}))
+		t.Cleanup(oidcSrv.Close)
+
+		stateStore := map[string]string{}
+		tgSvc := telegramauthapp.NewService(
+			config.TelegramAuthConfig{
+				Enabled:          true,
+				BotUsername:      "mybot",
+				BotToken:         botToken,
+				ClientSecret:     "topsecret",
+				OIDCRedirectURI:  "https://shop.example.com/auth/telegram/callback",
+				ReplayTTLSeconds: 300,
+			},
+			telegramauthapp.WithReplaySetNX(func(context.Context, string, interface{}, time.Duration) (bool, error) {
+				return true, nil
+			}),
+			telegramauthapp.WithOIDCEndpoints(oidcSrv.URL+"/auth", oidcSrv.URL+"/token", oidcSrv.URL+"/jwks"),
+			telegramauthapp.WithOIDCStateStore(
+				func(_ context.Context, k, v string, _ int) (bool, error) { stateStore[k] = v; return true, nil },
+				func(_ context.Context, k string) (string, bool, error) {
+					v, ok := stateStore[k]
+					delete(stateStore, k)
+					return v, ok, nil
+				},
+			),
+		)
+		svcOIDC, _, _ := setupTelegramOAuthTestService(t, tgSvc)
+		binder := &stubAffiliateBinder{}
+		svcOIDC.SetAffiliateReferralBinder(binder)
+
+		authURL, err := svcOIDC.StartTelegramOIDC(userauthapp.StartTelegramOIDCInput{
+			Intent:    telegramauthapp.IntentLogin,
+			Context:   context.Background(),
+			Affiliate: userauthapp.AffiliateBindContext{Code: "TGOIDC1", VisitorKey: "vk-tgoidc"},
+		})
+		if err != nil {
+			t.Fatalf("StartTelegramOIDC: %v", err)
+		}
+		parsedURL, _ := url.Parse(authURL)
+		state := parsedURL.Query().Get("state")
+		res, err := svcOIDC.LoginWithTelegramOIDC(userauthapp.LoginWithTelegramOIDCInput{
+			Code: "auth-code", State: state, Context: context.Background(),
+		})
+		if err != nil || res.User == nil {
+			t.Fatalf("LoginWithTelegramOIDC: %v", err)
+		}
+		if len(binder.calls) != 1 || binder.calls[0].UserID != res.User.ID || binder.calls[0].Code != "TGOIDC1" || binder.calls[0].VisitorKey != "vk-tgoidc" {
+			t.Fatalf("telegram oidc state bind mismatch: %+v", binder.calls)
+		}
+	})
 }

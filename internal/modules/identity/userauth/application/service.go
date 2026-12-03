@@ -23,6 +23,7 @@ import (
 	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/logger"
 	emailverificationcontract "github.com/dujiao-next/internal/modules/identity/emailverification/contract"
 	emailverificationdomain "github.com/dujiao-next/internal/modules/identity/emailverification/domain"
 	externalidentitycontract "github.com/dujiao-next/internal/modules/identity/externalidentity/contract"
@@ -49,6 +50,7 @@ type Service struct {
 	googleAuthService     *googleauthapp.Service
 	googleRedirectStore   GoogleRedirectStore
 	memberLevelSvc        MemberLevelAssigner
+	affiliateBinder       AffiliateReferralBinder
 	authUnitOfWork        AuthUnitOfWork
 	inviteCodes           InviteCodeChecker
 }
@@ -60,6 +62,25 @@ type MemberLevelAssigner interface {
 // SetMemberLevelService 设置会员等级服务
 func (s *Service) SetMemberLevelService(svc MemberLevelAssigner) {
 	s.memberLevelSvc = svc
+}
+
+// SetAffiliateReferralBinder injects the best-effort referral binder invoked after user creation commits.
+func (s *Service) SetAffiliateReferralBinder(binder AffiliateReferralBinder) {
+	s.affiliateBinder = binder
+}
+
+func (s *Service) afterUserCreated(userID uint, aff AffiliateBindContext) {
+	if s == nil || userID == 0 {
+		return
+	}
+	if s.memberLevelSvc != nil {
+		_ = s.memberLevelSvc.AssignDefaultLevel(userID)
+	}
+	if s.affiliateBinder != nil && aff.ResellerID == 0 {
+		if err := s.affiliateBinder.BindReferralOnRegister(userID, aff.Code, aff.VisitorKey); err != nil && logger.L != nil {
+			logger.L.Sugar().Warnw("affiliate_referral_bind_on_register_failed", "user_id", userID, "error", err)
+		}
+	}
 }
 
 // SetGoogleAuthService injects the runtime-configurable Google credential verifier.
@@ -287,6 +308,11 @@ func (s *Service) SendVerifyCode(ctx context.Context, email, purpose, locale, in
 
 // Register 用户注册
 func (s *Service) Register(email, password, code, inviteCode string, agreementAccepted bool, emailVerificationEnabled bool) (*userdomain.User, string, time.Time, error) {
+	return s.RegisterWithAffiliate(email, password, code, inviteCode, agreementAccepted, emailVerificationEnabled, AffiliateBindContext{})
+}
+
+// RegisterWithAffiliate creates a new email user and performs post-commit affiliate referral binding.
+func (s *Service) RegisterWithAffiliate(email, password, code, inviteCode string, agreementAccepted bool, emailVerificationEnabled bool, aff AffiliateBindContext) (*userdomain.User, string, time.Time, error) {
 	if !agreementAccepted {
 		return nil, "", time.Time{}, ErrAgreementRequired
 	}
@@ -354,10 +380,7 @@ func (s *Service) Register(email, password, code, inviteCode string, agreementAc
 	}
 	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
 
-	// 分配默认会员等级（必须在最后一次 Update 之后，避免被覆盖）
-	if s.memberLevelSvc != nil {
-		_ = s.memberLevelSvc.AssignDefaultLevel(user.ID)
-	}
+	s.afterUserCreated(user.ID, aff)
 
 	return user, token, expiresAt, nil
 }

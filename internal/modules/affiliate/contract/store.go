@@ -91,11 +91,27 @@ type ProfileConfigUpdate struct {
 type ProfileStatsAggregate struct {
 	ClickCount            int64
 	ValidOrderCount       int64
+	ReferralCount         int64
 	PendingCommission     decimal.Decimal
 	AvailableCommission   decimal.Decimal
 	WithdrawingCommission decimal.Decimal
 	WithdrawnCommission   decimal.Decimal
 	UsedCommissionQuota   decimal.Decimal
+}
+
+type ReferralListFilter struct {
+	Page               int
+	PageSize           int
+	AffiliateProfileID uint
+	Status             string
+}
+
+type ReferralRow struct {
+	Referral        domain.Referral
+	UserEmail       string
+	UserDisplayName string
+	ValidOrderCount int64
+	TotalCommission decimal.Decimal
 }
 
 type Store interface {
@@ -140,4 +156,10 @@ type Store interface {
 	GetWithdrawByIDForUpdate(id uint) (*domain.WithdrawRequest, error)
 	ListWithdraws(filter WithdrawListFilter) ([]domain.WithdrawRequest, int64, error)
 	GetProfileStatsBatch(profileIDs []uint) (map[uint]ProfileStatsAggregate, error)
+
+	GetReferralByReferredUserID(userID uint) (*domain.Referral, error)
+	CreateReferralIfAbsent(referral *domain.Referral) (bool, error)
+	UpsertReferral(referral *domain.Referral) error
+	DeleteReferralByReferredUserID(userID uint) error
+	ListReferralsByProfile(filter ReferralListFilter) ([]ReferralRow, int64, error)
 }

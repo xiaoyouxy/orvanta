@@ -98,7 +98,9 @@ func NewUserGoogleHandler(service UserGoogleService, recorder LoginRecorder) *Us
 }
 
 type UserGoogleCredentialRequest struct {
-	Credential string `json:"credential" binding:"required"`
+	Credential          string `json:"credential" binding:"required"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 func bindGoogleCredentialRequest(c *gin.Context, request *UserGoogleCredentialRequest) (bool, error) {
@@ -201,7 +203,11 @@ func (h *UserGoogleHandler) UserGoogleLogin(c *gin.Context) {
 		respondGoogleCredentialRequestError(c, tooLarge, err)
 		return
 	}
-	result, err := h.service.LoginWithGoogle(c.Request.Context(), request.Credential)
+	googleCtx := WithAffiliateAttribution(c.Request.Context(), AffiliateAttribution{
+		Code:       request.AffiliateCode,
+		VisitorKey: request.AffiliateVisitorKey,
+	})
+	result, err := h.service.LoginWithGoogle(googleCtx, request.Credential)
 	if err != nil {
 		h.respondGoogleLoginError(c, err)
 		return
@@ -262,7 +268,11 @@ func (h *UserGoogleHandler) createGoogleRedirectIntent(c *gin.Context, flow stri
 		respondGoogleRedirectAPIError(c, ErrGoogleRedirectTenantMismatch)
 		return
 	}
-	state, err := h.service.CreateGoogleRedirectIntent(c.Request.Context(), flow, userID, tenant)
+	intentCtx := c.Request.Context()
+	if flow == googleRedirectFlowLogin {
+		intentCtx = WithAffiliateAttribution(intentCtx, parseOptionalAffiliateBody(c))
+	}
+	state, err := h.service.CreateGoogleRedirectIntent(intentCtx, flow, userID, tenant)
 	if err != nil {
 		respondGoogleRedirectAPIError(c, err)
 		return
@@ -370,7 +380,8 @@ func (h *UserGoogleHandler) ExchangeGoogleRedirectLogin(c *gin.Context) {
 		return
 	}
 	tenant, _ := googleRedirectTenantFromContext(c)
-	result, err := h.service.ExchangeGoogleRedirectLogin(c.Request.Context(), handle, tenant)
+	exchangeCtx := WithAffiliateAttribution(c.Request.Context(), parseOptionalAffiliateBody(c))
+	result, err := h.service.ExchangeGoogleRedirectLogin(exchangeCtx, handle, tenant)
 	if err != nil {
 		if isGoogleRedirectStateError(err) {
 			respondGoogleRedirectAPIError(c, err)

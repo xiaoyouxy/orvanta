@@ -30,7 +30,7 @@ func (s *Service) getActiveUserByID(userID uint) (*userdomain.User, error) {
 	return user, nil
 }
 
-func (s *Service) findOrCreateTelegramUser(verified *telegramauthapp.IdentityVerified, inviteCode string) (*userdomain.User, error) {
+func (s *Service) findOrCreateTelegramUser(verified *telegramauthapp.IdentityVerified, inviteCode string, aff AffiliateBindContext) (*userdomain.User, error) {
 	if verified == nil {
 		return nil, telegramauthapp.ErrTelegramAuthPayloadInvalid
 	}
@@ -80,10 +80,8 @@ func (s *Service) findOrCreateTelegramUser(verified *telegramauthapp.IdentityVer
 	if err := s.createUserInTransaction(context.Background(), user, policy); err != nil {
 		return nil, err
 	}
-	// 分配默认会员等级
+	s.afterUserCreated(user.ID, aff)
 	if s.memberLevelSvc != nil {
-		_ = s.memberLevelSvc.AssignDefaultLevel(user.ID)
-		// 同步内存对象的等级，避免调用方后续 Update(Save) 用零值覆盖数据库
 		if refreshed, err := s.userRepo.GetByID(user.ID); err == nil && refreshed != nil {
 			user.MemberLevelID = refreshed.MemberLevelID
 		}

@@ -44,6 +44,7 @@ func (s *Service) GetUserDashboard(userID uint) (Dashboard, error) {
 	dashboard.PromotionPath = "/?aff=" + profile.AffiliateCode
 	dashboard.ClickCount = stats.ClickCount
 	dashboard.ValidOrderCount = stats.ValidOrderCount
+	dashboard.ReferralCount = stats.ReferralCount
 	dashboard.ConversionRate = stats.ConversionRate
 	dashboard.PendingCommission = stats.PendingCommission
 	dashboard.AvailableCommission = stats.AvailableCommission
@@ -178,6 +179,7 @@ func (s *Service) ListAdminUsers(filter AdminProfileListFilter) ([]AdminUserItem
 		stats := Stats{
 			ClickCount:            agg.ClickCount,
 			ValidOrderCount:       agg.ValidOrderCount,
+			ReferralCount:         agg.ReferralCount,
 			ConversionRate:        calcAffiliateConversion(agg.ValidOrderCount, agg.ClickCount),
 			PendingCommission:     money.FromDecimal(agg.PendingCommission.Round(2)),
 			AvailableCommission:   money.FromDecimal(agg.AvailableCommission.Round(2)),
@@ -259,6 +261,7 @@ func (s *Service) buildProfileStats(profileID uint) (Stats, error) {
 	agg := batch[profileID]
 	stats.ClickCount = agg.ClickCount
 	stats.ValidOrderCount = agg.ValidOrderCount
+	stats.ReferralCount = agg.ReferralCount
 	stats.ConversionRate = calcAffiliateConversion(agg.ValidOrderCount, agg.ClickCount)
 	stats.PendingCommission = money.FromDecimal(agg.PendingCommission.Round(2))
 	stats.AvailableCommission = money.FromDecimal(agg.AvailableCommission.Round(2))
@@ -274,4 +277,105 @@ func calcAffiliateConversion(validOrders, clicks int64) float64 {
 	}
 	value := (float64(validOrders) / float64(clicks)) * 100
 	return math.Round(value*100) / 100
+}
+
+// ListUserReferrals lists masked referred customers belonging strictly to the caller's affiliate profile.
+func (s *Service) ListUserReferrals(userID uint, page, pageSize int, status string) ([]UserReferralItem, int64, error) {
+	if userID == 0 || s.repo == nil {
+		return []UserReferralItem{}, 0, nil
+	}
+	profile, err := s.repo.GetProfileByUserID(userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if profile == nil {
+		return []UserReferralItem{}, 0, nil
+	}
+	rows, total, err := s.repo.ListReferralsByProfile(affiliatecontract.ReferralListFilter{
+		Page:               page,
+		PageSize:           pageSize,
+		AffiliateProfileID: profile.ID,
+		Status:             strings.TrimSpace(status),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]UserReferralItem, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, UserReferralItem{
+			ID:              row.Referral.ID,
+			UserLabel:       MaskUserLabel(row.UserEmail, row.UserDisplayName),
+			Source:          row.Referral.Source,
+			Converted:       row.ValidOrderCount > 0,
+			ValidOrderCount: row.ValidOrderCount,
+			TotalCommission: money.FromDecimal(row.TotalCommission.Round(2)),
+			RegisteredAt:    row.Referral.CreatedAt,
+		})
+	}
+	return items, total, nil
+}
+
+// ListAdminProfileReferrals lists full referred-customer rows for an affiliate profile in admin view.
+func (s *Service) ListAdminProfileReferrals(profileID uint, page, pageSize int, status string) ([]AdminReferralItem, int64, error) {
+	if profileID == 0 || s.repo == nil {
+		return nil, 0, ErrNotFound
+	}
+	profile, err := s.repo.GetProfileByID(profileID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if profile == nil {
+		return nil, 0, ErrNotFound
+	}
+	rows, total, err := s.repo.ListReferralsByProfile(affiliatecontract.ReferralListFilter{
+		Page:               page,
+		PageSize:           pageSize,
+		AffiliateProfileID: profile.ID,
+		Status:             strings.TrimSpace(status),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]AdminReferralItem, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, AdminReferralItem{
+			ID:              row.Referral.ID,
+			ReferredUserID:  row.Referral.ReferredUserID,
+			UserEmail:       row.UserEmail,
+			UserDisplayName: row.UserDisplayName,
+			AffiliateCode:   row.Referral.AffiliateCode,
+			Source:          row.Referral.Source,
+			Converted:       row.ValidOrderCount > 0,
+			ValidOrderCount: row.ValidOrderCount,
+			TotalCommission: money.FromDecimal(row.TotalCommission.Round(2)),
+			CreatedAt:       row.Referral.CreatedAt,
+		})
+	}
+	return items, total, nil
+}
+
+// MaskUserLabel returns a privacy-safe customer label without leaking plaintext emails or user IDs.
+func MaskUserLabel(email, displayName string) string {
+	trimmedEmail := strings.TrimSpace(email)
+	if trimmedEmail != "" && !strings.HasSuffix(strings.ToLower(trimmedEmail), "@login.local") {
+		if at := strings.Index(trimmedEmail, "@"); at > 0 && at < len(trimmedEmail)-1 {
+			local := []rune(trimmedEmail[:at])
+			domain := trimmedEmail[at:]
+			if len(local) <= 1 {
+				return string(local) + "***" + domain
+			}
+			if len(local) == 2 {
+				return string(local[:1]) + "***" + domain
+			}
+			return string(local[:2]) + "***" + domain
+		}
+	}
+	name := []rune(strings.TrimSpace(displayName))
+	if len(name) == 0 {
+		return "***"
+	}
+	if len(name) <= 2 {
+		return string(name[:1]) + "***"
+	}
+	return string(name[:1]) + "***" + string(name[len(name)-1:])
 }

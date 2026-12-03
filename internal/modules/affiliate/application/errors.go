@@ -9,6 +9,7 @@ var (
 	ErrCodeInvalid            = errors.New("affiliate code invalid")
 	ErrProfileStatusInvalid   = errors.New("affiliate profile status invalid")
 	ErrProfileConfigInvalid   = errors.New("affiliate profile config invalid")
+	ErrSelfReferralForbidden  = errors.New("affiliate self referral forbidden")
 	ErrWithdrawAmountInvalid  = errors.New("affiliate withdraw amount invalid")
 	ErrWithdrawChannelInvalid = errors.New("affiliate withdraw channel invalid")
 	ErrWithdrawInsufficient   = errors.New("affiliate withdraw insufficient")

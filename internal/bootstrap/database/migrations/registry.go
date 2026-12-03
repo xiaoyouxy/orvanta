@@ -53,6 +53,7 @@ func AutoMigrate() error {
 		&externalidentitydomain.Identity{},
 		&invitecodedomain.InviteCode{},
 		&affiliatedomain.Profile{},
+		&affiliatedomain.Referral{},
 		&affiliatedomain.Click{},
 		&affiliatedomain.Commission{},
 		&affiliatedomain.WithdrawRequest{},
@@ -150,6 +151,9 @@ func AutoMigrate() error {
 		return err
 	}
 	if err := EnsureAffiliateCommissionSnapshotBackfillMigration(); err != nil {
+		return err
+	}
+	if err := EnsureAffiliateReferralsBackfillMigration(); err != nil {
 		return err
 	}
 	if err := ensureCartForeignKeyConstraints(); err != nil {

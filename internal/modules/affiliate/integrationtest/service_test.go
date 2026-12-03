@@ -235,7 +235,7 @@ func setupAffiliateServiceTest(t *testing.T) (*affiliateapp.Service, *gorm.DB, a
 	if err != nil {
 		t.Fatalf("open sqlite failed: %v", err)
 	}
-	if err := db.AutoMigrate(&userdomain.User{}, &affiliatedomain.Profile{}, &affiliatedomain.Click{}); err != nil {
+	if err := db.AutoMigrate(&userdomain.User{}, &affiliatedomain.Profile{}, &affiliatedomain.Click{}, &affiliatedomain.Referral{}); err != nil {
 		t.Fatalf("auto migrate failed: %v", err)
 	}
 
@@ -2151,4 +2151,330 @@ func TestPR04PerfPostgresCapLockThroughput(t *testing.T) {
 
 	runBurst("uncapped", false)
 	runBurst("capped", true)
+}
+
+func TestPR06BackfillMigrationThreeTableFilterAndNoLockReferrer(t *testing.T) {
+	svc, db, store := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(
+		&settingsstore.SettingRecord{},
+		&orderdomain.Order{},
+		&affiliatedomain.Referral{},
+		&affiliatedomain.Commission{},
+	); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	prevDB := gormdb.DB
+	gormdb.DB = db
+	t.Cleanup(func() { gormdb.DB = prevDB })
+
+	pUserA := createAffiliateTestUser(t, db, "bf-promoa@example.com")
+	pUserB := createAffiliateTestUser(t, db, "bf-promob@example.com")
+	pUserDel := createAffiliateTestUser(t, db, "bf-promodel@example.com")
+	profA := createAffiliateTestProfile(t, db, pUserA.ID, "BFA001", constants.AffiliateProfileStatusActive)
+	profB := createAffiliateTestProfile(t, db, pUserB.ID, "BFB002", constants.AffiliateProfileStatusActive)
+	profDel := createAffiliateTestProfile(t, db, pUserDel.ID, "BFDEL3", constants.AffiliateProfileStatusActive)
+
+	custValid := createAffiliateTestUser(t, db, "bf-valid@example.com")
+	custReseller := createAffiliateTestUser(t, db, "bf-reseller@example.com")
+	custRejected := createAffiliateTestUser(t, db, "bf-rejected@example.com")
+	custDelOrder := createAffiliateTestUser(t, db, "bf-delord@example.com")
+	custDelComm := createAffiliateTestUser(t, db, "bf-delcomm@example.com")
+	custDelProf := createAffiliateTestUser(t, db, "bf-delprof@example.com")
+	custExisting := createAffiliateTestUser(t, db, "bf-existing@example.com")
+
+	earlyPaid := time.Date(2025, 1, 10, 12, 0, 0, 0, time.UTC)
+	latePaid := time.Date(2025, 2, 10, 12, 0, 0, 0, time.UTC)
+	delAt := time.Now()
+	resID := uint(88)
+
+	_ = db.Create(&affiliatedomain.Referral{
+		AffiliateProfileID: profB.ID, ReferredUserID: custExisting.ID, AffiliateCode: profB.AffiliateCode,
+		Source: affiliatedomain.ReferralSourceRegister, CreatedAt: earlyPaid,
+	}).Error
+
+	seedOrderComm := func(no string, uid uint, pid uint, paidAt *time.Time, res *uint, ordDel, commDel bool, status string) {
+		ord := orderdomain.Order{OrderNo: no, UserID: uid, Status: constants.OrderStatusPaid, Currency: "CNY", PaidAt: paidAt, ResellerID: res}
+		_ = db.Create(&ord).Error
+		if ordDel {
+			_ = db.Model(&ord).Update("deleted_at", &delAt).Error
+		}
+		comm := affiliatedomain.Commission{AffiliateProfileID: pid, OrderID: ord.ID, CommissionType: "order", CommissionAmount: amountOf("10"), Status: status}
+		_ = db.Create(&comm).Error
+		if commDel {
+			_ = db.Model(&comm).Update("deleted_at", &delAt).Error
+		}
+	}
+
+	seedOrderComm("BF-VALID-2", custValid.ID, profB.ID, &latePaid, nil, false, false, constants.AffiliateCommissionStatusAvailable)
+	seedOrderComm("BF-VALID-1", custValid.ID, profA.ID, &earlyPaid, nil, false, false, constants.AffiliateCommissionStatusAvailable)
+	seedOrderComm("BF-GUEST", 0, profA.ID, &earlyPaid, nil, false, false, constants.AffiliateCommissionStatusAvailable)
+	seedOrderComm("BF-RESELLER", custReseller.ID, profA.ID, &earlyPaid, &resID, false, false, constants.AffiliateCommissionStatusAvailable)
+	seedOrderComm("BF-REJECTED", custRejected.ID, profA.ID, &earlyPaid, nil, false, false, constants.AffiliateCommissionStatusRejected)
+	seedOrderComm("BF-SELF", pUserA.ID, profA.ID, &earlyPaid, nil, false, false, constants.AffiliateCommissionStatusAvailable)
+	seedOrderComm("BF-DELORD", custDelOrder.ID, profA.ID, &earlyPaid, nil, true, false, constants.AffiliateCommissionStatusAvailable)
+	seedOrderComm("BF-DELCOMM", custDelComm.ID, profA.ID, &earlyPaid, nil, false, true, constants.AffiliateCommissionStatusAvailable)
+	seedOrderComm("BF-DELPROF", custDelProf.ID, profDel.ID, &earlyPaid, nil, false, false, constants.AffiliateCommissionStatusAvailable)
+	seedOrderComm("BF-EXIST", custExisting.ID, profA.ID, &earlyPaid, nil, false, false, constants.AffiliateCommissionStatusAvailable)
+	_ = db.Model(&affiliatedomain.Profile{}).Where("id = ?", profDel.ID).Update("deleted_at", &delAt).Error
+
+	if err := migrations.EnsureAffiliateReferralsBackfillMigration(); err != nil {
+		t.Fatalf("backfill run 1: %v", err)
+	}
+	if err := migrations.EnsureAffiliateReferralsBackfillMigration(); err != nil {
+		t.Fatalf("backfill run 2 (idempotent): %v", err)
+	}
+
+	var allRefs []affiliatedomain.Referral
+	_ = db.Order("referred_user_id ASC").Find(&allRefs).Error
+	if len(allRefs) != 2 {
+		t.Fatalf("expected exactly 2 referrals (existing + custValid), got %d: %+v", len(allRefs), allRefs)
+	}
+	gotValid, _ := store.GetReferralByReferredUserID(custValid.ID)
+	if gotValid == nil || gotValid.AffiliateProfileID != profA.ID || gotValid.Source != affiliatedomain.ReferralSourceBackfill || !gotValid.CreatedAt.UTC().Equal(earlyPaid) {
+		t.Fatalf("unexpected backfilled referral for custValid: %+v", gotValid)
+	}
+	gotExisting, _ := store.GetReferralByReferredUserID(custExisting.ID)
+	if gotExisting == nil || gotExisting.AffiliateProfileID != profB.ID || gotExisting.Source != affiliatedomain.ReferralSourceRegister {
+		t.Fatalf("backfill must not overwrite existing formal referral: %+v", gotExisting)
+	}
+
+	createAffiliateTestClick(t, db, profB.ID, "vk-bf-override", time.Now())
+	pid, code, err := svc.ResolveOrderAffiliateSnapshot(custValid.ID, "", "vk-bf-override", "")
+	if err != nil || pid == nil || *pid != profB.ID || code != profB.AffiliateCode {
+		t.Fatalf("backfill referral must NOT lock_referrer; expected click override to profB, got pid=%v code=%s err=%v", pid, code, err)
+	}
+}
+
+func TestPR06FormalBindingLocksReferrerAndCrossPromoterIsolation(t *testing.T) {
+	svc, db, _ := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(
+		&orderdomain.Order{},
+		&affiliatedomain.Referral{},
+		&affiliatedomain.Commission{},
+		&auditlogdomain.AuthzAuditLog{},
+	); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	pUserA := createAffiliateTestUser(t, db, "lock-promoa@example.com")
+	pUserB := createAffiliateTestUser(t, db, "lock-promob@example.com")
+	buyer := createAffiliateTestUser(t, db, "lock-buyer@example.com")
+	profA := createAffiliateTestProfile(t, db, pUserA.ID, "LOCKA1", constants.AffiliateProfileStatusActive)
+	profB := createAffiliateTestProfile(t, db, pUserB.ID, "LOCKB2", constants.AffiliateProfileStatusActive)
+
+	createAffiliateTestClick(t, db, profA.ID, "vk-buyer-self", time.Now())
+	if err := svc.BindReferralOnRegister(pUserA.ID, profB.AffiliateCode, "vk-buyer-self"); err != nil {
+		t.Fatalf("self-referral bind err: %v", err)
+	}
+	var selfCount int64
+	_ = db.Model(&affiliatedomain.Referral{}).Where("referred_user_id = ?", pUserA.ID).Count(&selfCount).Error
+	if selfCount != 0 {
+		t.Fatalf("click self-referral must stop without falling back to profB")
+	}
+
+	createAffiliateTestClick(t, db, profA.ID, "vk-reg-buyer", time.Now())
+	if err := svc.BindReferralOnRegister(buyer.ID, profB.AffiliateCode, "vk-reg-buyer"); err != nil {
+		t.Fatalf("BindReferralOnRegister: %v", err)
+	}
+	createAffiliateTestClick(t, db, profB.ID, "vk-later-b", time.Now())
+	pid, code, err := svc.ResolveOrderAffiliateSnapshot(buyer.ID, profB.AffiliateCode, "vk-later-b", "")
+	if err != nil || pid == nil || *pid != profA.ID || code != profA.AffiliateCode {
+		t.Fatalf("formal register binding must lock referrer to profA, got pid=%v code=%s err=%v", pid, code, err)
+	}
+
+	oA := orderdomain.Order{OrderNo: "ISO-A", UserID: buyer.ID, Status: constants.OrderStatusPaid, Currency: "CNY", AffiliateProfileID: &profA.ID}
+	oB := orderdomain.Order{OrderNo: "ISO-B", UserID: buyer.ID, Status: constants.OrderStatusPaid, Currency: "CNY", AffiliateProfileID: &profB.ID}
+	_ = db.Create(&oA).Error
+	_ = db.Create(&oB).Error
+	_ = db.Create(&affiliatedomain.Commission{AffiliateProfileID: profA.ID, OrderID: oA.ID, CommissionType: "order", CommissionAmount: amountOf("12"), Status: constants.AffiliateCommissionStatusAvailable}).Error
+	_ = db.Create(&affiliatedomain.Commission{AffiliateProfileID: profB.ID, OrderID: oB.ID, CommissionType: "order", CommissionAmount: amountOf("88"), Status: constants.AffiliateCommissionStatusAvailable}).Error
+
+	listA, totalA, err := svc.ListUserReferrals(pUserA.ID, 1, 20, "all")
+	if err != nil || totalA != 1 || len(listA) != 1 {
+		t.Fatalf("listA: total=%d rows=%+v err=%v", totalA, listA, err)
+	}
+	if listA[0].UserLabel != "lo***@example.com" || !listA[0].Converted || listA[0].ValidOrderCount != 1 || listA[0].TotalCommission.String() != "12.00" {
+		t.Fatalf("listA unexpected row: %+v", listA[0])
+	}
+	listB, totalB, err := svc.ListUserReferrals(pUserB.ID, 1, 20, "all")
+	if err != nil || totalB != 0 || len(listB) != 0 {
+		t.Fatalf("promoter B must not see promoter A's referred customer: total=%d rows=%+v err=%v", totalB, listB, err)
+	}
+
+	authzSvc, _ := authz.NewService(db)
+	_ = authzSvc.BootstrapBuiltinRoles()
+	_ = authzSvc.SetAdminRoles(301, []string{"support"})
+	_ = authzSvc.SetAdminRoles(302, []string{"finance"})
+	_ = authzSvc.SetAdminRoles(303, []string{"operations"})
+	for _, tc := range []struct {
+		id     uint
+		method string
+		path   string
+		want   bool
+	}{
+		{301, "GET", "/admin/users/1/affiliate-referrer", true},
+		{301, "PUT", "/admin/users/1/affiliate-referrer", true},
+		{302, "GET", "/admin/affiliates/users/1/referrals", true},
+		{303, "GET", "/admin/affiliates/users/1/referrals", true},
+		{302, "PUT", "/admin/users/1/affiliate-referrer", false},
+	} {
+		ok, err := authzSvc.EnforceAdmin(tc.id, tc.path, tc.method)
+		if err != nil || ok != tc.want {
+			t.Fatalf("rbac %d %s %s = (%v,%v), want %v", tc.id, tc.method, tc.path, ok, err, tc.want)
+		}
+	}
+
+	auditSvc := auditlogapp.NewAuthzService(auditlogstore.NewAuthzStore(db))
+	handler := affiliatetransport.NewAdminHandler(svc)
+	handler.SetAuditRecorder(auditSvc)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("admin_id", uint(301))
+		c.Set("username", "support_admin")
+		c.Next()
+	})
+	affiliatetransport.RegisterAdminRoutes(r.Group("/api/v1/admin"), handler)
+
+	putRef := func(uid uint, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/users/%d/affiliate-referrer", uid), bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	wBind := putRef(buyer.ID, fmt.Sprintf(`{"affiliate_code":"%s"}`, profB.AffiliateCode))
+	if wBind.Code != http.StatusOK || !strings.Contains(wBind.Body.String(), `"source":"admin_bind"`) {
+		t.Fatalf("admin bind failed: %d %s", wBind.Code, wBind.Body.String())
+	}
+	pidAfter, _, _ := svc.ResolveOrderAffiliateSnapshot(buyer.ID, "", "", "")
+	if pidAfter == nil || *pidAfter != profB.ID {
+		t.Fatalf("admin_bind must lock referrer to profB, got %v", pidAfter)
+	}
+	wUnbind := putRef(buyer.ID, `{"affiliate_code":""}`)
+	if wUnbind.Code != http.StatusOK {
+		t.Fatalf("admin unbind failed: %d %s", wUnbind.Code, wUnbind.Body.String())
+	}
+	var afterUnbind int64
+	_ = db.Model(&affiliatedomain.Referral{}).Where("referred_user_id = ?", buyer.ID).Count(&afterUnbind).Error
+	if afterUnbind != 0 {
+		t.Fatalf("unbind must hard-delete referral row, count=%d", afterUnbind)
+	}
+	var auditCount int64
+	_ = db.Model(&auditlogdomain.AuthzAuditLog{}).Where("action = ?", "admin_user_affiliate_referrer_update").Count(&auditCount).Error
+	if auditCount != 2 {
+		t.Fatalf("expected 2 support referrer audit logs, got %d", auditCount)
+	}
+}
+
+func TestPR06PerfPostgresListUserReferrals10kAndExplain(t *testing.T) {
+	if os.Getenv("RUN_AFFILIATE_PERF") != "1" {
+		t.Skip("RUN_AFFILIATE_PERF not set")
+	}
+	db, cleanup := openPostgresTestSchema(t, "pr06_perf")
+	defer cleanup()
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&orderdomain.Order{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Referral{},
+		&affiliatedomain.Click{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+	); err != nil {
+		t.Fatalf("migrate pg: %v", err)
+	}
+
+	promoter := createAffiliateTestUser(t, db, "perf-ref-promo@example.com")
+	profile := createAffiliateTestProfile(t, db, promoter.ID, "PRFREF1", constants.AffiliateProfileStatusActive)
+	otherPromoter := createAffiliateTestUser(t, db, "perf-ref-other@example.com")
+	otherProfile := createAffiliateTestProfile(t, db, otherPromoter.ID, "PRFREF2", constants.AffiliateProfileStatusActive)
+
+	if err := db.Exec(`
+		INSERT INTO users (email, password_hash, display_name, status, created_at, updated_at)
+		SELECT 'ref_u_' || g || '@example.com', 'hash', 'User ' || g, 'active', NOW() - (g || ' minutes')::interval, NOW()
+		FROM generate_series(1, 10000) AS g
+	`).Error; err != nil {
+		t.Fatalf("seed 10k users: %v", err)
+	}
+	if err := db.Exec(`
+		INSERT INTO affiliate_referrals (affiliate_profile_id, referred_user_id, affiliate_code, source, created_at)
+		SELECT ?, u.id, ?, 'register', u.created_at
+		FROM users u
+		WHERE u.email LIKE 'ref_u_%'
+	`, profile.ID, profile.AffiliateCode).Error; err != nil {
+		t.Fatalf("seed 10k referrals: %v", err)
+	}
+	if err := db.Exec(`
+		INSERT INTO affiliate_referrals (affiliate_profile_id, referred_user_id, affiliate_code, source, created_at)
+		SELECT ?, u.id, ?, 'register', NOW()
+		FROM users u
+		WHERE u.id = ?
+	`, otherProfile.ID, otherProfile.AffiliateCode, promoter.ID).Error; err != nil {
+		t.Fatalf("seed other referral: %v", err)
+	}
+	if err := db.Exec(`
+		INSERT INTO orders (order_no, user_id, status, currency, original_amount, total_amount, affiliate_profile_id, affiliate_code, created_at, updated_at)
+		SELECT 'PR06-O-' || g,
+		       (SELECT id FROM users WHERE email = 'ref_u_' || ((g % 5000) + 1) || '@example.com'),
+		       'paid', 'CNY', 100, 100, ?, ?, NOW(), NOW()
+		FROM generate_series(1, 50000) AS g
+	`, profile.ID, profile.AffiliateCode).Error; err != nil {
+		t.Fatalf("seed 50k orders: %v", err)
+	}
+	if err := db.Exec(`
+		INSERT INTO affiliate_commissions (affiliate_profile_id, order_id, commission_type, base_amount, rate_percent, commission_amount, deferred_refund_deduct, status, created_at, updated_at)
+		SELECT ?, o.id, 'order', 100, 12, 12, 0, 'available', NOW(), NOW()
+		FROM orders o
+		WHERE o.order_no LIKE 'PR06-O-%'
+	`, profile.ID).Error; err != nil {
+		t.Fatalf("seed 50k commissions: %v", err)
+	}
+	_ = db.Exec("VACUUM ANALYZE users, affiliate_referrals, orders, affiliate_commissions").Error
+
+	var planLines []string
+	if err := db.Raw(`
+		EXPLAIN SELECT r.id, r.affiliate_profile_id, r.referred_user_id, r.affiliate_code, r.source, r.created_at
+		FROM affiliate_referrals r
+		WHERE r.affiliate_profile_id = ?
+		ORDER BY r.created_at DESC, r.id DESC
+		LIMIT 20 OFFSET 0
+	`, profile.ID).Scan(&planLines).Error; err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	planText := strings.Join(planLines, "\n")
+	t.Logf("PR06_EXPLAIN:\n%s", planText)
+	if !strings.Contains(planText, "idx_affiliate_referrals_profile_created") {
+		t.Fatalf("expected index scan on idx_affiliate_referrals_profile_created, got:\n%s", planText)
+	}
+
+	settings := settingsapp.NewService(memorysettings.New())
+	svc := affiliateapp.NewService(affiliategormstore.New(db), userstore.New(db), staticOrderReader{}, nil, nil, settings)
+
+	for _, status := range []string{"all", "converted", "unconverted"} {
+		if _, _, err := svc.ListUserReferrals(promoter.ID, 1, 20, status); err != nil {
+			t.Fatalf("warmup ListUserReferrals(%s): %v", status, err)
+		}
+		durations := make([]time.Duration, 0, 15)
+		for i := 0; i < 15; i++ {
+			t0 := time.Now()
+			rows, total, err := svc.ListUserReferrals(promoter.ID, (i%5)+1, 20, status)
+			dt := time.Since(t0)
+			if err != nil {
+				t.Fatalf("ListUserReferrals(%s): %v", status, err)
+			}
+			if total == 0 || len(rows) == 0 {
+				t.Fatalf("ListUserReferrals(%s) empty: total=%d rows=%d", status, total, len(rows))
+			}
+			durations = append(durations, dt)
+		}
+		sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+		p50 := float64(durations[len(durations)/2].Microseconds()) / 1000.0
+		p95 := float64(durations[int(float64(len(durations)-1)*0.95)].Microseconds()) / 1000.0
+		t.Logf("PR06_PERF status=%s n=%d p50=%.2fms p95=%.2fms", status, len(durations), p50, p95)
+		if p95 > 80.0 {
+			t.Fatalf("PR06_PERF status=%s p95=%.2fms exceeded 80ms threshold", status, p95)
+		}
+	}
 }

@@ -623,6 +623,37 @@ func TestChannelAffiliateProductRatesAndDashboardCaps(t *testing.T) {
 	if _, leaked := dashPayload.Data["rate_note"]; leaked {
 		t.Fatalf("channel dashboard leaked rate_note: %+v", dashPayload.Data)
 	}
+
+	if err := db.AutoMigrate(&affiliatedomain.Referral{}); err != nil {
+		t.Fatalf("migrate referral: %v", err)
+	}
+	referred := userdomain.User{Email: "referred-chan@example.com", DisplayName: "Referred Chan", Status: constants.UserStatusActive}
+	_ = db.Create(&referred).Error
+	_ = db.Create(&affiliatedomain.Referral{
+		AffiliateProfileID: profile.ID, ReferredUserID: referred.ID, AffiliateCode: profile.AffiliateCode,
+		Source: affiliatedomain.ReferralSourceRegister, CreatedAt: time.Now(),
+	}).Error
+
+	refResp, err := http.Get(server.URL + "/api/v1/channel/affiliate/referrals?channel_user_id=881122&status=all")
+	if err != nil {
+		t.Fatalf("get channel referrals: %v", err)
+	}
+	t.Cleanup(func() { _ = refResp.Body.Close() })
+	if refResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for channel referrals, got %d", refResp.StatusCode)
+	}
+	refPayload := decodeChannelAffiliateResponse(t, refResp)
+	refItems, ok := refPayload.Data["items"].([]any)
+	if !ok || len(refItems) != 1 {
+		t.Fatalf("expected 1 referral item, got %+v", refPayload.Data)
+	}
+	refItem := refItems[0].(map[string]any)
+	if refItem["user_label"] != "re***@example.com" {
+		t.Fatalf("expected masked user_label re***@example.com, got %v", refItem["user_label"])
+	}
+	if _, leaked := refItem["referred_user_id"]; leaked {
+		t.Fatalf("channel referral leaked referred_user_id: %+v", refItem)
+	}
 }
 
 type channelProductReader struct{ products []productdomain.Product }

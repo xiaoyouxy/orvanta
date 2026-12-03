@@ -12,6 +12,7 @@ func RegisterUserRoutes(user gin.IRoutes, handler *Handler) {
 	user.POST("/affiliate/open", handler.OpenAffiliate)
 	user.GET("/affiliate/dashboard", handler.GetAffiliateDashboard)
 	user.GET("/affiliate/products/:id/rates", handler.GetProductRates)
+	user.GET("/affiliate/referrals", handler.ListAffiliateReferrals)
 	user.GET("/affiliate/commissions", handler.ListAffiliateCommissions)
 	user.GET("/affiliate/withdraws", handler.ListAffiliateWithdraws)
 	user.POST("/affiliate/withdraws", handler.ApplyAffiliateWithdraw)
@@ -24,6 +25,9 @@ func RegisterAdminRoutes(admin gin.IRoutes, handler *AdminHandler) {
 	admin.PATCH("/affiliates/users/batch-status", handler.BatchUpdateAffiliateUserStatus)
 	admin.PATCH("/affiliates/users/:id/config", handler.UpdateAffiliateUserConfig)
 	admin.PATCH("/affiliates/users/batch-config", handler.BatchUpdateAffiliateUserConfig)
+	admin.GET("/affiliates/users/:id/referrals", handler.ListAffiliateUserReferrals)
+	admin.GET("/users/:id/affiliate-referrer", handler.GetUserAffiliateReferrer)
+	admin.PUT("/users/:id/affiliate-referrer", handler.SetUserAffiliateReferrer)
 }
 
 // RegisterAdminFinanceRoutes 注册后台推广财务审核路由（需支付合规）。
@@ -40,6 +44,7 @@ func RegisterChannelRoutes(channel gin.IRoutes, handler *ChannelHandler) {
 	channel.POST("/affiliate/open", handler.OpenAffiliate)
 	channel.GET("/affiliate/dashboard", handler.GetAffiliateDashboard)
 	channel.GET("/affiliate/products/:id/rates", handler.GetProductRates)
+	channel.GET("/affiliate/referrals", handler.ListAffiliateReferrals)
 	channel.GET("/affiliate/commissions", handler.ListAffiliateCommissions)
 	channel.GET("/affiliate/withdraws", handler.ListAffiliateWithdraws)
 	channel.POST("/affiliate/withdraws", handler.ApplyAffiliateWithdraw)

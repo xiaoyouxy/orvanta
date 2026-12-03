@@ -118,9 +118,10 @@ func (s *Service) createUserInTransaction(ctx context.Context, user *userdomain.
 }
 
 type inviteTicketClaims struct {
-	Provider string                            `json:"provider"`
-	Google   *googleauthapp.VerifiedIdentity   `json:"google,omitempty"`
-	Telegram *telegramauthapp.IdentityVerified `json:"telegram,omitempty"`
+	Provider  string                            `json:"provider"`
+	Google    *googleauthapp.VerifiedIdentity   `json:"google,omitempty"`
+	Telegram  *telegramauthapp.IdentityVerified `json:"telegram,omitempty"`
+	Affiliate *AffiliateBindContext             `json:"aff,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -170,6 +171,18 @@ func (s *Service) CompleteInviteRegistration(ctx context.Context, ticket, invite
 	if err != nil {
 		return nil, err
 	}
+	aff := AffiliateBindContext{}
+	if claims.Affiliate != nil {
+		aff = *claims.Affiliate
+	}
+	ctxAff := AffiliateBindContextFromContext(ctx)
+	if aff.Code == "" && aff.VisitorKey == "" {
+		aff.Code = ctxAff.Code
+		aff.VisitorKey = ctxAff.VisitorKey
+	}
+	if ctxAff.ResellerID > 0 {
+		aff.ResellerID = ctxAff.ResellerID
+	}
 	switch {
 	case claims.Provider == inviteTicketProviderGoogle && claims.Google != nil:
 		verified := claims.Google
@@ -184,7 +197,7 @@ func (s *Service) CompleteInviteRegistration(ctx context.Context, ticket, invite
 		if identity != nil || existing != nil {
 			return nil, ErrInviteTicketInvalid
 		}
-		return s.loginVerifiedGoogle(ctx, verified, inviteCode)
+		return s.loginVerifiedGoogle(ctx, verified, inviteCode, aff)
 	case claims.Provider == inviteTicketProviderTG && claims.Telegram != nil:
 		verified := claims.Telegram
 		identity, err := s.getTelegramIdentityByVerifiedID(verified)
@@ -198,7 +211,7 @@ func (s *Service) CompleteInviteRegistration(ctx context.Context, ticket, invite
 		if identity != nil || existing != nil {
 			return nil, ErrInviteTicketInvalid
 		}
-		return s.loginVerifiedTelegram(verified, inviteCode)
+		return s.loginVerifiedTelegram(verified, inviteCode, aff)
 	default:
 		return nil, ErrInviteTicketInvalid
 	}

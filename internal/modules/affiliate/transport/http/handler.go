@@ -22,6 +22,7 @@ type Service interface {
 	OpenAffiliate(userID uint) (*affiliatedomain.Profile, error)
 	GetUserDashboard(userID uint) (affiliateapp.Dashboard, error)
 	GetProductRates(userID, productID uint) (affiliateapp.ProductRates, error)
+	ListUserReferrals(userID uint, page, pageSize int, status string) ([]affiliateapp.UserReferralItem, int64, error)
 	ListUserCommissions(userID uint, page, pageSize int, status string) ([]affiliatedomain.Commission, int64, error)
 	ListUserWithdraws(userID uint, page, pageSize int, status string) ([]affiliatedomain.WithdrawRequest, int64, error)
 	ApplyWithdraw(userID uint, input affiliateapp.WithdrawApplyInput) (*affiliatedomain.WithdrawRequest, error)
@@ -136,6 +137,23 @@ func (h *Handler) GetProductRates(c *gin.Context) {
 		return
 	}
 	response.Success(c, data)
+}
+
+// ListAffiliateReferrals 查询我邀请的客户列表
+func (h *Handler) ListAffiliateReferrals(c *gin.Context) {
+	uid, ok := ginutil.GetUserID(c)
+	if !ok {
+		return
+	}
+	page, pageSize := ginutil.ParsePagination(c)
+	status := strings.TrimSpace(c.Query("status"))
+
+	rows, total, err := h.svc.ListUserReferrals(uid, page, pageSize, status)
+	if err != nil {
+		ginutil.RespondError(c, response.CodeInternal, "error.user_fetch_failed", err)
+		return
+	}
+	response.SuccessWithPage(c, rows, response.BuildPagination(page, pageSize, total))
 }
 
 // ListAffiliateCommissions 查询我的推广佣金记录

@@ -14,14 +14,16 @@ import (
 
 // LoginWithTelegramInput Telegram 登录输入
 type LoginWithTelegramInput struct {
-	Payload telegramauthapp.LoginPayload
-	Context context.Context
+	Payload   telegramauthapp.LoginPayload
+	Context   context.Context
+	Affiliate AffiliateBindContext
 }
 
 // LoginWithTelegramMiniAppInput Telegram Mini App 登录输入
 type LoginWithTelegramMiniAppInput struct {
-	InitData string
-	Context  context.Context
+	InitData  string
+	Context   context.Context
+	Affiliate AffiliateBindContext
 }
 
 // LoginWithTelegram Telegram 登录（已启用 2FA 的账号会返回挑战 token，不直接发 JWT）
@@ -37,7 +39,7 @@ func (s *Service) LoginWithTelegram(input LoginWithTelegramInput) (*UserLoginRes
 	if err != nil {
 		return nil, err
 	}
-	return s.LoginVerifiedTelegram(verified)
+	return s.loginVerifiedTelegram(verified, "", input.Affiliate)
 }
 
 // LoginWithTelegramMiniApp Telegram Mini App 登录（已启用 2FA 的账号会返回挑战 token，不直接发 JWT）
@@ -53,16 +55,16 @@ func (s *Service) LoginWithTelegramMiniApp(input LoginWithTelegramMiniAppInput) 
 	if err != nil {
 		return nil, err
 	}
-	return s.LoginVerifiedTelegram(verified)
+	return s.loginVerifiedTelegram(verified, "", input.Affiliate)
 }
 
 // LoginVerifiedTelegram completes a login after a trusted Telegram verifier
 // has authenticated and normalized the upstream identity.
 func (s *Service) LoginVerifiedTelegram(verified *telegramauthapp.IdentityVerified) (*UserLoginResult, error) {
-	return s.loginVerifiedTelegram(verified, "")
+	return s.loginVerifiedTelegram(verified, "", AffiliateBindContext{})
 }
 
-func (s *Service) loginVerifiedTelegram(verified *telegramauthapp.IdentityVerified, inviteCode string) (*UserLoginResult, error) {
+func (s *Service) loginVerifiedTelegram(verified *telegramauthapp.IdentityVerified, inviteCode string, aff AffiliateBindContext) (*UserLoginResult, error) {
 	identity, err := s.getTelegramIdentityByVerifiedID(verified)
 	if err != nil {
 		return nil, err
@@ -86,9 +88,10 @@ func (s *Service) loginVerifiedTelegram(verified *telegramauthapp.IdentityVerifi
 			}
 		}
 	} else {
-		user, err = s.findOrCreateTelegramUser(verified, inviteCode)
+		user, err = s.findOrCreateTelegramUser(verified, inviteCode, aff)
 		if errors.Is(err, ErrInviteCodeRequired) {
-			return s.inviteRequiredResult(inviteTicketClaims{Provider: inviteTicketProviderTG, Telegram: verified})
+			affCopy := aff
+			return s.inviteRequiredResult(inviteTicketClaims{Provider: inviteTicketProviderTG, Telegram: verified, Affiliate: &affCopy})
 		}
 		if err != nil {
 			return nil, err

@@ -62,19 +62,23 @@ func NewUserTelegramHandler(service UserTelegramService, recorder LoginRecorder)
 
 // UserTelegramLoginRequest Telegram 登录请求。
 type UserTelegramLoginRequest struct {
-	ID        int64  `json:"id" binding:"required"`
-	FirstName string `json:"first_name"`
-	LastName  string `json:"last_name"`
-	Username  string `json:"username"`
-	PhotoURL  string `json:"photo_url"`
-	AuthDate  int64  `json:"auth_date" binding:"required"`
-	Hash      string `json:"hash" binding:"required"`
+	ID                  int64  `json:"id" binding:"required"`
+	FirstName           string `json:"first_name"`
+	LastName            string `json:"last_name"`
+	Username            string `json:"username"`
+	PhotoURL            string `json:"photo_url"`
+	AuthDate            int64  `json:"auth_date" binding:"required"`
+	Hash                string `json:"hash" binding:"required"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 // UserTelegramMiniAppAuthRequest Telegram Mini App 鉴权请求。
 type UserTelegramMiniAppAuthRequest struct {
-	InitData      string `json:"init_data"`
-	InitDataCamel string `json:"initData"`
+	InitData            string `json:"init_data"`
+	InitDataCamel       string `json:"initData"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 // UserBindTelegramRequest 绑定 Telegram 请求。
@@ -96,7 +100,15 @@ func (r UserTelegramMiniAppAuthRequest) initData() string {
 }
 
 func (r UserTelegramLoginRequest) payload() TelegramAuthPayload {
-	return TelegramAuthPayload(r)
+	return TelegramAuthPayload{
+		ID:        r.ID,
+		FirstName: r.FirstName,
+		LastName:  r.LastName,
+		Username:  r.Username,
+		PhotoURL:  r.PhotoURL,
+		AuthDate:  r.AuthDate,
+		Hash:      r.Hash,
+	}
 }
 
 func (r UserBindTelegramRequest) payload() TelegramAuthPayload {
@@ -197,7 +209,11 @@ func (h *UserTelegramHandler) UserTelegramLogin(c *gin.Context) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
 		return
 	}
-	res, err := h.service.LoginWithTelegram(c.Request.Context(), req.payload())
+	tgCtx := WithAffiliateAttribution(c.Request.Context(), AffiliateAttribution{
+		Code:       req.AffiliateCode,
+		VisitorKey: req.AffiliateVisitorKey,
+	})
+	res, err := h.service.LoginWithTelegram(tgCtx, req.payload())
 	if err != nil {
 		h.respondTelegramLoginError(c, err)
 		return
@@ -213,7 +229,11 @@ func (h *UserTelegramHandler) UserTelegramMiniAppLogin(c *gin.Context) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
 		return
 	}
-	res, err := h.service.LoginWithTelegramMiniApp(c.Request.Context(), req.initData())
+	tgCtx := WithAffiliateAttribution(c.Request.Context(), AffiliateAttribution{
+		Code:       req.AffiliateCode,
+		VisitorKey: req.AffiliateVisitorKey,
+	})
+	res, err := h.service.LoginWithTelegramMiniApp(tgCtx, req.initData())
 	if err != nil {
 		h.respondTelegramLoginError(c, err)
 		return

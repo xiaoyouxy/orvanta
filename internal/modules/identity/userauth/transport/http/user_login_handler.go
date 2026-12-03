@@ -2,7 +2,10 @@ package userauthhttp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"strings"
 	"time"
 
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
@@ -53,13 +56,61 @@ func NewUserLoginHandler(settings UserLoginSettings, auth UserLoginAuth, captcha
 	return &UserLoginHandler{settings: settings, auth: auth, captcha: captcha, recorder: recorder}
 }
 
+// AffiliateAttribution carries optional referral attribution parsed from auth HTTP requests.
+type AffiliateAttribution struct {
+	Code       string `json:"affiliate_code"`
+	VisitorKey string `json:"affiliate_visitor_key"`
+}
+
+type affiliateAttributionContextKey struct{}
+
+// WithAffiliateAttribution stores optional affiliate attribution on a request context.
+func WithAffiliateAttribution(ctx context.Context, attr AffiliateAttribution) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	attr.Code = strings.TrimSpace(attr.Code)
+	attr.VisitorKey = strings.TrimSpace(attr.VisitorKey)
+	if attr.Code == "" && attr.VisitorKey == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, affiliateAttributionContextKey{}, attr)
+}
+
+// AffiliateAttributionFromContext extracts optional affiliate attribution from ctx.
+func AffiliateAttributionFromContext(ctx context.Context) AffiliateAttribution {
+	if ctx == nil {
+		return AffiliateAttribution{}
+	}
+	if attr, ok := ctx.Value(affiliateAttributionContextKey{}).(AffiliateAttribution); ok {
+		return attr
+	}
+	return AffiliateAttribution{}
+}
+
+func parseOptionalAffiliateBody(c *gin.Context) AffiliateAttribution {
+	if c == nil || c.Request == nil || c.Request.Body == nil {
+		return AffiliateAttribution{}
+	}
+	var payload AffiliateAttribution
+	if err := json.NewDecoder(io.LimitReader(c.Request.Body, 4096)).Decode(&payload); err != nil {
+		return AffiliateAttribution{}
+	}
+	return AffiliateAttribution{
+		Code:       strings.TrimSpace(payload.Code),
+		VisitorKey: strings.TrimSpace(payload.VisitorKey),
+	}
+}
+
 // UserRegisterRequest 注册请求。
 type UserRegisterRequest struct {
-	Email             string `json:"email" binding:"required"`
-	Password          string `json:"password" binding:"required"`
-	Code              string `json:"code"`
-	InviteCode        string `json:"invite_code"`
-	AgreementAccepted bool   `json:"agreement_accepted"`
+	Email               string `json:"email" binding:"required"`
+	Password            string `json:"password" binding:"required"`
+	Code                string `json:"code"`
+	InviteCode          string `json:"invite_code"`
+	AgreementAccepted   bool   `json:"agreement_accepted"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 // UserLoginRequest 登录请求。
@@ -100,7 +151,11 @@ func (h *UserLoginHandler) UserRegister(c *gin.Context) {
 		return
 	}
 
-	user, token, expiresAt, err := h.auth.Register(c.Request.Context(), req.Email, req.Password, req.Code, req.InviteCode, req.AgreementAccepted, emailVerificationEnabled)
+	registerCtx := WithAffiliateAttribution(c.Request.Context(), AffiliateAttribution{
+		Code:       req.AffiliateCode,
+		VisitorKey: req.AffiliateVisitorKey,
+	})
+	user, token, expiresAt, err := h.auth.Register(registerCtx, req.Email, req.Password, req.Code, req.InviteCode, req.AgreementAccepted, emailVerificationEnabled)
 	if err != nil {
 		if respondInviteCodeError(c, err) {
 			return
@@ -233,8 +288,10 @@ func NewUserInviteHandler(service UserInviteService, recorder LoginRecorder) *Us
 }
 
 type completeInviteRegistrationRequest struct {
-	Ticket     string `json:"invite_ticket" binding:"required"`
-	InviteCode string `json:"invite_code" binding:"required"`
+	Ticket              string `json:"invite_ticket" binding:"required"`
+	InviteCode          string `json:"invite_code" binding:"required"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 // respondInviteRequired 第三方身份已验证但需邀请码才能建号：返回票据，由前端弹窗补填后调用 /auth/invite/complete。
@@ -271,7 +328,11 @@ func (h *UserInviteHandler) CompleteInviteRegistration(c *gin.Context) {
 		ginutil.RespondBindError(c, err)
 		return
 	}
-	res, err := h.service.CompleteInviteRegistration(c.Request.Context(), req.Ticket, req.InviteCode)
+	inviteCtx := WithAffiliateAttribution(c.Request.Context(), AffiliateAttribution{
+		Code:       req.AffiliateCode,
+		VisitorKey: req.AffiliateVisitorKey,
+	})
+	res, err := h.service.CompleteInviteRegistration(inviteCtx, req.Ticket, req.InviteCode)
 	if err != nil {
 		recordLoginEvent(h.recorder, c, "", 0, constants.LoginLogStatusFailed, constants.LoginLogFailReasonBadRequest, constants.LoginLogSourceWeb)
 		if respondInviteCodeError(c, err) {

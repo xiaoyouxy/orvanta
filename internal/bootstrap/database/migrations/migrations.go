@@ -24,6 +24,7 @@ import (
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -37,6 +38,7 @@ const (
 	orderItemOriginalPriceMigrationKey              = "migration/order_item_original_price_v1"
 	productAffiliateRateMigrationKey                = "migration/product_affiliate_rate_v1"
 	affiliateCommissionSnapshotBackfillMigrationKey = "migration/affiliate_commission_snapshot_backfill_v1"
+	affiliateReferralsBackfillMigrationKey          = "migration/affiliate_referrals_backfill_v1"
 	manualStockUnlimitedValue                       = -1
 	cartProductForeignKeyConstraint                 = "fk_cart_items_product"
 	cartSKUForeignKeyConstraint                     = "fk_cart_items_sku"
@@ -1140,6 +1142,111 @@ func EnsureAffiliateCommissionSnapshotBackfillMigration() error {
 				"done":           true,
 				"migrated_at":    time.Now().UTC().Format(time.RFC3339),
 				"migrated_count": migratedCount,
+			},
+		}
+		return tx.Save(&doneMarker).Error
+	})
+}
+
+// EnsureAffiliateReferralsBackfillMigration idempotently backfills affiliate_referrals
+// from earliest valid historical commission orders (source = "backfill"), filtering out
+// soft-deleted rows across all three tables, guest orders, reseller orders, and self-referrals.
+func EnsureAffiliateReferralsBackfillMigration() error {
+	if gormdb.DB == nil {
+		return errors.New("database is not initialized")
+	}
+
+	var marker settingsstore.SettingRecord
+	if err := gormdb.DB.First(&marker, "key = ?", affiliateReferralsBackfillMigrationKey).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	} else if migrationDone(marker.ValueJSON) {
+		return nil
+	}
+
+	return gormdb.DB.Transaction(func(tx *gorm.DB) error {
+		type candidateRow struct {
+			ReferredUserID     uint       `gorm:"column:referred_user_id"`
+			AffiliateProfileID uint       `gorm:"column:affiliate_profile_id"`
+			AffiliateCode      string     `gorm:"column:affiliate_code"`
+			PaidAt             *time.Time `gorm:"column:paid_at"`
+			CreatedAt          time.Time  `gorm:"column:created_at"`
+		}
+
+		var candidates []candidateRow
+		if err := tx.Raw(`
+			SELECT
+				o.user_id AS referred_user_id,
+				p.id AS affiliate_profile_id,
+				p.affiliate_code AS affiliate_code,
+				o.paid_at AS paid_at,
+				o.created_at AS created_at
+			FROM affiliate_commissions c
+			INNER JOIN orders o ON o.id = c.order_id
+			INNER JOIN affiliate_profiles p ON p.id = c.affiliate_profile_id
+			WHERE c.deleted_at IS NULL
+			  AND o.deleted_at IS NULL
+			  AND p.deleted_at IS NULL
+			  AND o.user_id > 0
+			  AND o.reseller_id IS NULL
+			  AND c.status <> ?
+			  AND p.user_id <> o.user_id
+			ORDER BY o.user_id ASC, COALESCE(o.paid_at, o.created_at) ASC, o.id ASC, c.id ASC
+		`, constants.AffiliateCommissionStatusRejected).Scan(&candidates).Error; err != nil {
+			return err
+		}
+
+		seenUsers := make(map[uint]struct{}, len(candidates))
+		toInsert := make([]affiliatedomain.Referral, 0, len(candidates))
+		for _, row := range candidates {
+			if row.ReferredUserID == 0 || row.AffiliateProfileID == 0 {
+				continue
+			}
+			if _, ok := seenUsers[row.ReferredUserID]; ok {
+				continue
+			}
+			seenUsers[row.ReferredUserID] = struct{}{}
+			createdAt := row.CreatedAt
+			if row.PaidAt != nil && !row.PaidAt.IsZero() {
+				createdAt = *row.PaidAt
+			}
+			if createdAt.IsZero() {
+				createdAt = time.Now()
+			}
+			toInsert = append(toInsert, affiliatedomain.Referral{
+				AffiliateProfileID: row.AffiliateProfileID,
+				ReferredUserID:     row.ReferredUserID,
+				AffiliateCode:      row.AffiliateCode,
+				Source:             affiliatedomain.ReferralSourceBackfill,
+				CreatedAt:          createdAt,
+			})
+		}
+
+		const batchSize = 200
+		insertedCount := 0
+		for start := 0; start < len(toInsert); start += batchSize {
+			end := start + batchSize
+			if end > len(toInsert) {
+				end = len(toInsert)
+			}
+			batch := toInsert[start:end]
+			res := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "referred_user_id"}},
+				DoNothing: true,
+			}).Create(&batch)
+			if res.Error != nil {
+				return res.Error
+			}
+			insertedCount += int(res.RowsAffected)
+		}
+
+		doneMarker := settingsstore.SettingRecord{
+			Key: affiliateReferralsBackfillMigrationKey,
+			ValueJSON: jsonmap.JSON{
+				"done":           true,
+				"migrated_at":    time.Now().UTC().Format(time.RFC3339),
+				"migrated_count": insertedCount,
 			},
 		}
 		return tx.Save(&doneMarker).Error

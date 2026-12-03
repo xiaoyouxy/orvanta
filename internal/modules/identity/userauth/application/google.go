@@ -29,6 +29,7 @@ const (
 type LoginWithGoogleInput struct {
 	Credential string
 	Context    context.Context
+	Affiliate  AffiliateBindContext
 }
 
 // BindGoogleInput binds a verified Google credential to an authenticated user.
@@ -60,16 +61,16 @@ func (s *Service) LoginWithGoogle(input LoginWithGoogleInput) (*UserLoginResult,
 	if err != nil {
 		return nil, err
 	}
-	return s.loginVerifiedGoogle(ctx, verified, "")
+	return s.loginVerifiedGoogle(ctx, verified, "", input.Affiliate)
 }
 
 // LoginVerifiedGoogle completes login after the dedicated Google verifier has
 // authenticated and normalized the credential.
 func (s *Service) LoginVerifiedGoogle(verified *googleauthapp.VerifiedIdentity) (*UserLoginResult, error) {
-	return s.loginVerifiedGoogle(context.Background(), verified, "")
+	return s.loginVerifiedGoogle(context.Background(), verified, "", AffiliateBindContext{})
 }
 
-func (s *Service) loginVerifiedGoogle(ctx context.Context, verified *googleauthapp.VerifiedIdentity, inviteCode string) (*UserLoginResult, error) {
+func (s *Service) loginVerifiedGoogle(ctx context.Context, verified *googleauthapp.VerifiedIdentity, inviteCode string, aff AffiliateBindContext) (*UserLoginResult, error) {
 	if s == nil || s.userOAuthIdentityRepo == nil || s.authUnitOfWork == nil {
 		return nil, googleauthapp.ErrGoogleAuthConfigInvalid
 	}
@@ -121,7 +122,8 @@ func (s *Service) loginVerifiedGoogle(ctx context.Context, verified *googleautha
 		)
 		if txErr != nil {
 			if errors.Is(txErr, ErrInviteCodeRequired) {
-				return s.inviteRequiredResult(inviteTicketClaims{Provider: inviteTicketProviderGoogle, Google: verified})
+				affCopy := aff
+				return s.inviteRequiredResult(inviteTicketClaims{Provider: inviteTicketProviderGoogle, Google: verified, Affiliate: &affCopy})
 			}
 			if errors.Is(txErr, errGoogleLoginMappingChanged) && attempt == 0 {
 				continue
@@ -165,8 +167,8 @@ func (s *Service) loginVerifiedGoogle(ctx context.Context, verified *googleautha
 			return nil, txErr
 		}
 
-		if createdUser && s.memberLevelSvc != nil {
-			_ = s.memberLevelSvc.AssignDefaultLevel(user.ID)
+		if createdUser {
+			s.afterUserCreated(user.ID, aff)
 			if refreshed, refreshErr := s.userRepo.GetByID(user.ID); refreshErr == nil && refreshed != nil {
 				user = refreshed
 			}

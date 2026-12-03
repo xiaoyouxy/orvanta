@@ -748,7 +748,254 @@ func (r *Store) GetProfileStatsBatch(profileIDs []uint) (map[uint]affiliatecontr
 		result[row.AffiliateProfileID] = item
 	}
 
+	if r.db.Migrator().HasTable(&affiliatedomain.Referral{}) {
+		var referralRows []struct {
+			AffiliateProfileID uint  `gorm:"column:affiliate_profile_id"`
+			Total              int64 `gorm:"column:total"`
+		}
+		if err := r.db.Model(&affiliatedomain.Referral{}).
+			Select("affiliate_profile_id, COUNT(*) AS total").
+			Where("affiliate_profile_id IN ?", profileIDs).
+			Group("affiliate_profile_id").
+			Scan(&referralRows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range referralRows {
+			item := result[row.AffiliateProfileID]
+			item.ReferralCount = row.Total
+			result[row.AffiliateProfileID] = item
+		}
+	}
+
 	return result, nil
+}
+
+// GetReferralByReferredUserID loads the unique referral binding for a referred user.
+func (r *Store) GetReferralByReferredUserID(userID uint) (*affiliatedomain.Referral, error) {
+	if userID == 0 {
+		return nil, nil
+	}
+	var ref affiliatedomain.Referral
+	if err := r.db.Where("referred_user_id = ?", userID).First(&ref).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &ref, nil
+}
+
+// CreateReferralIfAbsent idempotently inserts a referral row, returning true when inserted.
+func (r *Store) CreateReferralIfAbsent(referral *affiliatedomain.Referral) (bool, error) {
+	if referral == nil || referral.AffiliateProfileID == 0 || referral.ReferredUserID == 0 {
+		return false, nil
+	}
+	result := r.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "referred_user_id"}},
+		DoNothing: true,
+	}).Create(referral)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected > 0, nil
+}
+
+// UpsertReferral inserts or replaces a user's referral binding (used by admin referrer assignment).
+func (r *Store) UpsertReferral(referral *affiliatedomain.Referral) error {
+	if referral == nil || referral.AffiliateProfileID == 0 || referral.ReferredUserID == 0 {
+		return nil
+	}
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "referred_user_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"affiliate_profile_id",
+			"affiliate_code",
+			"source",
+			"created_at",
+		}),
+	}).Create(referral).Error
+}
+
+// DeleteReferralByReferredUserID hard-deletes a user's referral binding.
+func (r *Store) DeleteReferralByReferredUserID(userID uint) error {
+	if userID == 0 {
+		return nil
+	}
+	return r.db.Where("referred_user_id = ?", userID).Delete(&affiliatedomain.Referral{}).Error
+}
+
+// ListReferralsByProfile paginates referred customers using idx_affiliate_referrals_profile_created
+// and aggregates per-customer contribution strictly scoped to filter.AffiliateProfileID.
+func (r *Store) ListReferralsByProfile(filter affiliatecontract.ReferralListFilter) ([]affiliatecontract.ReferralRow, int64, error) {
+	if filter.AffiliateProfileID == 0 {
+		return []affiliatecontract.ReferralRow{}, 0, nil
+	}
+	status := strings.ToLower(strings.TrimSpace(filter.Status))
+	var total int64
+	var refs []affiliatedomain.Referral
+	if status == "converted" || status == "unconverted" {
+		page := filter.Page
+		if page <= 0 {
+			page = 1
+		}
+		pageSize := filter.PageSize
+		if pageSize <= 0 {
+			pageSize = 20
+		}
+		offset := (page - 1) * pageSize
+
+		var convertedUserIDs []uint
+		if err := r.db.Table("affiliate_commissions AS c").
+			Distinct("o.user_id").
+			Joins("INNER JOIN orders o ON o.id = c.order_id").
+			Where("c.affiliate_profile_id = ? AND c.status <> ? AND c.deleted_at IS NULL AND o.deleted_at IS NULL AND o.user_id > 0",
+				filter.AffiliateProfileID, constants.AffiliateCommissionStatusRejected).
+			Pluck("o.user_id", &convertedUserIDs).Error; err != nil {
+			return nil, 0, err
+		}
+		convertedSet := make(map[uint]struct{}, len(convertedUserIDs))
+		for _, uid := range convertedUserIDs {
+			convertedSet[uid] = struct{}{}
+		}
+
+		type refKey struct {
+			ID             uint `gorm:"column:id"`
+			ReferredUserID uint `gorm:"column:referred_user_id"`
+		}
+		var allKeys []refKey
+		if err := r.db.Table("affiliate_referrals AS r").
+			Select("r.id, r.referred_user_id").
+			Where("r.affiliate_profile_id = ?", filter.AffiliateProfileID).
+			Order("r.created_at DESC, r.id DESC").
+			Scan(&allKeys).Error; err != nil {
+			return nil, 0, err
+		}
+
+		wantConverted := status == "converted"
+		pageIDs := make([]uint, 0, pageSize)
+		for _, k := range allKeys {
+			_, isConv := convertedSet[k.ReferredUserID]
+			if isConv != wantConverted {
+				continue
+			}
+			if int(total) >= offset && len(pageIDs) < pageSize {
+				pageIDs = append(pageIDs, k.ID)
+			}
+			total++
+		}
+		if len(pageIDs) == 0 {
+			return []affiliatecontract.ReferralRow{}, total, nil
+		}
+		if err := r.db.Table("affiliate_referrals AS r").
+			Select("r.id, r.affiliate_profile_id, r.referred_user_id, r.affiliate_code, r.source, r.created_at").
+			Where("r.id IN ?", pageIDs).
+			Order("r.created_at DESC, r.id DESC").
+			Scan(&refs).Error; err != nil {
+			return nil, 0, err
+		}
+	} else {
+		query := r.db.Table("affiliate_referrals AS r").
+			Where("r.affiliate_profile_id = ?", filter.AffiliateProfileID)
+		if err := query.Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
+		if total == 0 {
+			return []affiliatecontract.ReferralRow{}, 0, nil
+		}
+		if err := applyPagination(
+			query.Select("r.id, r.affiliate_profile_id, r.referred_user_id, r.affiliate_code, r.source, r.created_at").
+				Order("r.created_at DESC, r.id DESC"),
+			filter.Page,
+			filter.PageSize,
+		).Scan(&refs).Error; err != nil {
+			return nil, 0, err
+		}
+		if len(refs) == 0 {
+			return []affiliatecontract.ReferralRow{}, total, nil
+		}
+	}
+
+	userIDs := make([]uint, 0, len(refs))
+	for _, ref := range refs {
+		userIDs = append(userIDs, ref.ReferredUserID)
+	}
+
+	type userBrief struct {
+		ID          uint   `gorm:"column:id"`
+		Email       string `gorm:"column:email"`
+		DisplayName string `gorm:"column:display_name"`
+	}
+	var users []userBrief
+	if err := r.db.Table("users").
+		Select("id, email, display_name").
+		Where("id IN ? AND deleted_at IS NULL", userIDs).
+		Scan(&users).Error; err != nil {
+		return nil, 0, err
+	}
+	userMap := make(map[uint]userBrief, len(users))
+	for _, u := range users {
+		userMap[u.ID] = u
+	}
+
+	type orderOwner struct {
+		ID     uint `gorm:"column:id"`
+		UserID uint `gorm:"column:user_id"`
+	}
+	var pageOrders []orderOwner
+	if err := r.db.Table("orders").
+		Select("id, user_id").
+		Where("user_id IN ? AND deleted_at IS NULL", userIDs).
+		Scan(&pageOrders).Error; err != nil {
+		return nil, 0, err
+	}
+
+	type contribAgg struct {
+		ValidOrderCount int64
+		TotalCommission decimal.Decimal
+	}
+	contribMap := make(map[uint]contribAgg, len(userIDs))
+	if len(pageOrders) > 0 {
+		orderIDs := make([]uint, 0, len(pageOrders))
+		orderUserMap := make(map[uint]uint, len(pageOrders))
+		for _, o := range pageOrders {
+			orderIDs = append(orderIDs, o.ID)
+			orderUserMap[o.ID] = o.UserID
+		}
+		type orderCommAgg struct {
+			OrderID         uint            `gorm:"column:order_id"`
+			TotalCommission decimal.Decimal `gorm:"column:total_commission"`
+		}
+		var orderComms []orderCommAgg
+		if err := r.db.Table("affiliate_commissions").
+			Select("order_id, COALESCE(SUM(CASE WHEN commission_amount > deferred_refund_deduct THEN commission_amount - deferred_refund_deduct ELSE 0 END), 0) AS total_commission").
+			Where("order_id IN ? AND affiliate_profile_id = ? AND status <> ? AND deleted_at IS NULL",
+				orderIDs, filter.AffiliateProfileID, constants.AffiliateCommissionStatusRejected).
+			Group("order_id").
+			Scan(&orderComms).Error; err != nil {
+			return nil, 0, err
+		}
+		for _, oc := range orderComms {
+			uid := orderUserMap[oc.OrderID]
+			agg := contribMap[uid]
+			agg.ValidOrderCount++
+			agg.TotalCommission = agg.TotalCommission.Add(oc.TotalCommission)
+			contribMap[uid] = agg
+		}
+	}
+
+	rows := make([]affiliatecontract.ReferralRow, 0, len(refs))
+	for _, ref := range refs {
+		u := userMap[ref.ReferredUserID]
+		c := contribMap[ref.ReferredUserID]
+		rows = append(rows, affiliatecontract.ReferralRow{
+			Referral:        ref,
+			UserEmail:       u.Email,
+			UserDisplayName: u.DisplayName,
+			ValidOrderCount: c.ValidOrderCount,
+			TotalCommission: c.TotalCommission.Round(2),
+		})
+	}
+	return rows, total, nil
 }
 
 func applyPagination(query *gorm.DB, page, pageSize int) *gorm.DB {

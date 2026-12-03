@@ -81,6 +81,7 @@ func BuiltinRoleSeeds() []RoleSeed {
 				{Object: "/admin/media/:id", Action: "DELETE"},
 				{Object: "/admin/media", Action: "GET"},
 				{Object: "/admin/affiliates/users", Action: "GET"},
+				{Object: "/admin/affiliates/users/:id/referrals", Action: "GET"},
 				{Object: "/admin/affiliates/users/:id/status", Action: "PATCH"},
 				{Object: "/admin/affiliates/users/batch-status", Action: "PATCH"},
 				// 会员等级管理
@@ -137,6 +138,8 @@ func BuiltinRoleSeeds() []RoleSeed {
 				{Object: "/admin/users/:id/wallet", Action: "GET"},
 				{Object: "/admin/users/:id/wallet/transactions", Action: "GET"},
 				{Object: "/admin/users/:id/member-level", Action: "PUT"},
+				{Object: "/admin/users/:id/affiliate-referrer", Action: "GET"},
+				{Object: "/admin/users/:id/affiliate-referrer", Action: "PUT"},
 				{Object: "/admin/users/:id/oauth/telegram", Action: "DELETE"},
 				{Object: "/admin/users/:id/oauth/google", Action: "DELETE"},
 				{Object: "/admin/users/:id/2fa", Action: "DELETE"}, // 客服协助用户重置丢失 TOTP+恢复码 的 2FA
@@ -266,6 +269,7 @@ func BuiltinRoleSeeds() []RoleSeed {
 				{Object: "/admin/order-refunds/:id", Action: "GET"},
 				{Object: "/admin/order-refunds/:id/payment-fee", Action: "PATCH"},
 				{Object: "/admin/affiliates/users", Action: "GET"},
+				{Object: "/admin/affiliates/users/:id/referrals", Action: "GET"},
 				{Object: "/admin/affiliates/users/:id/config", Action: "PATCH"},
 				{Object: "/admin/affiliates/users/batch-config", Action: "PATCH"},
 				{Object: "/admin/affiliates/commissions", Action: "GET"},

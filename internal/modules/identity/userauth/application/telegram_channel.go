@@ -20,7 +20,9 @@ type TelegramChannelIdentityInput struct {
 	LastName      string
 	AvatarURL     string
 	// InviteCode 邀请注册模式下 Bot 新用户建号所需的邀请码。
-	InviteCode string
+	InviteCode          string
+	AffiliateCode       string
+	AffiliateVisitorKey string
 }
 
 // BindTelegramChannelByEmailCodeInput Telegram 渠道邮箱验证码绑定输入
@@ -45,7 +47,14 @@ func (s *Service) ProvisionTelegramChannelIdentity(input TelegramChannelIdentity
 	if err != nil {
 		return nil, nil, false, err
 	}
-	return s.provisionTelegramChannelIdentity(verified, input.InviteCode)
+	visitorKey := strings.TrimSpace(input.AffiliateVisitorKey)
+	if visitorKey == "" {
+		visitorKey = verified.ProviderUserID
+	}
+	return s.provisionTelegramChannelIdentity(verified, input.InviteCode, AffiliateBindContext{
+		Code:       strings.TrimSpace(input.AffiliateCode),
+		VisitorKey: visitorKey,
+	})
 }
 
 // BindTelegramChannelByEmailCode 使用邮箱验证码绑定 Telegram 渠道身份到既有账号
@@ -109,7 +118,7 @@ func (s *Service) resolveTelegramChannelIdentity(verified *telegramauthapp.Ident
 	return user, identity, nil
 }
 
-func (s *Service) provisionTelegramChannelIdentity(verified *telegramauthapp.IdentityVerified, inviteCode string) (*userdomain.User, *externalidentitydomain.Identity, bool, error) {
+func (s *Service) provisionTelegramChannelIdentity(verified *telegramauthapp.IdentityVerified, inviteCode string, aff AffiliateBindContext) (*userdomain.User, *externalidentitydomain.Identity, bool, error) {
 	if verified == nil {
 		return nil, nil, false, telegramauthapp.ErrTelegramAuthPayloadInvalid
 	}
@@ -131,7 +140,7 @@ func (s *Service) provisionTelegramChannelIdentity(verified *telegramauthapp.Ide
 	}
 	created := placeholderUser == nil
 
-	user, err = s.findOrCreateTelegramUser(verified, inviteCode)
+	user, err = s.findOrCreateTelegramUser(verified, inviteCode, aff)
 	if err != nil {
 		return nil, nil, false, err
 	}

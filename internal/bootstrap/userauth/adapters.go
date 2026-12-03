@@ -125,10 +125,20 @@ type userGoogleTransportAdapter struct {
 	auth *userauthapp.Service
 }
 
+func buildAffiliateBindContext(ctx context.Context) userauthapp.AffiliateBindContext {
+	attr := userauthtransport.AffiliateAttributionFromContext(ctx)
+	return userauthapp.AffiliateBindContext{
+		Code:       attr.Code,
+		VisitorKey: attr.VisitorKey,
+		ResellerID: resellercontract.RequestResellerID(ctx),
+	}
+}
+
 func (a userGoogleTransportAdapter) LoginWithGoogle(ctx context.Context, credential string) (*userauthtransport.AuthLoginResult, error) {
 	result, err := a.auth.LoginWithGoogle(userauthapp.LoginWithGoogleInput{
 		Credential: credential,
 		Context:    ctx,
+		Affiliate:  buildAffiliateBindContext(ctx),
 	})
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
@@ -167,7 +177,7 @@ func (a userGoogleTransportAdapter) CreateGoogleRedirectIntent(
 	tenant userauthtransport.GoogleRedirectTenant,
 ) (string, error) {
 	state, err := a.auth.CreateGoogleRedirectIntent(
-		ctx,
+		userauthapp.WithAffiliateBindContext(ctx, buildAffiliateBindContext(ctx)),
 		flow,
 		userID,
 		toGoogleRedirectApplicationTenant(tenant),
@@ -204,7 +214,7 @@ func (a userGoogleTransportAdapter) ExchangeGoogleRedirectLogin(
 	tenant userauthtransport.GoogleRedirectTenant,
 ) (*userauthtransport.AuthLoginResult, error) {
 	result, err := a.auth.ExchangeGoogleRedirectLogin(
-		ctx,
+		userauthapp.WithAffiliateBindContext(ctx, buildAffiliateBindContext(ctx)),
 		handle,
 		toGoogleRedirectApplicationTenant(tenant),
 	)
@@ -282,7 +292,7 @@ type userInviteTransportAdapter struct {
 }
 
 func (a userInviteTransportAdapter) CompleteInviteRegistration(ctx context.Context, ticket, inviteCode string) (*userauthtransport.AuthLoginResult, error) {
-	res, err := a.auth.CompleteInviteRegistration(ctx, ticket, inviteCode)
+	res, err := a.auth.CompleteInviteRegistration(userauthapp.WithAffiliateBindContext(ctx, buildAffiliateBindContext(ctx)), ticket, inviteCode)
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
 	}
@@ -303,8 +313,9 @@ func (a userTelegramTransportAdapter) toServicePayload(payload userauthtransport
 
 func (a userTelegramTransportAdapter) LoginWithTelegram(ctx context.Context, payload userauthtransport.TelegramAuthPayload) (*userauthtransport.AuthLoginResult, error) {
 	res, err := a.auth.LoginWithTelegram(userauthapp.LoginWithTelegramInput{
-		Payload: a.toServicePayload(payload),
-		Context: ctx,
+		Payload:   a.toServicePayload(payload),
+		Context:   ctx,
+		Affiliate: buildAffiliateBindContext(ctx),
 	})
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
@@ -314,8 +325,9 @@ func (a userTelegramTransportAdapter) LoginWithTelegram(ctx context.Context, pay
 
 func (a userTelegramTransportAdapter) LoginWithTelegramMiniApp(ctx context.Context, initData string) (*userauthtransport.AuthLoginResult, error) {
 	res, err := a.auth.LoginWithTelegramMiniApp(userauthapp.LoginWithTelegramMiniAppInput{
-		InitData: initData,
-		Context:  ctx,
+		InitData:  initData,
+		Context:   ctx,
+		Affiliate: buildAffiliateBindContext(ctx),
 	})
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
@@ -366,18 +378,20 @@ type userTelegramOIDCTransportAdapter struct {
 
 func (a userTelegramOIDCTransportAdapter) StartTelegramOIDC(ctx context.Context, intent string, userID uint) (string, error) {
 	authURL, err := a.auth.StartTelegramOIDC(userauthapp.StartTelegramOIDCInput{
-		Intent:  intent,
-		UserID:  userID,
-		Context: ctx,
+		Intent:    intent,
+		UserID:    userID,
+		Context:   ctx,
+		Affiliate: buildAffiliateBindContext(ctx),
 	})
 	return authURL, mapUserAuthTransportError(err)
 }
 
 func (a userTelegramOIDCTransportAdapter) LoginWithTelegramOIDC(ctx context.Context, code, state string) (*userauthtransport.AuthLoginResult, error) {
 	res, err := a.auth.LoginWithTelegramOIDC(userauthapp.LoginWithTelegramOIDCInput{
-		Code:    code,
-		State:   state,
-		Context: ctx,
+		Code:      code,
+		State:     state,
+		Context:   ctx,
+		Affiliate: buildAffiliateBindContext(ctx),
 	})
 	if err != nil {
 		return nil, mapUserAuthTransportError(err)
@@ -410,7 +424,7 @@ func (a userLoginTransportAdapter) GetEmailVerificationEnabled(defaultValue bool
 }
 
 func (a userLoginTransportAdapter) Register(ctx context.Context, email, password, code, inviteCode string, agreementAccepted, emailVerificationEnabled bool) (*userdomain.User, string, time.Time, error) {
-	user, token, expiresAt, err := a.auth.Register(email, password, code, inviteCode, agreementAccepted, emailVerificationEnabled)
+	user, token, expiresAt, err := a.auth.RegisterWithAffiliate(email, password, code, inviteCode, agreementAccepted, emailVerificationEnabled, buildAffiliateBindContext(ctx))
 	if err != nil {
 		return user, token, expiresAt, mapUserAuthTransportError(err)
 	}

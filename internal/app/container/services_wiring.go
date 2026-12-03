@@ -194,6 +194,7 @@ func formatManualFulfillmentSettlementMessage(prev string) string {
 // wireServiceDependencies 收口构造后才能建立的双向或延迟依赖。
 func (c *Container) wireServiceDependencies() {
 	c.UserAuthService.SetMemberLevelService(c.MemberLevelService)
+	c.UserAuthService.SetAffiliateReferralBinder(c.AffiliateService)
 	c.OrderRefundService.SetResellerAccounting(c.ResellerAccountingLedger)
 	if c.OrderRefundService != nil && c.StaticIPService != nil {
 		c.OrderRefundService.SetStaticIPRevoker(c.StaticIPService)

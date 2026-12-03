@@ -9,7 +9,147 @@ import (
 	"github.com/dujiao-next/internal/constants"
 )
 
-// ResolveOrderAffiliateSnapshot 解析下单归因快照（最近30天最后一次有效点击优先）
+// BindReferralOnRegister binds a newly registered user to a promoter (30d visitor click first, self-referral stops without fallback, then explicit code).
+func (s *Service) BindReferralOnRegister(userID uint, rawCode, rawVisitorKey string) error {
+	if userID == 0 || s.repo == nil {
+		return nil
+	}
+	setting, err := s.settings.GetAffiliateSetting()
+	if err != nil {
+		return err
+	}
+	if !setting.Enabled {
+		return nil
+	}
+	existing, err := s.repo.GetReferralByReferredUserID(userID)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		return nil
+	}
+
+	visitorKey := strings.TrimSpace(rawVisitorKey)
+	code := affiliatedomain.NormalizeCode(rawCode)
+
+	var profile *affiliatedomain.Profile
+	if visitorKey != "" {
+		clicked, err := s.repo.GetLatestActiveProfileByVisitorKey(visitorKey, time.Now().Add(-affiliateAttributionWindow))
+		if err != nil {
+			return err
+		}
+		if clicked != nil {
+			if clicked.UserID == userID {
+				return nil
+			}
+			profile = clicked
+		}
+	}
+	if profile == nil && code != "" {
+		byCode, err := s.repo.GetProfileByCode(code)
+		if err != nil {
+			return err
+		}
+		if byCode != nil && strings.TrimSpace(byCode.Status) == constants.AffiliateProfileStatusActive && byCode.UserID != userID {
+			profile = byCode
+		}
+	}
+	if profile == nil {
+		return nil
+	}
+
+	_, err = s.repo.CreateReferralIfAbsent(&affiliatedomain.Referral{
+		AffiliateProfileID: profile.ID,
+		ReferredUserID:     userID,
+		AffiliateCode:      profile.AffiliateCode,
+		Source:             affiliatedomain.ReferralSourceRegister,
+		CreatedAt:          time.Now(),
+	})
+	return err
+}
+
+// GetAdminUserReferrer returns a user's current affiliate referrer binding, or nil if unbound.
+func (s *Service) GetAdminUserReferrer(userID uint) (*AdminUserReferrer, error) {
+	if userID == 0 || s.repo == nil || s.userRepo == nil {
+		return nil, ErrNotFound
+	}
+	user, err := s.userRepo.GetByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, ErrNotFound
+	}
+	ref, err := s.repo.GetReferralByReferredUserID(userID)
+	if err != nil || ref == nil {
+		return nil, err
+	}
+	profile, err := s.repo.GetProfileByID(ref.AffiliateProfileID)
+	if err != nil {
+		return nil, err
+	}
+	result := &AdminUserReferrer{
+		UserID:             userID,
+		AffiliateProfileID: ref.AffiliateProfileID,
+		AffiliateCode:      ref.AffiliateCode,
+		Source:             ref.Source,
+		CreatedAt:          ref.CreatedAt,
+	}
+	if profile != nil {
+		result.ReferrerUserID = profile.UserID
+		result.ReferrerEmail = profile.User.Email
+		result.ReferrerDisplayName = profile.User.DisplayName
+		result.ReferrerStatus = profile.Status
+		if profile.AffiliateCode != "" {
+			result.AffiliateCode = profile.AffiliateCode
+		}
+	}
+	return result, nil
+}
+
+// SetAdminUserReferrer binds a user to a promoter by affiliate code, or hard-deletes the binding when code is empty.
+func (s *Service) SetAdminUserReferrer(userID uint, rawCode string) (*AdminUserReferrer, error) {
+	if userID == 0 || s.repo == nil || s.userRepo == nil {
+		return nil, ErrNotFound
+	}
+	user, err := s.userRepo.GetByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, ErrNotFound
+	}
+	code := affiliatedomain.NormalizeCode(rawCode)
+	if code == "" {
+		if err := s.repo.DeleteReferralByReferredUserID(userID); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	profile, err := s.repo.GetProfileByCode(code)
+	if err != nil {
+		return nil, err
+	}
+	if profile == nil || strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
+		return nil, ErrCodeInvalid
+	}
+	if profile.UserID == userID {
+		return nil, ErrSelfReferralForbidden
+	}
+	ref := &affiliatedomain.Referral{
+		AffiliateProfileID: profile.ID,
+		ReferredUserID:     userID,
+		AffiliateCode:      profile.AffiliateCode,
+		Source:             affiliatedomain.ReferralSourceAdminBind,
+		CreatedAt:          time.Now(),
+	}
+	if err := s.repo.UpsertReferral(ref); err != nil {
+		return nil, err
+	}
+	return s.GetAdminUserReferrer(userID)
+}
+
+// ResolveOrderAffiliateSnapshot 解析下单归因快照（正式绑定永久锁客优先，其次最近30天有效点击与显式推广码）
 func (s *Service) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey, guestEmail string) (*uint, string, error) {
 	code := affiliatedomain.NormalizeCode(rawCode)
 	visitorKey := strings.TrimSpace(rawVisitorKey)
@@ -24,6 +164,23 @@ func (s *Service) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitor
 	}
 	if !setting.Enabled {
 		return nil, "", nil
+	}
+
+	if userID > 0 {
+		ref, err := s.repo.GetReferralByReferredUserID(userID)
+		if err != nil {
+			return nil, "", err
+		}
+		if ref != nil && (ref.Source == affiliatedomain.ReferralSourceRegister || ref.Source == affiliatedomain.ReferralSourceAdminBind) {
+			profile, err := s.repo.GetProfileByID(ref.AffiliateProfileID)
+			if err != nil {
+				return nil, "", err
+			}
+			if profile != nil && strings.TrimSpace(profile.Status) == constants.AffiliateProfileStatusActive && profile.UserID != userID {
+				profileID := profile.ID
+				return &profileID, profile.AffiliateCode, nil
+			}
+		}
 	}
 
 	if visitorKey != "" {

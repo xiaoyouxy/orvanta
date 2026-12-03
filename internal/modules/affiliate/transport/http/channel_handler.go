@@ -189,6 +189,7 @@ func (h *ChannelHandler) GetAffiliateDashboard(c *gin.Context) {
 		"promotion_path":              dashboard.PromotionPath,
 		"click_count":                 dashboard.ClickCount,
 		"valid_order_count":           dashboard.ValidOrderCount,
+		"referral_count":              dashboard.ReferralCount,
 		"conversion_rate":             dashboard.ConversionRate,
 		"pending_commission":          dashboard.PendingCommission,
 		"available_commission":        dashboard.AvailableCommission,
@@ -230,6 +231,30 @@ func (h *ChannelHandler) GetProductRates(c *gin.Context) {
 		return
 	}
 	channelresponse.Success(c, data)
+}
+
+// ListAffiliateReferrals GET /api/v1/channel/affiliate/referrals
+func (h *ChannelHandler) ListAffiliateReferrals(c *gin.Context) {
+	userID, channelUserID, ok := h.resolveChannelAffiliateUserID(c)
+	if !ok {
+		return
+	}
+	page, pageSize := ginutil.ParsePagination(c)
+	status := strings.TrimSpace(c.Query("status"))
+
+	rows, total, err := h.affiliate.ListUserReferrals(userID, page, pageSize, status)
+	if err != nil {
+		ginutil.RequestLog(c).Errorw("channel_affiliate_referrals_failed", "user_id", userID, "channel_user_id", channelUserID, "error", err)
+		channelresponse.Error(c, http.StatusInternalServerError, response.CodeInternal, "affiliate_referrals_failed", "error.user_fetch_failed", err)
+		return
+	}
+	channelresponse.Success(c, gin.H{
+		"items":       rows,
+		"page":        page,
+		"page_size":   pageSize,
+		"total":       total,
+		"total_pages": (total + int64(pageSize) - 1) / int64(pageSize),
+	})
 }
 
 // ListAffiliateCommissions GET /api/v1/channel/affiliate/commissions

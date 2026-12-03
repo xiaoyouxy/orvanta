@@ -49,12 +49,46 @@ type GoogleRedirectStore interface {
 	TakeHandoff(ctx context.Context, handle string) (*GoogleRedirectHandoff, error)
 }
 
+// AffiliateBindContext carries optional affiliate attribution and tenant context for newly registered users.
+type AffiliateBindContext struct {
+	Code       string `json:"code,omitempty"`
+	VisitorKey string `json:"visitor_key,omitempty"`
+	ResellerID uint   `json:"reseller_id,omitempty"`
+}
+
+// AffiliateReferralBinder binds a newly created user to an affiliate promoter.
+type AffiliateReferralBinder interface {
+	BindReferralOnRegister(userID uint, rawCode, rawVisitorKey string) error
+}
+
+type affiliateBindContextKey struct{}
+
+// WithAffiliateBindContext attaches affiliate bind context onto ctx.
+func WithAffiliateBindContext(ctx context.Context, aff AffiliateBindContext) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, affiliateBindContextKey{}, aff)
+}
+
+// AffiliateBindContextFromContext extracts affiliate bind context from ctx.
+func AffiliateBindContextFromContext(ctx context.Context) AffiliateBindContext {
+	if ctx == nil {
+		return AffiliateBindContext{}
+	}
+	if aff, ok := ctx.Value(affiliateBindContextKey{}).(AffiliateBindContext); ok {
+		return aff
+	}
+	return AffiliateBindContext{}
+}
+
 // GoogleRedirectHandoff stores verified claims only. Raw Google credentials
 // must never cross this application boundary into the redirect state store.
 type GoogleRedirectHandoff struct {
 	Flow      string
 	UserID    uint
 	Tenant    GoogleRedirectTenant
+	Affiliate AffiliateBindContext
 	Identity  googleauthapp.VerifiedIdentity
 	CreatedAt time.Time
 }

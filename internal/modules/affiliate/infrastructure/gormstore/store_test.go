@@ -285,3 +285,69 @@ func TestStoreProfileConfigTriStateAndActiveUsage(t *testing.T) {
 		t.Fatalf("expected active usage 30.00, got %s", usage.StringFixed(2))
 	}
 }
+
+func TestStoreReferralCRUDAndScopedList(t *testing.T) {
+	store, db := openTestStore(t)
+	if err := db.AutoMigrate(&affiliatedomain.Referral{}); err != nil {
+		t.Fatalf("migrate referral: %v", err)
+	}
+	uP1 := userdomain.User{Email: "p1@example.com", PasswordHash: "x", Status: constants.UserStatusActive}
+	uP2 := userdomain.User{Email: "p2@example.com", PasswordHash: "x", Status: constants.UserStatusActive}
+	uC1 := userdomain.User{Email: "cust1@example.com", PasswordHash: "x", DisplayName: "Cust One", Status: constants.UserStatusActive}
+	uC2 := userdomain.User{Email: "cust2@example.com", PasswordHash: "x", DisplayName: "Cust Two", Status: constants.UserStatusActive}
+	for _, u := range []*userdomain.User{&uP1, &uP2, &uC1, &uC2} {
+		_ = db.Create(u).Error
+	}
+	p1 := createTestProfile(t, store, uP1.ID, "REFP1")
+	p2 := createTestProfile(t, store, uP2.ID, "REFP2")
+
+	inserted, err := store.CreateReferralIfAbsent(&affiliatedomain.Referral{
+		AffiliateProfileID: p1.ID, ReferredUserID: uC1.ID, AffiliateCode: p1.AffiliateCode, Source: affiliatedomain.ReferralSourceRegister, CreatedAt: time.Now().Add(-time.Hour),
+	})
+	if err != nil || !inserted {
+		t.Fatalf("first insert failed: inserted=%v err=%v", inserted, err)
+	}
+	inserted2, err := store.CreateReferralIfAbsent(&affiliatedomain.Referral{
+		AffiliateProfileID: p2.ID, ReferredUserID: uC1.ID, AffiliateCode: p2.AffiliateCode, Source: affiliatedomain.ReferralSourceRegister, CreatedAt: time.Now(),
+	})
+	if err != nil || inserted2 {
+		t.Fatalf("duplicate insert must be no-op: inserted=%v err=%v", inserted2, err)
+	}
+	_, _ = store.CreateReferralIfAbsent(&affiliatedomain.Referral{
+		AffiliateProfileID: p1.ID, ReferredUserID: uC2.ID, AffiliateCode: p1.AffiliateCode, Source: affiliatedomain.ReferralSourceRegister, CreatedAt: time.Now(),
+	})
+
+	o1 := orderdomain.Order{OrderNo: "REF-O1", UserID: uC1.ID, Status: constants.OrderStatusPaid, Currency: "CNY", AffiliateProfileID: &p1.ID}
+	o2 := orderdomain.Order{OrderNo: "REF-O2", UserID: uC1.ID, Status: constants.OrderStatusPaid, Currency: "CNY", AffiliateProfileID: &p2.ID}
+	_ = db.Create(&o1).Error
+	_ = db.Create(&o2).Error
+	_ = store.CreateCommission(&affiliatedomain.Commission{AffiliateProfileID: p1.ID, OrderID: o1.ID, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(12)), Status: constants.AffiliateCommissionStatusAvailable})
+	_ = store.CreateCommission(&affiliatedomain.Commission{AffiliateProfileID: p2.ID, OrderID: o2.ID, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(99)), Status: constants.AffiliateCommissionStatusAvailable})
+
+	allRows, totalAll, err := store.ListReferralsByProfile(affiliatecontract.ReferralListFilter{AffiliateProfileID: p1.ID, Page: 1, PageSize: 20})
+	if err != nil || totalAll != 2 || len(allRows) != 2 {
+		t.Fatalf("list all: total=%d rows=%d err=%v", totalAll, len(allRows), err)
+	}
+	convRows, totalConv, err := store.ListReferralsByProfile(affiliatecontract.ReferralListFilter{AffiliateProfileID: p1.ID, Status: "converted", Page: 1, PageSize: 20})
+	if err != nil || totalConv != 1 || len(convRows) != 1 || convRows[0].ValidOrderCount != 1 || convRows[0].TotalCommission.StringFixed(2) != "12.00" {
+		t.Fatalf("list converted must isolate p1 commission=12.00: total=%d rows=%+v err=%v", totalConv, convRows, err)
+	}
+	unconvRows, totalUnconv, err := store.ListReferralsByProfile(affiliatecontract.ReferralListFilter{AffiliateProfileID: p1.ID, Status: "unconverted", Page: 1, PageSize: 20})
+	if err != nil || totalUnconv != 1 || len(unconvRows) != 1 || unconvRows[0].Referral.ReferredUserID != uC2.ID {
+		t.Fatalf("list unconverted: total=%d rows=%+v err=%v", totalUnconv, unconvRows, err)
+	}
+
+	if err := store.UpsertReferral(&affiliatedomain.Referral{AffiliateProfileID: p2.ID, ReferredUserID: uC2.ID, AffiliateCode: p2.AffiliateCode, Source: affiliatedomain.ReferralSourceAdminBind, CreatedAt: time.Now()}); err != nil {
+		t.Fatalf("UpsertReferral: %v", err)
+	}
+	gotRef, _ := store.GetReferralByReferredUserID(uC2.ID)
+	if gotRef == nil || gotRef.AffiliateProfileID != p2.ID || gotRef.Source != affiliatedomain.ReferralSourceAdminBind {
+		t.Fatalf("unexpected ref after upsert: %+v", gotRef)
+	}
+	if err := store.DeleteReferralByReferredUserID(uC2.ID); err != nil {
+		t.Fatalf("DeleteReferralByReferredUserID: %v", err)
+	}
+	if gone, _ := store.GetReferralByReferredUserID(uC2.ID); gone != nil {
+		t.Fatalf("expected hard-deleted referral to be nil, got %+v", gone)
+	}
+}

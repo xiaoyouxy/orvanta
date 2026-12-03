@@ -38,9 +38,10 @@ const (
 )
 
 type telegramOIDCState struct {
-	CodeVerifier string `json:"v"`
-	Intent       string `json:"i"`
-	UserID       uint   `json:"u"`
+	CodeVerifier string            `json:"v"`
+	Intent       string            `json:"i"`
+	UserID       uint              `json:"u"`
+	Extra        map[string]string `json:"x,omitempty"`
 }
 
 func base64URLNoPad(b []byte) string {
@@ -71,6 +72,11 @@ func newOIDCState() (string, error) {
 
 // StartOIDCLogin 生成授权 URL 并把 PKCE/state 存入缓存
 func (s *Service) StartOIDCLogin(ctx context.Context, intent string, userID uint) (string, error) {
+	return s.StartOIDCLoginWithExtra(ctx, intent, userID, nil)
+}
+
+// StartOIDCLoginWithExtra generates an OIDC auth URL while storing optional state metadata.
+func (s *Service) StartOIDCLoginWithExtra(ctx context.Context, intent string, userID uint, extra map[string]string) (string, error) {
 	if s == nil {
 		return "", ErrTelegramAuthConfigInvalid
 	}
@@ -103,7 +109,7 @@ func (s *Service) StartOIDCLogin(ctx context.Context, intent string, userID uint
 	if err != nil {
 		return "", err
 	}
-	rec, err := json.Marshal(telegramOIDCState{CodeVerifier: verifier, Intent: intent, UserID: userID})
+	rec, err := json.Marshal(telegramOIDCState{CodeVerifier: verifier, Intent: intent, UserID: userID, Extra: extra})
 	if err != nil {
 		return "", err
 	}
@@ -233,8 +239,14 @@ type telegramOIDCIDClaims struct {
 
 // CompleteOIDCLogin exchanges a code and returns a verified identity.
 func (s *Service) CompleteOIDCLogin(ctx context.Context, code, state string) (*IdentityVerified, string, uint, error) {
+	verified, intent, userID, _, err := s.CompleteOIDCLoginWithExtra(ctx, code, state)
+	return verified, intent, userID, err
+}
+
+// CompleteOIDCLoginWithExtra exchanges a code and returns the verified identity alongside stored state metadata.
+func (s *Service) CompleteOIDCLoginWithExtra(ctx context.Context, code, state string) (*IdentityVerified, string, uint, map[string]string, error) {
 	if s == nil {
-		return nil, "", 0, ErrTelegramAuthConfigInvalid
+		return nil, "", 0, nil, ErrTelegramAuthConfigInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -242,33 +254,33 @@ func (s *Service) CompleteOIDCLogin(ctx context.Context, code, state string) (*I
 	code = strings.TrimSpace(code)
 	state = strings.TrimSpace(state)
 	if code == "" || state == "" {
-		return nil, "", 0, ErrTelegramAuthPayloadInvalid
+		return nil, "", 0, nil, ErrTelegramAuthPayloadInvalid
 	}
 	cfg, mode := s.currentLoginMode()
 	if mode == settingssecurity.TelegramLoginModeDisabled {
-		return nil, "", 0, ErrTelegramAuthDisabled
+		return nil, "", 0, nil, ErrTelegramAuthDisabled
 	}
 	if mode != settingssecurity.TelegramLoginModeOIDC {
-		return nil, "", 0, ErrTelegramAuthConfigInvalid
+		return nil, "", 0, nil, ErrTelegramAuthConfigInvalid
 	}
 	clientID := settingssecurity.TelegramBotIDFromToken(cfg.BotToken)
 	if clientID == "" {
-		return nil, "", 0, ErrTelegramAuthConfigInvalid
+		return nil, "", 0, nil, ErrTelegramAuthConfigInvalid
 	}
 	if s.oidcStateTake == nil {
-		return nil, "", 0, ErrTelegramAuthConfigInvalid
+		return nil, "", 0, nil, ErrTelegramAuthConfigInvalid
 	}
 
 	rawState, ok, err := s.oidcStateTake(ctx, telegramOIDCStatePrefix+state)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, "", 0, nil, err
 	}
 	if !ok || rawState == "" {
-		return nil, "", 0, ErrTelegramOIDCStateInvalid
+		return nil, "", 0, nil, ErrTelegramOIDCStateInvalid
 	}
 	var st telegramOIDCState
 	if err := json.Unmarshal([]byte(rawState), &st); err != nil || st.CodeVerifier == "" {
-		return nil, "", 0, ErrTelegramOIDCStateInvalid
+		return nil, "", 0, nil, ErrTelegramOIDCStateInvalid
 	}
 
 	form := url.Values{}
@@ -279,22 +291,22 @@ func (s *Service) CompleteOIDCLogin(ctx context.Context, code, state string) (*I
 	form.Set("code_verifier", st.CodeVerifier)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.oidcTokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, "", 0, err
+		return nil, "", 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(clientID+":"+cfg.ClientSecret)))
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, "", 0, fmt.Errorf("%w: %v", ErrTelegramOIDCTokenExchange, err)
+		return nil, "", 0, nil, fmt.Errorf("%w: %v", ErrTelegramOIDCTokenExchange, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
-		return nil, "", 0, fmt.Errorf("%w: http %d", ErrTelegramOIDCTokenExchange, resp.StatusCode)
+		return nil, "", 0, nil, fmt.Errorf("%w: http %d", ErrTelegramOIDCTokenExchange, resp.StatusCode)
 	}
 	var tokResp telegramOIDCTokenResponse
 	if err := json.Unmarshal(body, &tokResp); err != nil || strings.TrimSpace(tokResp.IDToken) == "" {
-		return nil, "", 0, ErrTelegramOIDCTokenExchange
+		return nil, "", 0, nil, ErrTelegramOIDCTokenExchange
 	}
 
 	var claims telegramOIDCIDClaims
@@ -304,12 +316,12 @@ func (s *Service) CompleteOIDCLogin(ctx context.Context, code, state string) (*I
 		return s.jwksKey(ctx, kid)
 	})
 	if err != nil {
-		return nil, "", 0, fmt.Errorf("%w: %v", ErrTelegramOIDCIDTokenInvalid, err)
+		return nil, "", 0, nil, fmt.Errorf("%w: %v", ErrTelegramOIDCIDTokenInvalid, err)
 	}
 
 	providerUserID, idNum, err := telegramOIDCProviderUserID(claims)
 	if err != nil {
-		return nil, "", 0, ErrTelegramOIDCIDTokenInvalid
+		return nil, "", 0, nil, ErrTelegramOIDCIDTokenInvalid
 	}
 	subject := strings.TrimSpace(claims.Subject)
 	var providerUserIDAliases []string
@@ -324,7 +336,7 @@ func (s *Service) CompleteOIDCLogin(ctx context.Context, code, state string) (*I
 
 	fp := sha256.Sum256([]byte(tokResp.IDToken))
 	if err := s.markTelegramReplay(ctx, idNum, hex.EncodeToString(fp[:8]), cfg.ReplayTTLSeconds); err != nil {
-		return nil, "", 0, err
+		return nil, "", 0, nil, err
 	}
 
 	return &IdentityVerified{
@@ -336,7 +348,7 @@ func (s *Service) CompleteOIDCLogin(ctx context.Context, code, state string) (*I
 		FirstName:             firstName,
 		LastName:              lastName,
 		AuthAt:                authAt,
-	}, st.Intent, st.UserID, nil
+	}, st.Intent, st.UserID, st.Extra, nil
 }
 
 // telegramOIDCProviderUserID 从 Telegram OIDC claims 中提取标准 Telegram 数字用户 ID。
