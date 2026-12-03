@@ -115,6 +115,18 @@ func EncodeAffiliateSetting(setting AffiliateSetting) jsonmap.JSON {
 	}
 }
 
+// EncodePublicAffiliateSetting 仅导出允许暴露给公开配置接口的返利字段白名单。
+func EncodePublicAffiliateSetting(setting AffiliateSetting) jsonmap.JSON {
+	normalized := NormalizeAffiliateSetting(setting)
+	return jsonmap.JSON{
+		"enabled":             normalized.Enabled,
+		"commission_rate":     normalized.CommissionRate,
+		"confirm_days":        normalized.ConfirmDays,
+		"min_withdraw_amount": normalized.MinWithdrawAmount,
+		"withdraw_channels":   settingsvalue.CloneStringSlice(normalized.WithdrawChannels),
+	}
+}
+
 // NormalizeAffiliateSettingJSON 是 Registry 使用的原始 JSON 写入策略。
 func NormalizeAffiliateSettingJSON(raw jsonmap.JSON) jsonmap.JSON {
 	return EncodeAffiliateSetting(DecodeAffiliateSetting(raw, DefaultAffiliateSetting()))

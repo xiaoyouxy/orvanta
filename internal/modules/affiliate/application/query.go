@@ -21,6 +21,7 @@ func (s *Service) GetUserDashboard(userID uint) (Dashboard, error) {
 		AvailableCommission:   money.FromDecimal(decimal.Zero),
 		WithdrawingCommission: money.FromDecimal(decimal.Zero),
 		WithdrawnCommission:   money.FromDecimal(decimal.Zero),
+		UsedCommissionQuota:   money.FromDecimal(decimal.Zero),
 	}
 	if userID == 0 || s.repo == nil {
 		return dashboard, nil
@@ -48,6 +49,10 @@ func (s *Service) GetUserDashboard(userID uint) (Dashboard, error) {
 	dashboard.AvailableCommission = stats.AvailableCommission
 	dashboard.WithdrawingCommission = stats.WithdrawingCommission
 	dashboard.WithdrawnCommission = stats.WithdrawnCommission
+	dashboard.CommissionRatePercent = profile.CommissionRatePercent
+	dashboard.CommissionCapAmount = profile.CommissionCapAmount
+	dashboard.OrderCommissionCapAmount = profile.OrderCommissionCapAmount
+	dashboard.UsedCommissionQuota = stats.UsedCommissionQuota
 	return dashboard, nil
 }
 
@@ -84,7 +89,7 @@ func (s *Service) GetProductRates(userID, productID uint) (ProductRates, error) 
 	product := products[0]
 	globalRate := decimal.NewFromFloat(setting.CommissionRate).Round(2)
 
-	productRate := ResolveAffiliateRate(nil, product.AffiliateRatePercent, globalRate)
+	productRate, _ := ResolveAffiliateRateWithSource(nil, product.AffiliateRatePercent, profile.CommissionRatePercent, globalRate)
 	result.RatePercent = money.FromDecimal(productRate)
 	if s.skuRepo == nil {
 		return result, nil
@@ -94,7 +99,7 @@ func (s *Service) GetProductRates(userID, productID uint) (ProductRates, error) 
 		return result, err
 	}
 	for _, sku := range skus {
-		rate := ResolveAffiliateRate(sku.AffiliateRatePercent, product.AffiliateRatePercent, globalRate)
+		rate, _ := ResolveAffiliateRateWithSource(sku.AffiliateRatePercent, product.AffiliateRatePercent, profile.CommissionRatePercent, globalRate)
 		result.SKUs = append(result.SKUs, SKURate{SKUID: sku.ID, RatePercent: money.FromDecimal(rate)})
 	}
 	return result, nil
@@ -178,6 +183,7 @@ func (s *Service) ListAdminUsers(filter AdminProfileListFilter) ([]AdminUserItem
 			AvailableCommission:   money.FromDecimal(agg.AvailableCommission.Round(2)),
 			WithdrawingCommission: money.FromDecimal(agg.WithdrawingCommission.Round(2)),
 			WithdrawnCommission:   money.FromDecimal(agg.WithdrawnCommission.Round(2)),
+			UsedCommissionQuota:   money.FromDecimal(agg.UsedCommissionQuota.Round(2)),
 		}
 		result = append(result, AdminUserItem{
 			Profile: row,
@@ -241,6 +247,7 @@ func (s *Service) buildProfileStats(profileID uint) (Stats, error) {
 		AvailableCommission:   money.FromDecimal(decimal.Zero),
 		WithdrawingCommission: money.FromDecimal(decimal.Zero),
 		WithdrawnCommission:   money.FromDecimal(decimal.Zero),
+		UsedCommissionQuota:   money.FromDecimal(decimal.Zero),
 	}
 	if profileID == 0 || s.repo == nil {
 		return stats, nil
@@ -257,6 +264,7 @@ func (s *Service) buildProfileStats(profileID uint) (Stats, error) {
 	stats.AvailableCommission = money.FromDecimal(agg.AvailableCommission.Round(2))
 	stats.WithdrawingCommission = money.FromDecimal(agg.WithdrawingCommission.Round(2))
 	stats.WithdrawnCommission = money.FromDecimal(agg.WithdrawnCommission.Round(2))
+	stats.UsedCommissionQuota = money.FromDecimal(agg.UsedCommissionQuota.Round(2))
 	return stats, nil
 }
 

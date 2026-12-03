@@ -152,10 +152,51 @@ func (s *Service) createCommissionInOrderTx(
 		return nil
 	}
 
-	calculation := calculateCommissionFromCatalog(order, setting.CommissionRate, productMap, skuMap)
+	if profile.CommissionCapAmount != nil {
+		lockedProfile, err := repoTx.GetProfileByIDForUpdate(profile.ID)
+		if err != nil {
+			return err
+		}
+		if lockedProfile == nil || strings.TrimSpace(lockedProfile.Status) != constants.AffiliateProfileStatusActive {
+			return nil
+		}
+		lockedProfile.User = profile.User
+		profile = lockedProfile
+	}
+
+	calculation := calculateCommissionFromCatalog(order, setting.CommissionRate, profile.CommissionRatePercent, productMap, skuMap)
 	if calculation.CommissionAmount.LessThanOrEqual(decimal.Zero) || calculation.Snapshot == nil {
 		return nil
 	}
+
+	cappedInitial := calculation.CommissionAmount
+	if profile.OrderCommissionCapAmount != nil {
+		orderCap := profile.OrderCommissionCapAmount.Decimal.Round(2)
+		if orderCap.GreaterThan(decimal.Zero) && cappedInitial.GreaterThan(orderCap) {
+			cappedInitial = orderCap
+		}
+	}
+	if profile.CommissionCapAmount != nil {
+		cumCap := profile.CommissionCapAmount.Decimal.Round(2)
+		if cumCap.LessThanOrEqual(decimal.Zero) {
+			return nil
+		}
+		usedTotal, err := repoTx.SumActiveCommissionUsageByProfile(profile.ID)
+		if err != nil {
+			return err
+		}
+		remainingQuota := cumCap.Sub(usedTotal).Round(2)
+		if remainingQuota.LessThanOrEqual(decimal.Zero) {
+			return nil
+		}
+		if cappedInitial.GreaterThan(remainingQuota) {
+			cappedInitial = remainingQuota
+		}
+	}
+	if cappedInitial.LessThanOrEqual(decimal.Zero) {
+		return nil
+	}
+	calculation.Snapshot.InitialCommission = money.FromDecimal(cappedInitial)
 
 	targetCommission := computeTargetCommission(calculation.Snapshot, order)
 	if targetCommission.LessThanOrEqual(decimal.Zero) {
@@ -163,8 +204,8 @@ func (s *Service) createCommissionInOrderTx(
 	}
 
 	baseAmount := calculation.BaseAmount
-	if targetCommission.LessThan(calculation.CommissionAmount) && calculation.CommissionAmount.GreaterThan(decimal.Zero) {
-		baseAmount = baseAmount.Mul(targetCommission).Div(calculation.CommissionAmount).Round(2)
+	if targetCommission.LessThan(cappedInitial) && cappedInitial.GreaterThan(decimal.Zero) {
+		baseAmount = baseAmount.Mul(targetCommission).Div(cappedInitial).Round(2)
 	}
 
 	paidAt := time.Now()
@@ -552,22 +593,31 @@ func resolveAffiliateProfileForOrderTx(repoTx affiliatecontract.Store, order *or
 }
 
 // ResolveAffiliateRate 按 SKU → 商品 → 全站 的优先级解析返利比例（百分比）。
-//
-// 任一层显式配置了比例即停止向上继承：0 表示该层级单独关闭返利，
-// 因此配置为 0 的 SKU 不会回退到商品或全站比例。
-// 结果被约束在 0-100 之间；返回 0 时调用方应视为该订单项不参与返利。
 func ResolveAffiliateRate(skuRate, productRate *money.Amount, globalRate decimal.Decimal) decimal.Decimal {
-	// 商品显式设为 0 表示整个商品不参与返利，SKU 上残留的比例不再生效。
+	rate, _ := ResolveAffiliateRateWithSource(skuRate, productRate, nil, globalRate)
+	return rate
+}
+
+// ResolveAffiliateRateWithSource resolves the effective commission rate and source.
+// Explicit 0% on product or SKU always disables commission; otherwise a configured
+// promoter exclusive rate overrides product/SKU/global rates (Plan A).
+func ResolveAffiliateRateWithSource(skuRate, productRate, profileRate *money.Amount, globalRate decimal.Decimal) (decimal.Decimal, string) {
 	if productRate != nil && clampAffiliateRate(productRate.Decimal).IsZero() {
-		return decimal.Zero
+		return decimal.Zero, "product"
+	}
+	if skuRate != nil && clampAffiliateRate(skuRate.Decimal).IsZero() {
+		return decimal.Zero, "sku"
+	}
+	if profileRate != nil {
+		return clampAffiliateRate(profileRate.Decimal), "profile"
 	}
 	if skuRate != nil {
-		return clampAffiliateRate(skuRate.Decimal)
+		return clampAffiliateRate(skuRate.Decimal), "sku"
 	}
 	if productRate != nil {
-		return clampAffiliateRate(productRate.Decimal)
+		return clampAffiliateRate(productRate.Decimal), "product"
 	}
-	return clampAffiliateRate(globalRate)
+	return clampAffiliateRate(globalRate), "global"
 }
 
 // clampAffiliateRate 把比例限制在 0-100 并保留两位小数。
@@ -593,6 +643,7 @@ type commissionCalculation struct {
 func calculateCommissionFromCatalog(
 	order *orderdomain.Order,
 	globalCommissionRate float64,
+	profileRate *money.Amount,
 	productMap map[uint]productdomain.Product,
 	skuMap map[uint]productdomain.ProductSKU,
 ) commissionCalculation {
@@ -630,7 +681,7 @@ func calculateCommissionFromCatalog(
 					skuRate = sku.AffiliateRatePercent
 				}
 			}
-			rate, source := resolveRateAndSource(skuRate, product.AffiliateRatePercent, globalRate)
+			rate, source := ResolveAffiliateRateWithSource(skuRate, product.AffiliateRatePercent, profileRate, globalRate)
 			if rate.LessThanOrEqual(decimal.Zero) {
 				continue
 			}
@@ -698,19 +749,6 @@ func calculateCommissionFromCatalog(
 		Items:                snapshotItems,
 	}
 	return result
-}
-
-func resolveRateAndSource(skuRate, productRate *money.Amount, globalRate decimal.Decimal) (decimal.Decimal, string) {
-	if productRate != nil && clampAffiliateRate(productRate.Decimal).IsZero() {
-		return decimal.Zero, "product"
-	}
-	if skuRate != nil {
-		return clampAffiliateRate(skuRate.Decimal), "sku"
-	}
-	if productRate != nil {
-		return clampAffiliateRate(productRate.Decimal), "product"
-	}
-	return clampAffiliateRate(globalRate), "global"
 }
 
 // loadAffiliateSKUMap 批量读取订单项引用的 SKU，用于解析 SKU 级返利比例。

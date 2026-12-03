@@ -9,6 +9,7 @@ import (
 
 	"github.com/dujiao-next/internal/modules/affiliate/domain"
 	settingsintegration "github.com/dujiao-next/internal/modules/settings/schema/integration"
+	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
 )
 
@@ -76,6 +77,17 @@ type WithdrawListFilter struct {
 	CreatedTo          *time.Time
 }
 
+type ProfileConfigUpdate struct {
+	SetCommissionRatePercent    bool
+	CommissionRatePercent       *money.Amount
+	SetCommissionCapAmount      bool
+	CommissionCapAmount         *money.Amount
+	SetOrderCommissionCapAmount bool
+	OrderCommissionCapAmount    *money.Amount
+	SetRateNote                 bool
+	RateNote                    string
+}
+
 type ProfileStatsAggregate struct {
 	ClickCount            int64
 	ValidOrderCount       int64
@@ -83,6 +95,7 @@ type ProfileStatsAggregate struct {
 	AvailableCommission   decimal.Decimal
 	WithdrawingCommission decimal.Decimal
 	WithdrawnCommission   decimal.Decimal
+	UsedCommissionQuota   decimal.Decimal
 }
 
 type Store interface {
@@ -92,6 +105,8 @@ type Store interface {
 	GetProfileByIDForUpdate(id uint) (*domain.Profile, error)
 	UpdateProfileStatus(id uint, status string, updatedAt time.Time) error
 	BatchUpdateProfileStatus(ids []uint, status string, updatedAt time.Time) (int64, error)
+	UpdateProfileConfig(id uint, update ProfileConfigUpdate, updatedAt time.Time) error
+	BatchUpdateProfileConfig(ids []uint, update ProfileConfigUpdate, updatedAt time.Time) (int64, error)
 	GetProfileByUserID(userID uint) (*domain.Profile, error)
 	GetProfileByUserIDForUpdate(userID uint) (*domain.Profile, error)
 	GetProfileByCode(code string) (*domain.Profile, error)
@@ -114,6 +129,7 @@ type Store interface {
 	MarkPendingCommissionsAvailable(before, now time.Time) (int64, error)
 	CountValidOrdersByProfile(profileID uint) (int64, error)
 	SumCommissionByProfile(profileID uint, statuses []string, unboundOnly bool) (decimal.Decimal, error)
+	SumActiveCommissionUsageByProfile(profileID uint) (decimal.Decimal, error)
 	ListAvailableCommissionsForUpdate(profileID uint) ([]domain.Commission, error)
 	BatchUpdateCommissions(ids []uint, updates map[string]interface{}) error
 	SumDeferredRefundDeductByWithdrawIDs(withdrawIDs []uint) (map[uint]decimal.Decimal, error)

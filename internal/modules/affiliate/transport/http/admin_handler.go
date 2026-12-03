@@ -1,17 +1,24 @@
 package affiliatehttp
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 
 	"github.com/dujiao-next/internal/constants"
 	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
+	auditlogapp "github.com/dujiao-next/internal/modules/auditlog/application"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 // AdminService 是后台推广返利管理端口。
@@ -21,7 +28,104 @@ type AdminService interface {
 	ListAdminWithdraws(filter affiliateapp.AdminWithdrawListFilter) ([]affiliatedomain.WithdrawRequest, int64, error)
 	UpdateAffiliateProfileStatus(profileID uint, status string) (*affiliatedomain.Profile, error)
 	BatchUpdateAffiliateProfileStatus(profileIDs []uint, status string) (int64, error)
+	UpdateAffiliateProfileConfig(profileID uint, input affiliateapp.ProfileConfigInput) (*affiliatedomain.Profile, error)
+	BatchUpdateAffiliateProfileConfig(profileIDs []uint, input affiliateapp.ProfileConfigInput) (int64, error)
 	ReviewWithdraw(adminID, withdrawID uint, action, reason string) (*affiliatedomain.WithdrawRequest, error)
+}
+
+// AuditRecorder persists admin operational audit records.
+type AuditRecorder interface {
+	Record(input auditlogapp.AuthzRecord) error
+}
+
+type optionalDecimalField struct {
+	Set   bool
+	Value *money.Amount
+}
+
+func (f *optionalDecimalField) UnmarshalJSON(data []byte) error {
+	f.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		f.Value = nil
+		return nil
+	}
+	var raw string
+	if trimmed[0] == '"' {
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return err
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			f.Value = nil
+			return nil
+		}
+	} else {
+		raw = string(trimmed)
+	}
+	dec, err := decimal.NewFromString(raw)
+	if err != nil {
+		return fmt.Errorf("invalid decimal value")
+	}
+	v := money.FromDecimal(dec)
+	f.Value = &v
+	return nil
+}
+
+type optionalStringField struct {
+	Set   bool
+	Value string
+}
+
+func (f *optionalStringField) UnmarshalJSON(data []byte) error {
+	f.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		f.Value = ""
+		return nil
+	}
+	return json.Unmarshal(trimmed, &f.Value)
+}
+
+type profileConfigRequest struct {
+	CommissionRatePercent    optionalDecimalField `json:"commission_rate_percent"`
+	CommissionCapAmount      optionalDecimalField `json:"commission_cap_amount"`
+	OrderCommissionCapAmount optionalDecimalField `json:"order_commission_cap_amount"`
+	RateNote                 optionalStringField  `json:"rate_note"`
+}
+
+func (r profileConfigRequest) toInput() affiliateapp.ProfileConfigInput {
+	return affiliateapp.ProfileConfigInput{
+		SetCommissionRatePercent:    r.CommissionRatePercent.Set,
+		CommissionRatePercent:       r.CommissionRatePercent.Value,
+		SetCommissionCapAmount:      r.CommissionCapAmount.Set,
+		CommissionCapAmount:         r.CommissionCapAmount.Value,
+		SetOrderCommissionCapAmount: r.OrderCommissionCapAmount.Set,
+		OrderCommissionCapAmount:    r.OrderCommissionCapAmount.Value,
+		SetRateNote:                 r.RateNote.Set,
+		RateNote:                    r.RateNote.Value,
+	}
+}
+
+type batchProfileConfigRequest struct {
+	ProfileIDs               []uint               `json:"profile_ids" binding:"required"`
+	CommissionRatePercent    optionalDecimalField `json:"commission_rate_percent"`
+	CommissionCapAmount      optionalDecimalField `json:"commission_cap_amount"`
+	OrderCommissionCapAmount optionalDecimalField `json:"order_commission_cap_amount"`
+	RateNote                 optionalStringField  `json:"rate_note"`
+}
+
+func (r batchProfileConfigRequest) toInput() affiliateapp.ProfileConfigInput {
+	return affiliateapp.ProfileConfigInput{
+		SetCommissionRatePercent:    r.CommissionRatePercent.Set,
+		CommissionRatePercent:       r.CommissionRatePercent.Value,
+		SetCommissionCapAmount:      r.CommissionCapAmount.Set,
+		CommissionCapAmount:         r.CommissionCapAmount.Value,
+		SetOrderCommissionCapAmount: r.OrderCommissionCapAmount.Set,
+		OrderCommissionCapAmount:    r.OrderCommissionCapAmount.Value,
+		SetRateNote:                 r.RateNote.Set,
+		RateNote:                    r.RateNote.Value,
+	}
 }
 
 type profileStatusRequest struct {
@@ -39,7 +143,8 @@ type reviewWithdrawRequest struct {
 
 // AdminHandler 处理后台推广返利管理请求。
 type AdminHandler struct {
-	svc AdminService
+	svc   AdminService
+	audit AuditRecorder
 }
 
 func NewAdminHandler(svc AdminService) *AdminHandler {
@@ -47,6 +152,14 @@ func NewAdminHandler(svc AdminService) *AdminHandler {
 		panic("affiliate admin handler: service is nil")
 	}
 	return &AdminHandler{svc: svc}
+}
+
+// SetAuditRecorder attaches an audit recorder for privileged admin mutations.
+func (h *AdminHandler) SetAuditRecorder(audit AuditRecorder) {
+	if h == nil {
+		return
+	}
+	h.audit = audit
 }
 
 // ListAffiliateUsers 管理端推广用户列表
@@ -159,6 +272,108 @@ func (h *AdminHandler) BatchUpdateAffiliateUserStatus(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"updated": updated})
+}
+
+// UpdateAffiliateUserConfig updates per-promoter rate/cap/note configuration.
+func (h *AdminHandler) UpdateAffiliateUserConfig(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
+	var req profileConfigRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	input := req.toInput()
+	row, err := h.svc.UpdateAffiliateProfileConfig(id, input)
+	if err != nil {
+		switch {
+		case errors.Is(err, affiliateapp.ErrNotFound):
+			ginutil.RespondError(c, response.CodeNotFound, "error.bad_request", nil)
+		case errors.Is(err, affiliateapp.ErrProfileConfigInvalid):
+			ginutil.RespondError(c, response.CodeBadRequest, "error.affiliate_profile_config_invalid", nil)
+		default:
+			ginutil.RespondError(c, response.CodeInternal, "error.save_failed", err)
+		}
+		return
+	}
+	h.recordAudit(c, "affiliate_profile_config_update", fmt.Sprintf("/admin/affiliates/users/%d/config", id), buildProfileConfigAuditDetail(input, gin.H{"profile_id": id}))
+	response.Success(c, row)
+}
+
+// BatchUpdateAffiliateUserConfig batch-updates per-promoter rate/cap/note configuration.
+func (h *AdminHandler) BatchUpdateAffiliateUserConfig(c *gin.Context) {
+	var req batchProfileConfigRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	if len(req.ProfileIDs) == 0 {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
+	input := req.toInput()
+	updated, err := h.svc.BatchUpdateAffiliateProfileConfig(req.ProfileIDs, input)
+	if err != nil {
+		switch {
+		case errors.Is(err, affiliateapp.ErrProfileConfigInvalid):
+			ginutil.RespondError(c, response.CodeBadRequest, "error.affiliate_profile_config_invalid", nil)
+		default:
+			ginutil.RespondError(c, response.CodeInternal, "error.save_failed", err)
+		}
+		return
+	}
+	h.recordAudit(c, "affiliate_profile_config_batch_update", "/admin/affiliates/users/batch-config", buildProfileConfigAuditDetail(input, gin.H{"profile_ids": req.ProfileIDs, "updated": updated}))
+	response.Success(c, gin.H{"updated": updated})
+}
+
+func (h *AdminHandler) recordAudit(c *gin.Context, action, object string, detail gin.H) {
+	if h == nil || h.audit == nil {
+		return
+	}
+	method := "PATCH"
+	if c.Request != nil && c.Request.Method != "" {
+		method = c.Request.Method
+	}
+	_ = h.audit.Record(auditlogapp.AuthzRecord{
+		OperatorAdminID:  c.GetUint("admin_id"),
+		OperatorUsername: c.GetString("username"),
+		Action:           action,
+		Object:           object,
+		Method:           method,
+		RequestID:        strings.TrimSpace(c.GetString("request_id")),
+		Detail:           jsonmap.JSON(detail),
+	})
+}
+
+func buildProfileConfigAuditDetail(input affiliateapp.ProfileConfigInput, base gin.H) gin.H {
+	if input.SetCommissionRatePercent {
+		if input.CommissionRatePercent == nil {
+			base["commission_rate_percent"] = nil
+		} else {
+			base["commission_rate_percent"] = input.CommissionRatePercent.String()
+		}
+	}
+	if input.SetCommissionCapAmount {
+		if input.CommissionCapAmount == nil {
+			base["commission_cap_amount"] = nil
+		} else {
+			base["commission_cap_amount"] = input.CommissionCapAmount.String()
+		}
+	}
+	if input.SetOrderCommissionCapAmount {
+		if input.OrderCommissionCapAmount == nil {
+			base["order_commission_cap_amount"] = nil
+		} else {
+			base["order_commission_cap_amount"] = input.OrderCommissionCapAmount.String()
+		}
+	}
+	if input.SetRateNote {
+		base["rate_note"] = strings.TrimSpace(input.RateNote)
+	}
+	return base
 }
 
 // RejectAffiliateWithdraw 拒绝提现申请

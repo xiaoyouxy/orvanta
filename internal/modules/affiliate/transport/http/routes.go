@@ -22,6 +22,8 @@ func RegisterAdminRoutes(admin gin.IRoutes, handler *AdminHandler) {
 	admin.GET("/affiliates/users", handler.ListAffiliateUsers)
 	admin.PATCH("/affiliates/users/:id/status", handler.UpdateAffiliateUserStatus)
 	admin.PATCH("/affiliates/users/batch-status", handler.BatchUpdateAffiliateUserStatus)
+	admin.PATCH("/affiliates/users/:id/config", handler.UpdateAffiliateUserConfig)
+	admin.PATCH("/affiliates/users/batch-config", handler.BatchUpdateAffiliateUserConfig)
 }
 
 // RegisterAdminFinanceRoutes 注册后台推广财务审核路由（需支付合规）。
@@ -37,6 +39,7 @@ func RegisterChannelRoutes(channel gin.IRoutes, handler *ChannelHandler) {
 	channel.POST("/affiliate/click", handler.TrackAffiliateClick)
 	channel.POST("/affiliate/open", handler.OpenAffiliate)
 	channel.GET("/affiliate/dashboard", handler.GetAffiliateDashboard)
+	channel.GET("/affiliate/products/:id/rates", handler.GetProductRates)
 	channel.GET("/affiliate/commissions", handler.ListAffiliateCommissions)
 	channel.GET("/affiliate/withdraws", handler.ListAffiliateWithdraws)
 	channel.POST("/affiliate/withdraws", handler.ApplyAffiliateWithdraw)

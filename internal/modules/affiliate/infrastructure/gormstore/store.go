@@ -91,6 +91,69 @@ func (r *Store) BatchUpdateProfileStatus(ids []uint, status string, updatedAt ti
 	return result.RowsAffected, nil
 }
 
+// UpdateProfileConfig updates per-promoter rate/cap/note fields with tri-state semantics.
+func (r *Store) UpdateProfileConfig(id uint, update affiliatecontract.ProfileConfigUpdate, updatedAt time.Time) error {
+	if id == 0 {
+		return nil
+	}
+	fields := buildProfileConfigUpdateMap(update, updatedAt)
+	if len(fields) <= 1 {
+		return nil
+	}
+	return r.db.Model(&affiliatedomain.Profile{}).
+		Where("id = ? AND deleted_at IS NULL", id).
+		Updates(fields).Error
+}
+
+// BatchUpdateProfileConfig updates per-promoter rate/cap/note fields for multiple profiles.
+func (r *Store) BatchUpdateProfileConfig(ids []uint, update affiliatecontract.ProfileConfigUpdate, updatedAt time.Time) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	fields := buildProfileConfigUpdateMap(update, updatedAt)
+	if len(fields) <= 1 {
+		return 0, nil
+	}
+	result := r.db.Model(&affiliatedomain.Profile{}).
+		Where("id IN ? AND deleted_at IS NULL", ids).
+		Updates(fields)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	return result.RowsAffected, nil
+}
+
+func buildProfileConfigUpdateMap(update affiliatecontract.ProfileConfigUpdate, updatedAt time.Time) map[string]interface{} {
+	fields := map[string]interface{}{
+		"updated_at": updatedAt,
+	}
+	if update.SetCommissionRatePercent {
+		if update.CommissionRatePercent == nil {
+			fields["commission_rate_percent"] = nil
+		} else {
+			fields["commission_rate_percent"] = *update.CommissionRatePercent
+		}
+	}
+	if update.SetCommissionCapAmount {
+		if update.CommissionCapAmount == nil {
+			fields["commission_cap_amount"] = nil
+		} else {
+			fields["commission_cap_amount"] = *update.CommissionCapAmount
+		}
+	}
+	if update.SetOrderCommissionCapAmount {
+		if update.OrderCommissionCapAmount == nil {
+			fields["order_commission_cap_amount"] = nil
+		} else {
+			fields["order_commission_cap_amount"] = *update.OrderCommissionCapAmount
+		}
+	}
+	if update.SetRateNote {
+		fields["rate_note"] = strings.TrimSpace(update.RateNote)
+	}
+	return fields
+}
+
 // GetProfileByUserID 按用户ID获取推广档案
 func (r *Store) GetProfileByUserID(userID uint) (*affiliatedomain.Profile, error) {
 	if userID == 0 {
@@ -502,6 +565,23 @@ func (r *Store) SumDeferredRefundDeductByWithdrawIDs(withdrawIDs []uint) (map[ui
 	return result, nil
 }
 
+// SumActiveCommissionUsageByProfile returns total active commission quota usage (commission_amount - deferred_refund_deduct) for non-rejected rows.
+func (r *Store) SumActiveCommissionUsageByProfile(profileID uint) (decimal.Decimal, error) {
+	if profileID == 0 {
+		return decimal.Zero, nil
+	}
+	var agg struct {
+		Total decimal.Decimal `gorm:"column:total"`
+	}
+	if err := r.db.Model(&affiliatedomain.Commission{}).
+		Select("COALESCE(SUM(CASE WHEN commission_amount > deferred_refund_deduct THEN commission_amount - deferred_refund_deduct ELSE 0 END), 0) AS total").
+		Where("affiliate_profile_id = ? AND status <> ? AND deleted_at IS NULL", profileID, constants.AffiliateCommissionStatusRejected).
+		Scan(&agg).Error; err != nil {
+		return decimal.Zero, err
+	}
+	return agg.Total.Round(2), nil
+}
+
 // CreateWithdraw 创建提现申请
 func (r *Store) CreateWithdraw(req *affiliatedomain.WithdrawRequest) error {
 	return r.db.Create(req).Error
@@ -606,6 +686,7 @@ func (r *Store) GetProfileStatsBatch(profileIDs []uint) (map[uint]affiliatecontr
 			AvailableCommission:   decimal.Zero,
 			WithdrawingCommission: decimal.Zero,
 			WithdrawnCommission:   decimal.Zero,
+			UsedCommissionQuota:   decimal.Zero,
 		}
 	}
 
@@ -633,6 +714,7 @@ func (r *Store) GetProfileStatsBatch(profileIDs []uint) (map[uint]affiliatecontr
 		AvailableTotal     decimal.Decimal `gorm:"column:available_total"`
 		WithdrawingTotal   decimal.Decimal `gorm:"column:withdrawing_total"`
 		WithdrawnTotal     decimal.Decimal `gorm:"column:withdrawn_total"`
+		UsedQuotaTotal     decimal.Decimal `gorm:"column:used_quota_total"`
 	}
 	if err := r.db.Model(&affiliatedomain.Commission{}).
 		Select(
@@ -641,12 +723,14 @@ func (r *Store) GetProfileStatsBatch(profileIDs []uint) (map[uint]affiliatecontr
 			COALESCE(SUM(CASE WHEN status = ? THEN commission_amount ELSE 0 END), 0) AS pending_total,
 			COALESCE(SUM(CASE WHEN status = ? AND withdraw_request_id IS NULL THEN commission_amount ELSE 0 END), 0) AS available_total,
 			COALESCE(SUM(CASE WHEN status = ? AND withdraw_request_id IS NOT NULL THEN commission_amount ELSE 0 END), 0) AS withdrawing_total,
-			COALESCE(SUM(CASE WHEN status = ? THEN commission_amount ELSE 0 END), 0) AS withdrawn_total`,
+			COALESCE(SUM(CASE WHEN status = ? THEN commission_amount ELSE 0 END), 0) AS withdrawn_total,
+			COALESCE(SUM(CASE WHEN status <> ? THEN (CASE WHEN commission_amount > deferred_refund_deduct THEN commission_amount - deferred_refund_deduct ELSE 0 END) ELSE 0 END), 0) AS used_quota_total`,
 			constants.AffiliateCommissionStatusRejected,
 			constants.AffiliateCommissionStatusPendingConfirm,
 			constants.AffiliateCommissionStatusAvailable,
 			constants.AffiliateCommissionStatusAvailable,
 			constants.AffiliateCommissionStatusWithdrawn,
+			constants.AffiliateCommissionStatusRejected,
 		).
 		Where("affiliate_profile_id IN ? AND deleted_at IS NULL", profileIDs).
 		Group("affiliate_profile_id").
@@ -660,6 +744,7 @@ func (r *Store) GetProfileStatsBatch(profileIDs []uint) (map[uint]affiliatecontr
 		item.AvailableCommission = row.AvailableTotal.Round(2)
 		item.WithdrawingCommission = row.WithdrawingTotal.Round(2)
 		item.WithdrawnCommission = row.WithdrawnTotal.Round(2)
+		item.UsedCommissionQuota = row.UsedQuotaTotal.Round(2)
 		result[row.AffiliateProfileID] = item
 	}
 

@@ -10,7 +10,9 @@ func NewStorefrontHandler(c *container.Container) *affiliatetransport.Handler {
 }
 
 func NewAdminHandler(c *container.Container) *affiliatetransport.AdminHandler {
-	return affiliatetransport.NewAdminHandler(c.AffiliateService)
+	handler := affiliatetransport.NewAdminHandler(c.AffiliateService)
+	handler.SetAuditRecorder(c.AuthzAuditService)
+	return handler
 }
 
 func NewChannelHandler(c *container.Container) *affiliatetransport.ChannelHandler {

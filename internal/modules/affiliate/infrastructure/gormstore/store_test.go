@@ -223,3 +223,65 @@ func TestStoreGetProfileByIDForUpdateAndSumDeferredDeduct(t *testing.T) {
 		t.Fatalf("unexpected deferred sums: %+v", sums)
 	}
 }
+
+func TestStoreProfileConfigTriStateAndActiveUsage(t *testing.T) {
+	store, db := openTestStore(t)
+	user := userdomain.User{Email: "config-store@example.com", PasswordHash: "hash", Status: constants.UserStatusActive}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	profile := createTestProfile(t, store, user.ID, "CFGSTORE")
+	rate := money.FromDecimal(decimal.RequireFromString("12.00"))
+	orderCap := money.FromDecimal(decimal.RequireFromString("30.00"))
+	cumCap := money.FromDecimal(decimal.RequireFromString("50.00"))
+	if err := store.UpdateProfileConfig(profile.ID, affiliatecontract.ProfileConfigUpdate{
+		SetCommissionRatePercent:    true,
+		CommissionRatePercent:       &rate,
+		SetCommissionCapAmount:      true,
+		CommissionCapAmount:         &cumCap,
+		SetOrderCommissionCapAmount: true,
+		OrderCommissionCapAmount:    &orderCap,
+		SetRateNote:                 true,
+		RateNote:                    "VIP partner",
+	}, time.Now()); err != nil {
+		t.Fatalf("UpdateProfileConfig set: %v", err)
+	}
+	got, err := store.GetProfileByID(profile.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetProfileByID: %+v err=%v", got, err)
+	}
+	if got.CommissionRatePercent == nil || got.CommissionRatePercent.String() != "12.00" ||
+		got.CommissionCapAmount == nil || got.CommissionCapAmount.String() != "50.00" ||
+		got.OrderCommissionCapAmount == nil || got.OrderCommissionCapAmount.String() != "30.00" ||
+		got.RateNote != "VIP partner" {
+		t.Fatalf("unexpected profile after set: %+v", got)
+	}
+
+	if err := store.UpdateProfileConfig(profile.ID, affiliatecontract.ProfileConfigUpdate{
+		SetCommissionRatePercent: true,
+		CommissionRatePercent:    nil,
+	}, time.Now()); err != nil {
+		t.Fatalf("UpdateProfileConfig clear rate: %v", err)
+	}
+	got, _ = store.GetProfileByID(profile.ID)
+	if got.CommissionRatePercent != nil || got.CommissionCapAmount == nil || got.CommissionCapAmount.String() != "50.00" || got.RateNote != "VIP partner" {
+		t.Fatalf("clearing rate must not clobber untouched fields: %+v", got)
+	}
+
+	for _, c := range []affiliatedomain.Commission{
+		{AffiliateProfileID: profile.ID, OrderID: 1, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(20)), DeferredRefundDeduct: money.FromDecimal(decimal.NewFromInt(5)), Status: constants.AffiliateCommissionStatusAvailable},
+		{AffiliateProfileID: profile.ID, OrderID: 2, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(15)), Status: constants.AffiliateCommissionStatusWithdrawn},
+		{AffiliateProfileID: profile.ID, OrderID: 3, CommissionType: "order", CommissionAmount: money.FromDecimal(decimal.NewFromInt(10)), Status: constants.AffiliateCommissionStatusRejected},
+	} {
+		if err := db.Create(&c).Error; err != nil {
+			t.Fatalf("seed commission: %v", err)
+		}
+	}
+	usage, err := store.SumActiveCommissionUsageByProfile(profile.ID)
+	if err != nil {
+		t.Fatalf("SumActiveCommissionUsageByProfile: %v", err)
+	}
+	if usage.StringFixed(2) != "30.00" {
+		t.Fatalf("expected active usage 30.00, got %s", usage.StringFixed(2))
+	}
+}

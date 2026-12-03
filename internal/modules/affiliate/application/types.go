@@ -26,17 +26,33 @@ type WithdrawApplyInput struct {
 
 // Dashboard 推广用户中心数据。
 type Dashboard struct {
-	Opened                bool         `json:"opened"`
-	AffiliateCode         string       `json:"affiliate_code"`
-	Status                string       `json:"status"` // 推广账号状态（active/disabled），停用后推广不再产生佣金
-	PromotionPath         string       `json:"promotion_path"`
-	ClickCount            int64        `json:"click_count"`
-	ValidOrderCount       int64        `json:"valid_order_count"`
-	ConversionRate        float64      `json:"conversion_rate"`
-	PendingCommission     money.Amount `json:"pending_commission"`
-	AvailableCommission   money.Amount `json:"available_commission"`
-	WithdrawingCommission money.Amount `json:"withdrawing_commission"`
-	WithdrawnCommission   money.Amount `json:"withdrawn_commission"`
+	Opened                   bool          `json:"opened"`
+	AffiliateCode            string        `json:"affiliate_code"`
+	Status                   string        `json:"status"` // 推广账号状态（active/disabled），停用后推广不再产生佣金
+	PromotionPath            string        `json:"promotion_path"`
+	ClickCount               int64         `json:"click_count"`
+	ValidOrderCount          int64         `json:"valid_order_count"`
+	ConversionRate           float64       `json:"conversion_rate"`
+	PendingCommission        money.Amount  `json:"pending_commission"`
+	AvailableCommission      money.Amount  `json:"available_commission"`
+	WithdrawingCommission    money.Amount  `json:"withdrawing_commission"`
+	WithdrawnCommission      money.Amount  `json:"withdrawn_commission"`
+	CommissionRatePercent    *money.Amount `json:"commission_rate_percent"`
+	CommissionCapAmount      *money.Amount `json:"commission_cap_amount"`
+	OrderCommissionCapAmount *money.Amount `json:"order_commission_cap_amount"`
+	UsedCommissionQuota      money.Amount  `json:"used_commission_quota"`
+}
+
+// ProfileConfigInput carries tri-state per-promoter rate/cap/note updates.
+type ProfileConfigInput struct {
+	SetCommissionRatePercent    bool
+	CommissionRatePercent       *money.Amount
+	SetCommissionCapAmount      bool
+	CommissionCapAmount         *money.Amount
+	SetOrderCommissionCapAmount bool
+	OrderCommissionCapAmount    *money.Amount
+	SetRateNote                 bool
+	RateNote                    string
 }
 
 // SKURate 是单个规格对推广员生效的返利比例。
@@ -61,6 +77,7 @@ type Stats struct {
 	AvailableCommission   money.Amount
 	WithdrawingCommission money.Amount
 	WithdrawnCommission   money.Amount
+	UsedCommissionQuota   money.Amount
 }
 
 // AdminUserItem 后台推广用户列表项。

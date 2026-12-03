@@ -1,8 +1,12 @@
 package integrationtest
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -14,14 +18,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dujiao-next/internal/authz"
 	"github.com/dujiao-next/internal/bootstrap/database/migrations"
 	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
 	affiliatecontract "github.com/dujiao-next/internal/modules/affiliate/contract"
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 	affiliategormstore "github.com/dujiao-next/internal/modules/affiliate/infrastructure/gormstore"
+	affiliatetransport "github.com/dujiao-next/internal/modules/affiliate/transport/http"
+	auditlogapp "github.com/dujiao-next/internal/modules/auditlog/application"
+	auditlogdomain "github.com/dujiao-next/internal/modules/auditlog/domain"
+	auditlogstore "github.com/dujiao-next/internal/modules/auditlog/infrastructure/gormstore"
 	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	productgormstore "github.com/dujiao-next/internal/modules/catalog/product/store/gormstore"
+	fulfillmentdomain "github.com/dujiao-next/internal/modules/fulfillment/domain"
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	userstore "github.com/dujiao-next/internal/modules/identity/user/infrastructure/gormstore"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
@@ -36,6 +46,7 @@ import (
 	"github.com/dujiao-next/internal/testkit/memorysettings"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"gorm.io/driver/postgres"
@@ -1720,4 +1731,424 @@ func TestGate1ReviewWithdrawPayShiftsUnabsorbedRefundDeductToSiblings(t *testing
 			t.Fatalf("expected withdrawn=4.00 available=1.00 (total 5.00), got %+v", dash)
 		}
 	})
+}
+
+func TestPR04TwoStageCapsRefundQuotaReleaseAndPayRetainsUsage(t *testing.T) {
+	_, db, store := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(
+		&categorydomain.Category{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&fulfillmentdomain.Fulfillment{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+	); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	promoter := createAffiliateTestUser(t, db, "pr04-partner@example.com")
+	buyer := createAffiliateTestUser(t, db, "pr04-buyer@example.com")
+	profile := createAffiliateTestProfile(t, db, promoter.ID, "PR04CAP1", constants.AffiliateProfileStatusActive)
+	if err := db.Model(&affiliatedomain.Profile{}).Where("id = ?", profile.ID).Updates(map[string]any{
+		"commission_rate_percent":     amountOf("12"),
+		"order_commission_cap_amount": amountOf("30"),
+		"commission_cap_amount":       amountOf("50"),
+		"rate_note":                   "VIP partner note",
+	}).Error; err != nil {
+		t.Fatalf("update profile cap: %v", err)
+	}
+
+	cat := categorydomain.Category{Slug: "pr04-cat", NameJSON: jsonmap.JSON{"en-US": "Cat"}}
+	_ = db.Create(&cat).Error
+	prod := productdomain.Product{CategoryID: cat.ID, Slug: "pr04-prod", TitleJSON: jsonmap.JSON{"en-US": "Prod"}, PriceAmount: amountOf("500"), IsActive: true, AffiliateRatePercent: ratePtr("5")}
+	_ = db.Create(&prod).Error
+
+	settings := settingsapp.NewService(memorysettings.New())
+	_, _ = settings.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{
+		Enabled: true, CommissionRate: 5, ConfirmDays: 0, MinWithdrawAmount: 1, WithdrawChannels: []string{"usdt"},
+	})
+	orderRepo := ordergormstore.New(db, "test-secret")
+	svc := affiliateapp.NewService(store, userstore.New(db), orderRepo, productgormstore.NewProductStore(db), nil, settings)
+	svc.SetOrderTxRunner(testOrderTxRunner{orders: orderRepo})
+
+	ord1 := orderdomain.Order{
+		OrderNo: "PR04-O1", UserID: buyer.ID, Status: constants.OrderStatusPaid, Currency: "CNY",
+		OriginalAmount: amountOf("500"), TotalAmount: amountOf("500"), AffiliateProfileID: &profile.ID, AffiliateCode: profile.AffiliateCode,
+		Items: []orderdomain.OrderItem{{ProductID: prod.ID, TitleJSON: jsonmap.JSON{"en-US": "Prod"}, Quantity: 1, UnitPrice: amountOf("500"), TotalPrice: amountOf("500")}},
+	}
+	_ = db.Create(&ord1).Error
+	if err := svc.HandleOrderPaid(ord1.ID); err != nil {
+		t.Fatalf("HandleOrderPaid ord1: %v", err)
+	}
+	comm1, _ := store.GetCommissionByOrderAndProfile(ord1.ID, profile.ID, constants.AffiliateCommissionTypeOrder)
+	if comm1 == nil || comm1.CommissionAmount.String() != "30.00" || comm1.RatePercent.String() != "12.00" || comm1.RateSource != "profile" {
+		t.Fatalf("expected capped 30.00 @ 12%% profile, got %+v", comm1)
+	}
+	if comm1.CommissionSnapshot == nil || comm1.CommissionSnapshot.UncappedTotal.String() != "60.00" || comm1.CommissionSnapshot.InitialCommission.String() != "30.00" {
+		t.Fatalf("expected snapshot uncapped=60 initial=30, got %+v", comm1.CommissionSnapshot)
+	}
+
+	ord1.RefundedAmount = amountOf("250")
+	ord1.Status = constants.OrderStatusPartiallyRefunded
+	_ = db.Model(&ord1).Updates(map[string]any{"refunded_amount": ord1.RefundedAmount, "status": ord1.Status}).Error
+	if err := svc.ReconcileOrderCommission(store, &ord1, "half_refund"); err != nil {
+		t.Fatalf("reconcile ord1: %v", err)
+	}
+	comm1, _ = store.GetCommissionByOrderAndProfile(ord1.ID, profile.ID, constants.AffiliateCommissionTypeOrder)
+	if comm1.CommissionAmount.String() != "15.00" {
+		t.Fatalf("expected proportional capped refund target 15.00, got %s", comm1.CommissionAmount.String())
+	}
+
+	ord2 := orderdomain.Order{
+		OrderNo: "PR04-O2", UserID: buyer.ID, Status: constants.OrderStatusPaid, Currency: "CNY",
+		OriginalAmount: amountOf("500"), TotalAmount: amountOf("500"), AffiliateProfileID: &profile.ID, AffiliateCode: profile.AffiliateCode,
+		Items: []orderdomain.OrderItem{{ProductID: prod.ID, TitleJSON: jsonmap.JSON{"en-US": "Prod"}, Quantity: 1, UnitPrice: amountOf("500"), TotalPrice: amountOf("500")}},
+	}
+	_ = db.Create(&ord2).Error
+	if err := svc.HandleOrderPaid(ord2.ID); err != nil {
+		t.Fatalf("HandleOrderPaid ord2: %v", err)
+	}
+	comm2, _ := store.GetCommissionByOrderAndProfile(ord2.ID, profile.ID, constants.AffiliateCommissionTypeOrder)
+	if comm2 == nil || comm2.CommissionAmount.String() != "30.00" {
+		t.Fatalf("expected ord2 capped at 30.00 (remaining quota was 35.00), got %+v", comm2)
+	}
+
+	ord3 := orderdomain.Order{
+		OrderNo: "PR04-O3", UserID: buyer.ID, Status: constants.OrderStatusPaid, Currency: "CNY",
+		OriginalAmount: amountOf("500"), TotalAmount: amountOf("500"), AffiliateProfileID: &profile.ID, AffiliateCode: profile.AffiliateCode,
+		Items: []orderdomain.OrderItem{{ProductID: prod.ID, TitleJSON: jsonmap.JSON{"en-US": "Prod"}, Quantity: 1, UnitPrice: amountOf("500"), TotalPrice: amountOf("500")}},
+	}
+	_ = db.Create(&ord3).Error
+	if err := svc.HandleOrderPaid(ord3.ID); err != nil {
+		t.Fatalf("HandleOrderPaid ord3: %v", err)
+	}
+	comm3, _ := store.GetCommissionByOrderAndProfile(ord3.ID, profile.ID, constants.AffiliateCommissionTypeOrder)
+	if comm3 == nil || comm3.CommissionAmount.String() != "5.00" {
+		t.Fatalf("expected ord3 capped at remaining cumulative quota 5.00, got %+v", comm3)
+	}
+
+	wd, err := svc.ApplyWithdraw(promoter.ID, affiliateapp.WithdrawApplyInput{Amount: decimal.NewFromInt(45), Channel: "usdt", Account: "TRC20"})
+	if err != nil {
+		t.Fatalf("apply withdraw: %v", err)
+	}
+	ord2.RefundedAmount = amountOf("250")
+	ord2.Status = constants.OrderStatusPartiallyRefunded
+	_ = db.Model(&ord2).Updates(map[string]any{"refunded_amount": ord2.RefundedAmount, "status": ord2.Status}).Error
+	if err := svc.ReconcileOrderCommission(store, &ord2, "frozen_refund"); err != nil {
+		t.Fatalf("reconcile frozen ord2: %v", err)
+	}
+	dashBeforePay, err := svc.GetUserDashboard(promoter.ID)
+	if err != nil || dashBeforePay.UsedCommissionQuota.String() != "35.00" {
+		t.Fatalf("expected active usage 35.00 while 15.00 deferred deduct is pending, got %+v err=%v", dashBeforePay, err)
+	}
+	if _, err := svc.ReviewWithdraw(1, wd.ID, constants.AffiliateWithdrawActionPay, ""); err != nil {
+		t.Fatalf("pay wd: %v", err)
+	}
+	dash, err := svc.GetUserDashboard(promoter.ID)
+	if err != nil {
+		t.Fatalf("dashboard: %v", err)
+	}
+	if dash.UsedCommissionQuota.String() != "50.00" {
+		t.Fatalf("expected pay clearing deferred deduct to retain full 50.00 usage, got %s", dash.UsedCommissionQuota.String())
+	}
+
+	pubMap := settingsintegration.EncodePublicAffiliateSetting(settingsintegration.AffiliateSetting{
+		Enabled: true, CommissionRate: 10, ConfirmDays: 7, MinWithdrawAmount: 20, WithdrawChannels: []string{"usdt"},
+	})
+	if len(pubMap) != 5 {
+		t.Fatalf("EncodePublicAffiliateSetting must return strictly 5 fields, got %d: %+v", len(pubMap), pubMap)
+	}
+	for _, key := range []string{"enabled", "commission_rate", "confirm_days", "min_withdraw_amount", "withdraw_channels"} {
+		if _, ok := pubMap[key]; !ok {
+			t.Fatalf("missing public affiliate key %q", key)
+		}
+	}
+}
+
+func TestPR04AdminConfigTriStateRBACAndAuditLog(t *testing.T) {
+	svc, db, _ := setupAffiliateServiceTest(t)
+	if err := db.AutoMigrate(&auditlogdomain.AuthzAuditLog{}); err != nil {
+		t.Fatalf("migrate audit log: %v", err)
+	}
+	authzSvc, err := authz.NewService(db)
+	if err != nil {
+		t.Fatalf("authz service: %v", err)
+	}
+	if err := authzSvc.BootstrapBuiltinRoles(); err != nil {
+		t.Fatalf("bootstrap roles: %v", err)
+	}
+	_ = authzSvc.SetAdminRoles(201, []string{"finance"})
+	_ = authzSvc.SetAdminRoles(202, []string{"operations"})
+
+	for _, tc := range []struct {
+		adminID uint
+		method  string
+		path    string
+		want    bool
+	}{
+		{201, "GET", "/admin/affiliates/users", true},
+		{201, "PATCH", "/admin/affiliates/users/1/config", true},
+		{201, "PATCH", "/admin/affiliates/users/batch-config", true},
+		{202, "GET", "/admin/affiliates/users", true},
+		{202, "PATCH", "/admin/affiliates/users/1/config", false},
+		{202, "PATCH", "/admin/affiliates/users/batch-config", false},
+	} {
+		ok, err := authzSvc.EnforceAdmin(tc.adminID, tc.path, tc.method)
+		if err != nil || ok != tc.want {
+			t.Fatalf("rbac admin=%d %s %s = (%v, %v), want %v", tc.adminID, tc.method, tc.path, ok, err, tc.want)
+		}
+	}
+
+	u1 := createAffiliateTestUser(t, db, "pr04-adm1@example.com")
+	u2 := createAffiliateTestUser(t, db, "pr04-adm2@example.com")
+	p1 := createAffiliateTestProfile(t, db, u1.ID, "ADM001", constants.AffiliateProfileStatusActive)
+	p2 := createAffiliateTestProfile(t, db, u2.ID, "ADM002", constants.AffiliateProfileStatusActive)
+
+	auditSvc := auditlogapp.NewAuthzService(auditlogstore.NewAuthzStore(db))
+	handler := affiliatetransport.NewAdminHandler(svc)
+	handler.SetAuditRecorder(auditSvc)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("admin_id", uint(201))
+		c.Set("username", "finance_admin")
+		c.Next()
+	})
+	affiliatetransport.RegisterAdminRoutes(r.Group("/api/v1/admin"), handler)
+
+	doPatch := func(path string, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	w1 := doPatch(fmt.Sprintf("/api/v1/admin/affiliates/users/%d/config", p1.ID), `{"commission_rate_percent":12,"commission_cap_amount":"50.00","order_commission_cap_amount":30,"rate_note":"VIP"}`)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("single config PATCH status=%d body=%s", w1.Code, w1.Body.String())
+	}
+	w2 := doPatch(fmt.Sprintf("/api/v1/admin/affiliates/users/%d/config", p1.ID), `{"commission_rate_percent":null}`)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("clear rate PATCH status=%d body=%s", w2.Code, w2.Body.String())
+	}
+	var refreshed affiliatedomain.Profile
+	_ = db.First(&refreshed, p1.ID).Error
+	if refreshed.CommissionRatePercent != nil || refreshed.CommissionCapAmount == nil || refreshed.CommissionCapAmount.String() != "50.00" {
+		t.Fatalf("expected rate cleared while cap preserved, got %+v", refreshed)
+	}
+
+	wBatch := doPatch("/api/v1/admin/affiliates/users/batch-config", fmt.Sprintf(`{"profile_ids":[%d,%d],"commission_rate_percent":12}`, p1.ID, p2.ID))
+	if wBatch.Code != http.StatusOK {
+		t.Fatalf("batch config PATCH status=%d body=%s", wBatch.Code, wBatch.Body.String())
+	}
+	wBad := doPatch(fmt.Sprintf("/api/v1/admin/affiliates/users/%d/config", p1.ID), `{"commission_rate_percent":101}`)
+	var badResp struct {
+		StatusCode int `json:"status_code"`
+	}
+	_ = json.Unmarshal(wBad.Body.Bytes(), &badResp)
+	if badResp.StatusCode == 0 {
+		t.Fatalf("expected validation error for rate 101, got %s", wBad.Body.String())
+	}
+
+	var auditCount int64
+	_ = db.Model(&auditlogdomain.AuthzAuditLog{}).Where("action IN ?", []string{"affiliate_profile_config_update", "affiliate_profile_config_batch_update"}).Count(&auditCount).Error
+	if auditCount != 3 {
+		t.Fatalf("expected 3 audit log records, got %d", auditCount)
+	}
+}
+
+func TestPR04PostgresConcurrentCumulativeCapNoOverIssue(t *testing.T) {
+	db, cleanup := openPostgresTestSchema(t, "pr04_cap_conc")
+	defer cleanup()
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&categorydomain.Category{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&fulfillmentdomain.Fulfillment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Click{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+	); err != nil {
+		t.Fatalf("migrate pg: %v", err)
+	}
+
+	promoter := createAffiliateTestUser(t, db, "pg-cap-partner@example.com")
+	buyer := createAffiliateTestUser(t, db, "pg-cap-buyer@example.com")
+	profile := createAffiliateTestProfile(t, db, promoter.ID, "PGCAP12", constants.AffiliateProfileStatusActive)
+	_ = db.Model(&affiliatedomain.Profile{}).Where("id = ?", profile.ID).Updates(map[string]any{
+		"commission_rate_percent":     amountOf("12"),
+		"order_commission_cap_amount": amountOf("30"),
+		"commission_cap_amount":       amountOf("50"),
+	}).Error
+
+	cat := categorydomain.Category{Slug: "pg-cap-cat", NameJSON: jsonmap.JSON{"en-US": "Cat"}}
+	_ = db.Create(&cat).Error
+	prod := productdomain.Product{CategoryID: cat.ID, Slug: "pg-cap-prod", TitleJSON: jsonmap.JSON{"en-US": "Prod"}, PriceAmount: amountOf("500"), IsActive: true}
+	_ = db.Create(&prod).Error
+
+	settings := settingsapp.NewService(memorysettings.New())
+	_, _ = settings.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{Enabled: true, CommissionRate: 5, ConfirmDays: 0})
+	store := affiliategormstore.New(db)
+	orderRepo := ordergormstore.New(db, "test-secret")
+	svc := affiliateapp.NewService(store, userstore.New(db), orderRepo, productgormstore.NewProductStore(db), nil, settings)
+	svc.SetOrderTxRunner(testOrderTxRunner{orders: orderRepo})
+
+	orderIDs := make([]uint, 10)
+	for i := 0; i < 10; i++ {
+		ord := orderdomain.Order{
+			OrderNo: fmt.Sprintf("PG-CAP-%02d", i), UserID: buyer.ID, Status: constants.OrderStatusPaid, Currency: "CNY",
+			OriginalAmount: amountOf("500"), TotalAmount: amountOf("500"), AffiliateProfileID: &profile.ID, AffiliateCode: profile.AffiliateCode,
+			Items: []orderdomain.OrderItem{{ProductID: prod.ID, TitleJSON: jsonmap.JSON{"en-US": "Prod"}, Quantity: 1, UnitPrice: amountOf("500"), TotalPrice: amountOf("500")}},
+		}
+		if err := db.Create(&ord).Error; err != nil {
+			t.Fatalf("create order %d: %v", i, err)
+		}
+		orderIDs[i] = ord.ID
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, len(orderIDs))
+	for _, oid := range orderIDs {
+		wg.Add(1)
+		go func(id uint) {
+			defer wg.Done()
+			<-start
+			if err := svc.HandleOrderPaid(id); err != nil {
+				errs <- err
+			}
+		}(oid)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent HandleOrderPaid failed: %v", err)
+	}
+
+	usage, err := store.SumActiveCommissionUsageByProfile(profile.ID)
+	if err != nil {
+		t.Fatalf("sum usage: %v", err)
+	}
+	if usage.StringFixed(2) != "50.00" {
+		t.Fatalf("expected exact cumulative cap 50.00 with zero over-issue, got %s", usage.StringFixed(2))
+	}
+}
+
+func TestPR04PerfPostgresCapLockThroughput(t *testing.T) {
+	if os.Getenv("RUN_AFFILIATE_PERF") != "1" {
+		t.Skip("RUN_AFFILIATE_PERF not set")
+	}
+	db, cleanup := openPostgresTestSchema(t, "pr04_perf")
+	defer cleanup()
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&categorydomain.Category{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&fulfillmentdomain.Fulfillment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Click{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+	); err != nil {
+		t.Fatalf("migrate pg: %v", err)
+	}
+
+	buyer := createAffiliateTestUser(t, db, "perf-cap-buyer@example.com")
+	cat := categorydomain.Category{Slug: "perf-cap-cat", NameJSON: jsonmap.JSON{"en-US": "Cat"}}
+	_ = db.Create(&cat).Error
+	prod := productdomain.Product{CategoryID: cat.ID, Slug: "perf-cap-prod", TitleJSON: jsonmap.JSON{"en-US": "Prod"}, PriceAmount: amountOf("500"), IsActive: true}
+	_ = db.Create(&prod).Error
+
+	settings := settingsapp.NewService(memorysettings.New())
+	_, _ = settings.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{Enabled: true, CommissionRate: 5, ConfirmDays: 0})
+	store := affiliategormstore.New(db)
+	orderRepo := ordergormstore.New(db, "test-secret")
+	svc := affiliateapp.NewService(store, userstore.New(db), orderRepo, productgormstore.NewProductStore(db), nil, settings)
+	svc.SetOrderTxRunner(testOrderTxRunner{orders: orderRepo})
+
+	runBurst := func(label string, capped bool) {
+		var durations []time.Duration
+		for round := 0; round < 5; round++ {
+			pUser := createAffiliateTestUser(t, db, fmt.Sprintf("perf-%s-%d@example.com", label, round))
+			prof := createAffiliateTestProfile(t, db, pUser.ID, fmt.Sprintf("P%s%d", strings.ToUpper(label[:2]), round), constants.AffiliateProfileStatusActive)
+			if capped {
+				_ = db.Model(&affiliatedomain.Profile{}).Where("id = ?", prof.ID).Updates(map[string]any{
+					"commission_rate_percent":     amountOf("12"),
+					"order_commission_cap_amount": amountOf("30"),
+					"commission_cap_amount":       amountOf("50"),
+				}).Error
+			} else {
+				_ = db.Model(&affiliatedomain.Profile{}).Where("id = ?", prof.ID).Updates(map[string]any{
+					"commission_rate_percent": amountOf("12"),
+				}).Error
+			}
+			oids := make([]uint, 10)
+			for i := 0; i < 10; i++ {
+				ord := orderdomain.Order{
+					OrderNo: fmt.Sprintf("PERF-%s-%d-%d", label, round, i), UserID: buyer.ID, Status: constants.OrderStatusPaid, Currency: "CNY",
+					OriginalAmount: amountOf("500"), TotalAmount: amountOf("500"), AffiliateProfileID: &prof.ID, AffiliateCode: prof.AffiliateCode,
+					Items: []orderdomain.OrderItem{{ProductID: prod.ID, TitleJSON: jsonmap.JSON{"en-US": "Prod"}, Quantity: 1, UnitPrice: amountOf("500"), TotalPrice: amountOf("500")}},
+				}
+				_ = db.Create(&ord).Error
+				oids[i] = ord.ID
+			}
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var mu sync.Mutex
+			errs := make(chan error, 10)
+			for _, oid := range oids {
+				wg.Add(1)
+				go func(id uint) {
+					defer wg.Done()
+					<-start
+					t0 := time.Now()
+					if err := svc.HandleOrderPaid(id); err != nil {
+						errs <- err
+						return
+					}
+					dt := time.Since(t0)
+					mu.Lock()
+					durations = append(durations, dt)
+					mu.Unlock()
+				}(oid)
+			}
+			close(start)
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Fatalf("%s round %d err: %v", label, round, err)
+			}
+			if capped {
+				usage, _ := store.SumActiveCommissionUsageByProfile(prof.ID)
+				if usage.StringFixed(2) != "50.00" {
+					t.Fatalf("capped round %d over/under issued: %s", round, usage.StringFixed(2))
+				}
+			}
+		}
+		sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+		var total time.Duration
+		for _, d := range durations {
+			total += d
+		}
+		avg := float64(total.Microseconds()) / float64(len(durations)) / 1000.0
+		p50 := float64(durations[len(durations)/2].Microseconds()) / 1000.0
+		p95 := float64(durations[int(float64(len(durations)-1)*0.95)].Microseconds()) / 1000.0
+		t.Logf("PR04_PERF path=%s n=%d avg=%.2fms p50=%.2fms p95=%.2fms", label, len(durations), avg, p50, p95)
+		if capped && avg > 30.0 {
+			t.Fatalf("capped avg %.2fms exceeded 30ms threshold", avg)
+		}
+	}
+
+	runBurst("uncapped", false)
+	runBurst("capped", true)
 }

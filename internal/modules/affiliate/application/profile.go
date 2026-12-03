@@ -5,10 +5,14 @@ import (
 	"math/big"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	affiliatecontract "github.com/dujiao-next/internal/modules/affiliate/contract"
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/shopspring/decimal"
 )
 
 // UpdateAffiliateProfileStatus 管理端更新返利用户状态
@@ -51,6 +55,88 @@ func (s *Service) BatchUpdateAffiliateProfileStatus(profileIDs []uint, rawStatus
 		return 0, nil
 	}
 	return s.repo.BatchUpdateProfileStatus(normalizedIDs, nextStatus, time.Now())
+}
+
+// UpdateAffiliateProfileConfig updates per-promoter exclusive rate, caps, and internal note.
+func (s *Service) UpdateAffiliateProfileConfig(profileID uint, input ProfileConfigInput) (*affiliatedomain.Profile, error) {
+	if profileID == 0 || s.repo == nil {
+		return nil, ErrNotFound
+	}
+	update, err := normalizeProfileConfigUpdate(input)
+	if err != nil {
+		return nil, err
+	}
+	profile, err := s.repo.GetProfileByID(profileID)
+	if err != nil {
+		return nil, err
+	}
+	if profile == nil {
+		return nil, ErrNotFound
+	}
+	if err := s.repo.UpdateProfileConfig(profileID, update, time.Now()); err != nil {
+		return nil, err
+	}
+	return s.repo.GetProfileByID(profileID)
+}
+
+// BatchUpdateAffiliateProfileConfig batch-updates per-promoter exclusive rate, caps, and internal note.
+func (s *Service) BatchUpdateAffiliateProfileConfig(profileIDs []uint, input ProfileConfigInput) (int64, error) {
+	if s.repo == nil {
+		return 0, ErrNotFound
+	}
+	update, err := normalizeProfileConfigUpdate(input)
+	if err != nil {
+		return 0, err
+	}
+	normalizedIDs := normalizeAffiliateProfileIDs(profileIDs)
+	if len(normalizedIDs) == 0 {
+		return 0, nil
+	}
+	return s.repo.BatchUpdateProfileConfig(normalizedIDs, update, time.Now())
+}
+
+func normalizeProfileConfigUpdate(input ProfileConfigInput) (affiliatecontract.ProfileConfigUpdate, error) {
+	if !input.SetCommissionRatePercent && !input.SetCommissionCapAmount && !input.SetOrderCommissionCapAmount && !input.SetRateNote {
+		return affiliatecontract.ProfileConfigUpdate{}, ErrProfileConfigInvalid
+	}
+	out := affiliatecontract.ProfileConfigUpdate{
+		SetCommissionRatePercent:    input.SetCommissionRatePercent,
+		SetCommissionCapAmount:      input.SetCommissionCapAmount,
+		SetOrderCommissionCapAmount: input.SetOrderCommissionCapAmount,
+		SetRateNote:                 input.SetRateNote,
+	}
+	if input.SetCommissionRatePercent && input.CommissionRatePercent != nil {
+		rate := input.CommissionRatePercent.Decimal.Round(2)
+		if rate.IsNegative() || rate.GreaterThan(decimal.NewFromInt(100)) {
+			return affiliatecontract.ProfileConfigUpdate{}, ErrProfileConfigInvalid
+		}
+		v := money.FromDecimal(rate)
+		out.CommissionRatePercent = &v
+	}
+	if input.SetCommissionCapAmount && input.CommissionCapAmount != nil {
+		capAmt := input.CommissionCapAmount.Decimal.Round(2)
+		if capAmt.LessThanOrEqual(decimal.Zero) {
+			return affiliatecontract.ProfileConfigUpdate{}, ErrProfileConfigInvalid
+		}
+		v := money.FromDecimal(capAmt)
+		out.CommissionCapAmount = &v
+	}
+	if input.SetOrderCommissionCapAmount && input.OrderCommissionCapAmount != nil {
+		orderCap := input.OrderCommissionCapAmount.Decimal.Round(2)
+		if orderCap.LessThanOrEqual(decimal.Zero) {
+			return affiliatecontract.ProfileConfigUpdate{}, ErrProfileConfigInvalid
+		}
+		v := money.FromDecimal(orderCap)
+		out.OrderCommissionCapAmount = &v
+	}
+	if input.SetRateNote {
+		note := strings.TrimSpace(input.RateNote)
+		if utf8.RuneCountInString(note) > 255 {
+			return affiliatecontract.ProfileConfigUpdate{}, ErrProfileConfigInvalid
+		}
+		out.RateNote = note
+	}
+	return out, nil
 }
 
 // OpenAffiliate 为用户开通推广返利

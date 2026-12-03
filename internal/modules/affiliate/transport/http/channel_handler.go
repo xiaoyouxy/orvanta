@@ -183,20 +183,53 @@ func (h *ChannelHandler) GetAffiliateDashboard(c *gin.Context) {
 	}
 
 	channelresponse.Success(c, gin.H{
-		"opened":                 dashboard.Opened,
-		"affiliate_code":         dashboard.AffiliateCode,
-		"status":                 dashboard.Status,
-		"promotion_path":         dashboard.PromotionPath,
-		"click_count":            dashboard.ClickCount,
-		"valid_order_count":      dashboard.ValidOrderCount,
-		"conversion_rate":        dashboard.ConversionRate,
-		"pending_commission":     dashboard.PendingCommission,
-		"available_commission":   dashboard.AvailableCommission,
-		"withdrawing_commission": dashboard.WithdrawingCommission,
-		"withdrawn_commission":   dashboard.WithdrawnCommission,
-		"min_withdraw_amount":    setting.MinWithdrawAmount,
-		"withdraw_channels":      setting.WithdrawChannels,
+		"opened":                      dashboard.Opened,
+		"affiliate_code":              dashboard.AffiliateCode,
+		"status":                      dashboard.Status,
+		"promotion_path":              dashboard.PromotionPath,
+		"click_count":                 dashboard.ClickCount,
+		"valid_order_count":           dashboard.ValidOrderCount,
+		"conversion_rate":             dashboard.ConversionRate,
+		"pending_commission":          dashboard.PendingCommission,
+		"available_commission":        dashboard.AvailableCommission,
+		"withdrawing_commission":      dashboard.WithdrawingCommission,
+		"withdrawn_commission":        dashboard.WithdrawnCommission,
+		"commission_rate_percent":     dashboard.CommissionRatePercent,
+		"commission_cap_amount":       dashboard.CommissionCapAmount,
+		"order_commission_cap_amount": dashboard.OrderCommissionCapAmount,
+		"used_commission_quota":       dashboard.UsedCommissionQuota,
+		"min_withdraw_amount":         setting.MinWithdrawAmount,
+		"withdraw_channels":           setting.WithdrawChannels,
 	})
+}
+
+// GetProductRates GET /api/v1/channel/affiliate/products/:id/rates
+func (h *ChannelHandler) GetProductRates(c *gin.Context) {
+	userID, channelUserID, ok := h.resolveChannelAffiliateUserID(c)
+	if !ok {
+		return
+	}
+	productID, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		channelresponse.Error(c, http.StatusBadRequest, response.CodeBadRequest, "validation_error", "error.bad_request", nil)
+		return
+	}
+	data, err := h.affiliate.GetProductRates(userID, productID)
+	if err != nil {
+		switch {
+		case errors.Is(err, affiliateapp.ErrDisabled):
+			channelresponse.Error(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_disabled", "error.forbidden", nil)
+		case errors.Is(err, affiliateapp.ErrNotOpened):
+			channelresponse.Error(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_not_opened", "error.bad_request", nil)
+		case errors.Is(err, affiliateapp.ErrNotFound):
+			channelresponse.Error(c, http.StatusNotFound, response.CodeNotFound, "product_not_found", "error.product_not_found", nil)
+		default:
+			ginutil.RequestLog(c).Errorw("channel_affiliate_product_rates_failed", "user_id", userID, "channel_user_id", channelUserID, "product_id", productID, "error", err)
+			channelresponse.Error(c, http.StatusInternalServerError, response.CodeInternal, "affiliate_product_rates_failed", "error.user_fetch_failed", err)
+		}
+		return
+	}
+	channelresponse.Success(c, data)
 }
 
 // ListAffiliateCommissions GET /api/v1/channel/affiliate/commissions

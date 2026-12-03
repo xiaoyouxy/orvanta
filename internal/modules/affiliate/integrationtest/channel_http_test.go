@@ -16,6 +16,7 @@ import (
 
 	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 	affiliategormstore "github.com/dujiao-next/internal/modules/affiliate/infrastructure/gormstore"
+	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 
 	userstore "github.com/dujiao-next/internal/modules/identity/user/infrastructure/gormstore"
 
@@ -524,4 +525,134 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
 	if withdrawCount != 1 {
 		t.Fatalf("expected 1 withdraw request, got %d", withdrawCount)
 	}
+}
+
+func TestChannelAffiliateProductRatesAndDashboardCaps(t *testing.T) {
+	dsn := fmt.Sprintf("file:channel_affiliate_rates_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite failed: %v", err)
+	}
+	if err := db.AutoMigrate(
+		&userdomain.User{},
+		&externalidentitydomain.Identity{},
+		&emailverificationdomain.Code{},
+		&settingsstore.SettingRecord{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Click{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+	); err != nil {
+		t.Fatalf("auto migrate failed: %v", err)
+	}
+	gormdb.DB = db
+
+	userRepo := userstore.New(db)
+	identityRepo := externalidentitystore.New(db)
+	emailVerifyRepo := emailverificationstore.New(db)
+	settingSvc := settingsapp.NewService(settingsstore.New(db))
+	_, _ = settingSvc.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{Enabled: true, CommissionRate: 5, MinWithdrawAmount: 10, WithdrawChannels: []string{"usdt"}})
+
+	products := []productdomain.Product{
+		{ID: 101, IsActive: true, AffiliateRatePercent: ratePtr("20")},
+		{ID: 102, IsActive: true, AffiliateRatePercent: ratePtr("0")},
+	}
+	skus := []productdomain.ProductSKU{
+		{ID: 201, ProductID: 101, AffiliateRatePercent: ratePtr("30")},
+		{ID: 202, ProductID: 101, AffiliateRatePercent: ratePtr("0")},
+	}
+	prodReader := channelProductReader{products: products}
+	skuReader := channelSKUReader{skus: skus}
+	affiliateSvc := affiliateapp.NewService(affiliategormstore.New(db), userRepo, channelAffiliateOrderReader{db: db}, prodReader, skuReader, settingSvc)
+	userAuthSvc := userauthapp.NewService(&config.Config{}, userRepo, identityRepo, emailVerifyRepo, nil, nil, nil)
+	userAuthSvc.SetAuthUnitOfWork(userauthgormstore.New(db))
+	handler := affiliatetransport.NewChannelHandler(affiliateSvc, channelAffiliateUserAdapter{auth: userAuthSvc}, settingSvc)
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	affiliatetransport.RegisterChannelRoutes(router.Group("/api/v1/channel"), handler)
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	user := userdomain.User{Email: "chan-partner@example.com", Status: constants.UserStatusActive}
+	_ = db.Create(&user).Error
+	_ = db.Create(&externalidentitydomain.Identity{UserID: user.ID, Provider: constants.UserOAuthProviderTelegram, ProviderUserID: "881122"}).Error
+	profile := affiliatedomain.Profile{
+		UserID: user.ID, AffiliateCode: "CHANP12", Status: constants.AffiliateProfileStatusActive,
+		CommissionRatePercent: ratePtr("12"), CommissionCapAmount: ratePtr("50"), OrderCommissionCapAmount: ratePtr("30"), RateNote: "secret internal note",
+	}
+	_ = db.Create(&profile).Error
+
+	resp, err := http.Get(server.URL + "/api/v1/channel/affiliate/products/101/rates?channel_user_id=881122")
+	if err != nil {
+		t.Fatalf("get channel product rates: %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	payload := decodeChannelAffiliateResponse(t, resp)
+	if payload.Data["rate_percent"] != "12.00" {
+		t.Fatalf("expected channel product rate 12.00, got %v", payload.Data["rate_percent"])
+	}
+
+	respZero, err := http.Get(server.URL + "/api/v1/channel/affiliate/products/102/rates?channel_user_id=881122")
+	if err != nil {
+		t.Fatalf("get zero product rates: %v", err)
+	}
+	t.Cleanup(func() { _ = respZero.Body.Close() })
+	payloadZero := decodeChannelAffiliateResponse(t, respZero)
+	if payloadZero.Data["rate_percent"] != "0.00" {
+		t.Fatalf("expected channel zero product rate 0.00, got %v", payloadZero.Data["rate_percent"])
+	}
+
+	dashResp, err := http.Get(server.URL + "/api/v1/channel/affiliate/dashboard?channel_user_id=881122")
+	if err != nil {
+		t.Fatalf("get channel dashboard: %v", err)
+	}
+	t.Cleanup(func() { _ = dashResp.Body.Close() })
+	dashPayload := decodeChannelAffiliateResponse(t, dashResp)
+	if dashPayload.Data["commission_rate_percent"] != "12.00" ||
+		dashPayload.Data["commission_cap_amount"] != "50.00" ||
+		dashPayload.Data["order_commission_cap_amount"] != "30.00" ||
+		dashPayload.Data["used_commission_quota"] != "0.00" {
+		t.Fatalf("unexpected channel dashboard cap fields: %+v", dashPayload.Data)
+	}
+	if _, leaked := dashPayload.Data["rate_note"]; leaked {
+		t.Fatalf("channel dashboard leaked rate_note: %+v", dashPayload.Data)
+	}
+}
+
+type channelProductReader struct{ products []productdomain.Product }
+
+func (r channelProductReader) ListByIDs(ids []uint) ([]productdomain.Product, error) {
+	want := make(map[uint]struct{}, len(ids))
+	for _, id := range ids {
+		want[id] = struct{}{}
+	}
+	var out []productdomain.Product
+	for _, p := range r.products {
+		if _, ok := want[p.ID]; ok {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+type channelSKUReader struct{ skus []productdomain.ProductSKU }
+
+func (r channelSKUReader) ListByIDs(ids []uint) ([]productdomain.ProductSKU, error) {
+	return r.skus, nil
+}
+
+func (r channelSKUReader) ListByProduct(productID uint, _ bool) ([]productdomain.ProductSKU, error) {
+	var out []productdomain.ProductSKU
+	for _, s := range r.skus {
+		if s.ProductID == productID {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }

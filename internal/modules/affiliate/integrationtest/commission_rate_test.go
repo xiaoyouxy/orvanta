@@ -308,3 +308,86 @@ func TestGetProductRates(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveAffiliateRateWithSourcePlanA(t *testing.T) {
+	global := decimal.RequireFromString("10")
+	tests := []struct {
+		name       string
+		sku        *money.Amount
+		product    *money.Amount
+		profile    *money.Amount
+		global     decimal.Decimal
+		wantRate   string
+		wantSource string
+	}{
+		{"product zero blocks partner override", nil, ratePtr("0"), ratePtr("12"), global, "0", "product"},
+		{"sku zero blocks partner override", ratePtr("0"), ratePtr("5"), ratePtr("12"), global, "0", "sku"},
+		{"partner 12 overrides lower product 5", nil, ratePtr("5"), ratePtr("12"), global, "12", "profile"},
+		{"partner 12 overrides higher product 20", nil, ratePtr("20"), ratePtr("12"), global, "12", "profile"},
+		{"partner 12 overrides sku 30", ratePtr("30"), ratePtr("5"), ratePtr("12"), global, "12", "profile"},
+		{"partner zero disables commission", ratePtr("30"), ratePtr("20"), ratePtr("0"), global, "0", "profile"},
+		{"partner nil falls back to sku", ratePtr("30"), ratePtr("20"), nil, global, "30", "sku"},
+		{"partner nil falls back to product", nil, ratePtr("20"), nil, global, "20", "product"},
+		{"partner nil falls back to global", nil, nil, nil, global, "10", "global"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rate, source := affiliateapp.ResolveAffiliateRateWithSource(tc.sku, tc.product, tc.profile, tc.global)
+			if !rate.Equal(decimal.RequireFromString(tc.wantRate)) || source != tc.wantSource {
+				t.Fatalf("got (%s, %s), want (%s, %s)", rate, source, tc.wantRate, tc.wantSource)
+			}
+		})
+	}
+}
+
+func TestGetProductRatesWithPartnerOverride(t *testing.T) {
+	_, db, _ := setupAffiliateServiceTest(t)
+	user := createAffiliateTestUser(t, db, "partner-rates@example.com")
+	profile := createAffiliateTestProfile(t, db, user.ID, "PARTNER12", constants.AffiliateProfileStatusActive)
+	if err := db.Model(&affiliatedomain.Profile{}).Where("id = ?", profile.ID).Update("commission_rate_percent", ratePtr("12")).Error; err != nil {
+		t.Fatalf("set partner rate: %v", err)
+	}
+	settings := settingsapp.NewService(memorysettings.New())
+	_, _ = settings.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{Enabled: true, CommissionRate: 5})
+
+	svc := affiliateapp.NewService(
+		affiliategormstore.New(db),
+		userstore.New(db),
+		staticOrderReader{},
+		rateProductReader{[]productdomain.Product{{ID: 1, IsActive: true, AffiliateRatePercent: ratePtr("20")}}},
+		rateSKUReader{[]productdomain.ProductSKU{
+			{ID: 11, ProductID: 1, AffiliateRatePercent: ratePtr("30")},
+			{ID: 12, ProductID: 1, AffiliateRatePercent: ratePtr("0")},
+		}},
+		settings,
+	)
+	got, err := svc.GetProductRates(user.ID, 1)
+	if err != nil {
+		t.Fatalf("GetProductRates: %v", err)
+	}
+	if got.RatePercent.String() != "12.00" {
+		t.Fatalf("expected product rate 12.00, got %s", got.RatePercent.String())
+	}
+	skuWant := map[uint]string{11: "12.00", 12: "0.00"}
+	for _, sku := range got.SKUs {
+		if sku.RatePercent.String() != skuWant[sku.SKUID] {
+			t.Fatalf("sku %d rate = %s, want %s", sku.SKUID, sku.RatePercent.String(), skuWant[sku.SKUID])
+		}
+	}
+
+	svcZero := affiliateapp.NewService(
+		affiliategormstore.New(db),
+		userstore.New(db),
+		staticOrderReader{},
+		rateProductReader{[]productdomain.Product{{ID: 2, IsActive: true, AffiliateRatePercent: ratePtr("0")}}},
+		rateSKUReader{[]productdomain.ProductSKU{{ID: 21, ProductID: 2, AffiliateRatePercent: ratePtr("25")}}},
+		settings,
+	)
+	gotZero, err := svcZero.GetProductRates(user.ID, 2)
+	if err != nil {
+		t.Fatalf("GetProductRates zero product: %v", err)
+	}
+	if gotZero.RatePercent.String() != "0.00" || len(gotZero.SKUs) != 1 || gotZero.SKUs[0].RatePercent.String() != "0.00" {
+		t.Fatalf("expected 0.00 for disabled product & SKU, got %+v", gotZero)
+	}
+}

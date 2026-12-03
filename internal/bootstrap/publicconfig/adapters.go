@@ -59,7 +59,7 @@ func (a publicConfigSettingsAdapter) GetAffiliateSettingMap() (map[string]interf
 	if err != nil {
 		return nil, err
 	}
-	return map[string]interface{}(settingsintegration.EncodeAffiliateSetting(setting)), nil
+	return map[string]interface{}(settingsintegration.EncodePublicAffiliateSetting(setting)), nil
 }
 
 func (a publicConfigSettingsAdapter) GetSMTPEnabled() bool {
