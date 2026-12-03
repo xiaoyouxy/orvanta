@@ -825,14 +825,14 @@ func (r *Store) UpdateFieldsWhereWalletPaid(id uint, updates map[string]interfac
 	return result.RowsAffected, result.Error
 }
 
-// GetByIDForUpdate 在事务中使用 SELECT ... FOR UPDATE 加行锁后读取订单,
-// 不存在返回 (nil, nil)。SQLite 上 clause.Locking 是 no-op,PostgreSQL 上是真锁。
+// GetByIDForUpdate 在事务中使用 SELECT ... FOR NO KEY UPDATE 加行锁后读取订单,
+// 不存在返回 (nil, nil)。PostgreSQL 下与外键 FOR KEY SHARE 兼容且仍串行所有订单写操作，SQLite 下为 no-op。
 func (r *Store) GetByIDForUpdate(id uint) (*orderdomain.Order, error) {
 	if id == 0 {
 		return nil, nil
 	}
 	var order orderdomain.Order
-	if err := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).
+	if err := r.db.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
 		Where("orders.deleted_at IS NULL").
 		First(&order, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -850,7 +850,7 @@ func (r *Store) GetByIDForUpdateWithChildren(id uint) (*orderdomain.Order, error
 		return nil, nil
 	}
 	var order orderdomain.Order
-	err := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).
+	err := r.db.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
 		Where("orders.deleted_at IS NULL").
 		Preload("Items", "deleted_at IS NULL").
 		Preload("Children", "deleted_at IS NULL").

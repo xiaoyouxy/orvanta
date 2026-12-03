@@ -17,7 +17,7 @@ func MaskOrderNo(orderNo string) string {
 	}
 	runes := []rune(trimmed)
 	n := len(runes)
-	if n <= 2 {
+	if n <= 4 {
 		return "****"
 	}
 	if n <= 8 {

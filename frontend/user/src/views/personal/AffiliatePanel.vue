@@ -151,7 +151,7 @@
                   <Badge :variant="commissionStatusVariant(item.status)" size="sm">
                     {{ commissionStatusLabel(item.status) }}
                   </Badge>
-                  <span v-if="item.invalid_reason" class="text-[11px] text-muted-foreground">{{ item.invalid_reason }}</span>
+                  <span v-if="item.invalid_reason" class="text-[11px] text-muted-foreground">{{ invalidReasonLabel(item.invalid_reason) }}</span>
                 </div>
               </TableCell>
               <TableCell class="px-4 text-xs text-muted-foreground">{{ formatDate(item.confirm_at) }}</TableCell>
@@ -463,6 +463,14 @@ const commissionStatusVariant = (status?: string): BadgeTone => {
   if (status === AFFILIATE_COMMISSION_STATUS_AVAILABLE) return 'success'
   if (status === AFFILIATE_COMMISSION_STATUS_WITHDRAWN) return 'info'
   return 'neutral'
+}
+
+const invalidReasonLabel = (reason?: string) => {
+  const code = String(reason || '').trim()
+  if (!code) return ''
+  const key = `personalCenter.affiliate.invalidReasons.${code}`
+  const translated = t(key)
+  return translated === key ? code : translated
 }
 
 const withdrawStatusLabel = (status?: string) => {

@@ -672,6 +672,15 @@
         "rejected": "Rejected",
         "withdrawn": "Withdrawn"
       },
+      "invalidReasons": {
+        "order_refunded": "Order refunded",
+        "order_refunded_manual": "Manual order refund",
+        "order_refunded_to_wallet": "Refunded to wallet",
+        "order_canceled": "Order canceled",
+        "order_canceled_by_user": "Canceled by buyer",
+        "order_canceled_by_admin": "Canceled by admin",
+        "order_expired_canceled": "Expired order canceled"
+      },
       "withdrawStatus": {
         "pendingReview": "Pending Review",
         "rejected": "Rejected",

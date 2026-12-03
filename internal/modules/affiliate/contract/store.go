@@ -93,6 +93,7 @@ type Store interface {
 	UpdateProfileStatus(id uint, status string, updatedAt time.Time) error
 	BatchUpdateProfileStatus(ids []uint, status string, updatedAt time.Time) (int64, error)
 	GetProfileByUserID(userID uint) (*domain.Profile, error)
+	GetProfileByUserIDForUpdate(userID uint) (*domain.Profile, error)
 	GetProfileByCode(code string) (*domain.Profile, error)
 	CreateProfile(profile *domain.Profile) error
 	ListProfiles(filter ProfileListFilter) ([]domain.Profile, int64, error)
@@ -109,6 +110,7 @@ type Store interface {
 	ListCommissionsByOrder(orderID uint, statuses []string) ([]domain.Commission, error)
 	ListCommissionsByOrderForUpdate(orderID uint, statuses []string) ([]domain.Commission, error)
 	ListCommissionsByWithdrawIDForUpdate(withdrawID uint) ([]domain.Commission, error)
+	ListCommissionsForWithdrawPayForUpdate(withdrawID uint) ([]domain.Commission, error)
 	MarkPendingCommissionsAvailable(before, now time.Time) (int64, error)
 	CountValidOrdersByProfile(profileID uint) (int64, error)
 	SumCommissionByProfile(profileID uint, statuses []string, unboundOnly bool) (decimal.Decimal, error)

@@ -69,6 +69,14 @@ func TestCommissionOmitsSensitiveFields(t *testing.T) {
 	if resp.OrderNoMasked != "DJ20****7890" {
 		t.Errorf("expected masked order no DJ20****7890, got %q", resp.OrderNoMasked)
 	}
+	for _, short := range []string{"A", "AB", "ABC", "ABCD"} {
+		if got := MaskOrderNo(short); got != "****" {
+			t.Errorf("MaskOrderNo(%q) = %q, want ****", short, got)
+		}
+	}
+	if got := MaskOrderNo("ABCDE"); got != "AB****DE" {
+		t.Errorf("MaskOrderNo(ABCDE) = %q, want AB****DE", got)
+	}
 	for _, expected := range []string{`"order_no_masked"`, `"base_amount"`, `"rate_percent"`, `"rate_source"`, `"invalid_reason"`, `"commission_amount"`} {
 		if !strings.Contains(jsonStr, expected) {
 			t.Errorf("expected field %s in %s", expected, jsonStr)

@@ -672,6 +672,15 @@
         "rejected": "已失效",
         "withdrawn": "已提現"
       },
+      "invalidReasons": {
+        "order_refunded": "訂單退款",
+        "order_refunded_manual": "訂單手動退款",
+        "order_refunded_to_wallet": "訂單退至餘額",
+        "order_canceled": "訂單取消",
+        "order_canceled_by_user": "用戶取消訂單",
+        "order_canceled_by_admin": "管理員取消訂單",
+        "order_expired_canceled": "訂單逾時取消"
+      },
       "withdrawStatus": {
         "pendingReview": "待審核",
         "rejected": "已拒絕",

@@ -50,7 +50,7 @@ func (r *Store) GetProfileByIDForUpdate(id uint) (*affiliatedomain.Profile, erro
 		return nil, nil
 	}
 	var profile affiliatedomain.Profile
-	if err := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).
+	if err := r.db.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
 		Where("affiliate_profiles.deleted_at IS NULL").
 		First(&profile, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -98,6 +98,23 @@ func (r *Store) GetProfileByUserID(userID uint) (*affiliatedomain.Profile, error
 	}
 	var profile affiliatedomain.Profile
 	if err := r.db.Preload("User", "deleted_at IS NULL").Where("user_id = ? AND affiliate_profiles.deleted_at IS NULL", userID).First(&profile).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &profile, nil
+}
+
+// GetProfileByUserIDForUpdate locks and loads a user's affiliate profile inside a transaction.
+func (r *Store) GetProfileByUserIDForUpdate(userID uint) (*affiliatedomain.Profile, error) {
+	if userID == 0 {
+		return nil, nil
+	}
+	var profile affiliatedomain.Profile
+	if err := r.db.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
+		Where("user_id = ? AND affiliate_profiles.deleted_at IS NULL", userID).
+		First(&profile).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
@@ -357,6 +374,33 @@ func (r *Store) ListCommissionsByWithdrawIDForUpdate(withdrawID uint) ([]affilia
 	return rows, nil
 }
 
+// ListCommissionsForWithdrawPayForUpdate locks all commissions bound to the withdraw and any sibling rows of the same orders in id ASC order.
+func (r *Store) ListCommissionsForWithdrawPayForUpdate(withdrawID uint) ([]affiliatedomain.Commission, error) {
+	if withdrawID == 0 {
+		return []affiliatedomain.Commission{}, nil
+	}
+	var orderIDs []uint
+	if err := r.db.Model(&affiliatedomain.Commission{}).
+		Distinct("order_id").
+		Where("withdraw_request_id = ? AND deleted_at IS NULL", withdrawID).
+		Pluck("order_id", &orderIDs).Error; err != nil {
+		return nil, err
+	}
+	query := r.db.Model(&affiliatedomain.Commission{}).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("deleted_at IS NULL")
+	if len(orderIDs) > 0 {
+		query = query.Where("(withdraw_request_id = ? OR order_id IN ?)", withdrawID, orderIDs)
+	} else {
+		query = query.Where("withdraw_request_id = ?", withdrawID)
+	}
+	var rows []affiliatedomain.Commission
+	if err := query.Order("id asc").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 // MarkPendingCommissionsAvailable 批量将待确认佣金转可提现
 func (r *Store) MarkPendingCommissionsAvailable(before, now time.Time) (int64, error) {
 	result := r.db.Model(&affiliatedomain.Commission{}).
@@ -495,7 +539,7 @@ func (r *Store) GetWithdrawByIDForUpdate(id uint) (*affiliatedomain.WithdrawRequ
 		return nil, nil
 	}
 	var row affiliatedomain.WithdrawRequest
-	if err := r.db.Where("affiliate_withdraw_requests.deleted_at IS NULL").Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, id).Error; err != nil {
+	if err := r.db.Where("affiliate_withdraw_requests.deleted_at IS NULL").Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&row, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}

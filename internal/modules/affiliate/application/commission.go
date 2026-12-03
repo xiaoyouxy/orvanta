@@ -252,6 +252,11 @@ func (s *Service) ReconcileOrderCommission(
 	if repoTx == nil || rootOrder == nil || rootOrder.ID == 0 {
 		return nil
 	}
+	if rootOrder.AffiliateProfileID != nil && *rootOrder.AffiliateProfileID > 0 {
+		if _, err := repoTx.GetProfileByIDForUpdate(*rootOrder.AffiliateProfileID); err != nil {
+			return err
+		}
+	}
 	rows, err := repoTx.ListCommissionsByOrderForUpdate(rootOrder.ID, nil)
 	if err != nil {
 		return err

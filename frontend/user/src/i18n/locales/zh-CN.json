@@ -620,6 +620,15 @@
         "rejected": "已失效",
         "withdrawn": "已提现"
       },
+      "invalidReasons": {
+        "order_refunded": "订单退款",
+        "order_refunded_manual": "订单手动退款",
+        "order_refunded_to_wallet": "订单退至余额",
+        "order_canceled": "订单取消",
+        "order_canceled_by_user": "用户取消订单",
+        "order_canceled_by_admin": "管理员取消订单",
+        "order_expired_canceled": "订单超时取消"
+      },
       "withdrawStatus": {
         "pendingReview": "待审核",
         "rejected": "已拒绝",

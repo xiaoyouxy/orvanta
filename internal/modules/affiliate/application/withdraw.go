@@ -49,7 +49,7 @@ func (s *Service) ApplyWithdraw(userID uint, input WithdrawApplyInput) (*affilia
 
 	var createdID uint
 	err = s.repo.WithinTransaction(func(repoTx affiliatecontract.Store) error {
-		profile, err := repoTx.GetProfileByUserID(userID)
+		profile, err := repoTx.GetProfileByUserIDForUpdate(userID)
 		if err != nil {
 			return err
 		}
@@ -175,20 +175,15 @@ func (s *Service) ReviewWithdraw(adminID, withdrawID uint, action, rejectReason 
 			return ErrWithdrawStatusInvalid
 		}
 
-		commissions, err := repoTx.ListCommissionsByWithdrawIDForUpdate(withdrawID)
-		if err != nil {
-			return err
-		}
-		ids := make([]uint, 0, len(commissions))
-		for _, commission := range commissions {
-			ids = append(ids, commission.ID)
-		}
-
 		now := time.Now()
 		req.ProcessedBy = &adminID
 		req.ProcessedAt = &now
 		req.UpdatedAt = now
 		if act == constants.AffiliateWithdrawActionReject {
+			commissions, err := repoTx.ListCommissionsByWithdrawIDForUpdate(withdrawID)
+			if err != nil {
+				return err
+			}
 			req.Status = constants.AffiliateWithdrawStatusRejected
 			req.RejectReason = rejectReason
 			cleanIDs := make([]uint, 0, len(commissions))
@@ -240,11 +235,29 @@ func (s *Service) ReviewWithdraw(adminID, withdrawID uint, action, rejectReason 
 				}
 			}
 		} else {
+			allRows, err := repoTx.ListCommissionsForWithdrawPayForUpdate(withdrawID)
+			if err != nil {
+				return err
+			}
 			req.Status = constants.AffiliateWithdrawStatusPaid
 			req.RejectReason = ""
+			boundIDs := make([]uint, 0, len(allRows))
 			totalDeferred := decimal.Zero
-			for _, commission := range commissions {
-				totalDeferred = totalDeferred.Add(commission.DeferredRefundDeduct.Decimal.Round(2))
+			uncollectedByOrder := make(map[uint]decimal.Decimal)
+			siblingsByOrder := make(map[uint][]affiliatedomain.Commission)
+			for _, row := range allRows {
+				if row.WithdrawRequestID != nil && *row.WithdrawRequestID == withdrawID {
+					boundIDs = append(boundIDs, row.ID)
+					deduct := row.DeferredRefundDeduct.Decimal.Round(2)
+					if deduct.GreaterThan(decimal.Zero) {
+						totalDeferred = totalDeferred.Add(deduct)
+						uncollectedByOrder[row.OrderID] = uncollectedByOrder[row.OrderID].Add(deduct).Round(2)
+					}
+					continue
+				}
+				if row.Status != constants.AffiliateCommissionStatusRejected && row.Status != constants.AffiliateCommissionStatusWithdrawn {
+					siblingsByOrder[row.OrderID] = append(siblingsByOrder[row.OrderID], row)
+				}
 			}
 			if totalDeferred.GreaterThan(decimal.Zero) {
 				logger.Warnw("affiliate_withdraw_paid_with_refund_warning",
@@ -253,12 +266,85 @@ func (s *Service) ReviewWithdraw(adminID, withdrawID uint, action, rejectReason 
 					"deferred_refund_deduct", totalDeferred.StringFixed(2),
 				)
 			}
-			if err := repoTx.BatchUpdateCommissions(ids, map[string]interface{}{
+			if err := repoTx.BatchUpdateCommissions(boundIDs, map[string]interface{}{
 				"status":                 constants.AffiliateCommissionStatusWithdrawn,
 				"deferred_refund_deduct": money.FromDecimal(decimal.Zero),
 				"updated_at":             now,
 			}); err != nil {
 				return err
+			}
+			for orderID, needShift := range uncollectedByOrder {
+				if needShift.LessThanOrEqual(decimal.Zero) {
+					continue
+				}
+				siblings := siblingsByOrder[orderID]
+				if len(siblings) == 0 {
+					continue
+				}
+				freeIndices := make([]int, 0, len(siblings))
+				frozenIndices := make([]int, 0, len(siblings))
+				for i := range siblings {
+					if siblings[i].WithdrawRequestID == nil {
+						freeIndices = append(freeIndices, i)
+					} else {
+						frozenIndices = append(frozenIndices, i)
+					}
+				}
+				for idx := len(freeIndices) - 1; idx >= 0 && needShift.GreaterThan(decimal.Zero); idx-- {
+					item := siblings[freeIndices[idx]]
+					curAmount := item.CommissionAmount.Decimal.Round(2)
+					if curAmount.LessThanOrEqual(decimal.Zero) {
+						continue
+					}
+					take := curAmount
+					if needShift.LessThan(take) {
+						take = needShift
+					}
+					nextAmount := curAmount.Sub(take).Round(2)
+					if nextAmount.IsNegative() {
+						nextAmount = decimal.Zero
+					}
+					curBase := item.BaseAmount.Decimal.Round(2)
+					nextBase := decimal.Zero
+					if nextAmount.GreaterThan(decimal.Zero) && curBase.GreaterThan(decimal.Zero) {
+						nextBase = curBase.Mul(nextAmount).Div(curAmount).Round(2)
+						if nextBase.GreaterThan(curBase) {
+							nextBase = curBase
+						}
+					}
+					item.CommissionAmount = money.FromDecimal(nextAmount)
+					item.BaseAmount = money.FromDecimal(nextBase)
+					item.UpdatedAt = now
+					if nextAmount.LessThanOrEqual(decimal.Zero) {
+						item.Status = constants.AffiliateCommissionStatusRejected
+						item.InvalidReason = "order_refunded"
+						item.ConfirmAt = nil
+						item.AvailableAt = nil
+					}
+					if err := repoTx.UpdateCommission(&item); err != nil {
+						return err
+					}
+					needShift = needShift.Sub(take).Round(2)
+				}
+				for idx := len(frozenIndices) - 1; idx >= 0 && needShift.GreaterThan(decimal.Zero); idx-- {
+					item := siblings[frozenIndices[idx]]
+					curAmount := item.CommissionAmount.Decimal.Round(2)
+					curDeduct := item.DeferredRefundDeduct.Decimal.Round(2)
+					room := curAmount.Sub(curDeduct).Round(2)
+					if room.LessThanOrEqual(decimal.Zero) {
+						continue
+					}
+					add := room
+					if needShift.LessThan(add) {
+						add = needShift
+					}
+					item.DeferredRefundDeduct = money.FromDecimal(curDeduct.Add(add).Round(2))
+					item.UpdatedAt = now
+					if err := repoTx.UpdateCommission(&item); err != nil {
+						return err
+					}
+					needShift = needShift.Sub(add).Round(2)
+				}
 			}
 		}
 		return repoTx.UpdateWithdraw(req)
