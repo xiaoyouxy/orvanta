@@ -1897,141 +1897,226 @@ onMounted(async () => {
     </Dialog>
 
     <Dialog v-model:open="renewPlanDialogOpen">
-      <DialogScrollContent class="max-w-lg" data-testid="create-renew-plan-dialog">
-        <DialogHeader>
+      <DialogScrollContent
+        class="w-[calc(100%-2rem)] max-w-2xl p-5 sm:p-6"
+        data-testid="create-renew-plan-dialog"
+      >
+        <DialogHeader class="border-b border-border pb-3">
           <DialogTitle>{{ t('staticIpSupply.renewPlans.dialog.title') }}</DialogTitle>
         </DialogHeader>
-        <div class="space-y-4">
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.connection') }}</Label>
-              <Select v-if="canViewConnections" v-model="renewPlanCreateForm.connection_id">
-                <SelectTrigger class="h-9 w-full" data-testid="create-renew-plan-connection">
-                  <SelectValue :placeholder="t('staticIpSupply.renewPlans.dialog.connectionPlaceholder')" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem v-for="conn in sortedConnections" :key="conn.id" :value="String(conn.id)">
-                    #{{ conn.id }} {{ conn.name }}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <Input
-                v-else
-                v-model="renewPlanCreateForm.connection_id"
-                type="number"
-                min="1"
-                class="h-9"
+        <form class="space-y-5" @submit.prevent="handleCreateRenewPlan">
+          <section class="space-y-3.5">
+            <h3 class="text-xs font-medium tracking-wide text-muted-foreground">
+              {{ t('staticIpSupply.renewPlans.dialog.basicSection') }}
+            </h3>
+            <div class="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2 sm:items-end">
+              <div class="flex flex-col gap-1.5">
+                <Label for="renew-plan-connection" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.connection') }}
+                  <span class="text-destructive" aria-hidden="true">*</span>
+                </Label>
+                <Select v-if="canViewConnections" v-model="renewPlanCreateForm.connection_id">
+                  <SelectTrigger
+                    id="renew-plan-connection"
+                    class="h-9 w-full"
+                    data-testid="create-renew-plan-connection"
+                  >
+                    <SelectValue :placeholder="t('staticIpSupply.renewPlans.dialog.connectionPlaceholder')" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="conn in sortedConnections" :key="conn.id" :value="String(conn.id)">
+                      #{{ conn.id }} {{ conn.name }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input
+                  v-else
+                  id="renew-plan-connection"
+                  v-model="renewPlanCreateForm.connection_id"
+                  type="number"
+                  min="1"
+                  class="h-9"
+                />
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <Label for="renew-plan-product-line" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.productLine') }}
+                </Label>
+                <Select v-model="renewPlanCreateForm.product_line_id">
+                  <SelectTrigger id="renew-plan-product-line" class="h-9 w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.renewPlans.dialog.productLineNone') }}</SelectItem>
+                    <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
+                      {{ lineDisplayName(line) }} ({{ line.code }})
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <Label for="renew-plan-spec-key" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.specKey') }}
+                  <span class="text-destructive" aria-hidden="true">*</span>
+                </Label>
+                <Input
+                  id="renew-plan-spec-key"
+                  v-model="renewPlanCreateForm.spec_key"
+                  class="h-9 font-mono"
+                  data-testid="create-renew-plan-spec-key"
+                  :placeholder="t('staticIpSupply.renewPlans.dialog.specKeyPlaceholder')"
+                />
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <Label for="renew-plan-name" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.name') }}
+                </Label>
+                <Input
+                  id="renew-plan-name"
+                  v-model="renewPlanCreateForm.name"
+                  class="h-9"
+                  data-testid="create-renew-plan-name"
+                  :placeholder="t('staticIpSupply.renewPlans.dialog.namePlaceholder')"
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-12 sm:grid-rows-[auto_auto] sm:gap-y-1.5">
+              <div class="grid gap-1.5 sm:col-span-6 sm:row-span-2 sm:grid-rows-subgrid">
+                <Label for="renew-plan-provider-id" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.providerPlanId') }}
+                  <span class="text-destructive" aria-hidden="true">*</span>
+                </Label>
+                <Input
+                  id="renew-plan-provider-id"
+                  v-model="renewPlanCreateForm.provider_plan_id"
+                  class="h-9 font-mono"
+                  data-testid="create-renew-plan-provider-id"
+                  :placeholder="t('staticIpSupply.renewPlans.dialog.providerPlanIdPlaceholder')"
+                />
+              </div>
+              <div class="grid gap-1.5 sm:col-span-3 sm:row-span-2 sm:grid-rows-subgrid">
+                <Label for="renew-plan-duration" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.durationDays') }}
+                  <span class="text-destructive" aria-hidden="true">*</span>
+                </Label>
+                <Input
+                  id="renew-plan-duration"
+                  v-model.number="renewPlanCreateForm.duration_days"
+                  type="number"
+                  min="1"
+                  class="h-9 tabular-nums"
+                  data-testid="create-renew-plan-duration"
+                />
+              </div>
+              <div class="grid gap-1.5 sm:col-span-3 sm:row-span-2 sm:grid-rows-subgrid">
+                <Label for="renew-plan-sort-order" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.sortOrder') }}
+                </Label>
+                <Input
+                  id="renew-plan-sort-order"
+                  v-model.number="renewPlanCreateForm.sort_order"
+                  type="number"
+                  class="h-9 tabular-nums"
+                />
+              </div>
+            </div>
+          </section>
+
+          <section class="space-y-3.5 rounded-lg border border-border bg-muted/25 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-xs font-medium tracking-wide text-muted-foreground">
+                {{ t('staticIpSupply.renewPlans.dialog.pricingSection') }}
+              </h3>
+              <label
+                for="renew-plan-auto-pricing"
+                class="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground select-none"
+              >
+                <Switch
+                  id="renew-plan-auto-pricing"
+                  v-model="renewPlanCreateForm.auto_pricing"
+                  data-testid="create-renew-plan-auto-switch"
+                />
+                <span>{{ t('staticIpSupply.renewPlans.dialog.autoPricing') }}</span>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-12 sm:items-end">
+              <div class="flex flex-col gap-1.5 sm:col-span-7">
+                <Label for="renew-plan-upstream-price" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.upstreamPrice') }}
+                </Label>
+                <Input
+                  id="renew-plan-upstream-price"
+                  v-model="renewPlanCreateForm.upstream_price"
+                  type="text"
+                  inputmode="decimal"
+                  class="h-9 font-mono"
+                />
+              </div>
+              <div class="flex flex-col gap-1.5 sm:col-span-5">
+                <Label for="renew-plan-upstream-currency" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.upstreamCurrency') }}
+                </Label>
+                <Input
+                  id="renew-plan-upstream-currency"
+                  v-model="renewPlanCreateForm.upstream_currency"
+                  class="h-9 font-mono uppercase"
+                />
+              </div>
+              <div class="flex flex-col gap-1.5 sm:col-span-7">
+                <Label for="renew-plan-local-price" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.priceAmount') }}
+                  <span v-if="!renewPlanCreateForm.auto_pricing" class="text-destructive" aria-hidden="true">*</span>
+                </Label>
+                <Input
+                  id="renew-plan-local-price"
+                  v-model="renewPlanCreateForm.price_amount"
+                  type="text"
+                  inputmode="decimal"
+                  class="h-9 font-mono"
+                  data-testid="create-renew-plan-price"
+                />
+              </div>
+              <div class="flex flex-col gap-1.5 sm:col-span-5">
+                <Label for="renew-plan-local-currency" class="block leading-snug">
+                  {{ t('staticIpSupply.renewPlans.dialog.currency') }}
+                </Label>
+                <Input
+                  id="renew-plan-local-currency"
+                  v-model="renewPlanCreateForm.currency"
+                  class="h-9 font-mono uppercase"
+                />
+              </div>
+            </div>
+
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              {{ t('staticIpSupply.renewPlans.dialog.priceAmountHint') }}
+            </p>
+          </section>
+
+          <DialogFooter class="flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <label
+              for="renew-plan-is-active"
+              class="flex cursor-pointer items-center gap-2 text-sm text-foreground select-none"
+            >
+              <Switch
+                id="renew-plan-is-active"
+                v-model="renewPlanCreateForm.is_active"
+                data-testid="create-renew-plan-active-switch"
               />
-            </div>
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.productLine') }}</Label>
-              <Select v-model="renewPlanCreateForm.product_line_id">
-                <SelectTrigger class="h-9 w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem :value="ALL_VALUE">{{ t('staticIpSupply.renewPlans.dialog.productLineNone') }}</SelectItem>
-                  <SelectItem v-for="line in lines" :key="line.id" :value="String(line.id)">
-                    {{ lineDisplayName(line) }} ({{ line.code }})
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div class="space-y-1.5">
-            <Label>{{ t('staticIpSupply.renewPlans.dialog.specKey') }}</Label>
-            <Input
-              v-model="renewPlanCreateForm.spec_key"
-              class="h-9 font-mono"
-              data-testid="create-renew-plan-spec-key"
-              :placeholder="t('staticIpSupply.renewPlans.dialog.specKeyPlaceholder')"
-            />
-          </div>
-
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.providerPlanId') }}</Label>
-              <Input
-                v-model="renewPlanCreateForm.provider_plan_id"
-                class="h-9"
-                data-testid="create-renew-plan-provider-id"
-                :placeholder="t('staticIpSupply.renewPlans.dialog.providerPlanIdPlaceholder')"
-              />
-            </div>
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.durationDays') }}</Label>
-              <Input
-                v-model.number="renewPlanCreateForm.duration_days"
-                type="number"
-                min="1"
-                class="h-9"
-                data-testid="create-renew-plan-duration"
-              />
-            </div>
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.sortOrder') }}</Label>
-              <Input v-model.number="renewPlanCreateForm.sort_order" type="number" class="h-9" />
-            </div>
-          </div>
-
-          <div class="space-y-1.5">
-            <Label>{{ t('staticIpSupply.renewPlans.dialog.name') }}</Label>
-            <Input
-              v-model="renewPlanCreateForm.name"
-              class="h-9"
-              data-testid="create-renew-plan-name"
-              :placeholder="t('staticIpSupply.renewPlans.dialog.namePlaceholder')"
-            />
-          </div>
-
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.upstreamPrice') }}</Label>
-              <Input v-model="renewPlanCreateForm.upstream_price" type="text" inputmode="decimal" class="h-9" />
-            </div>
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.upstreamCurrency') }}</Label>
-              <Input v-model="renewPlanCreateForm.upstream_currency" class="h-9" />
-            </div>
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.priceAmount') }}</Label>
-              <Input
-                v-model="renewPlanCreateForm.price_amount"
-                type="text"
-                inputmode="decimal"
-                class="h-9"
-                data-testid="create-renew-plan-price"
-              />
-            </div>
-            <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.renewPlans.dialog.currency') }}</Label>
-              <Input v-model="renewPlanCreateForm.currency" class="h-9" />
-            </div>
-          </div>
-          <p class="text-xs text-muted-foreground">
-            {{ t('staticIpSupply.renewPlans.dialog.priceAmountHint') }}
-          </p>
-
-          <div class="flex flex-wrap items-center gap-6">
-            <label class="flex items-center gap-2 text-xs text-foreground">
-              <Switch v-model="renewPlanCreateForm.auto_pricing" data-testid="create-renew-plan-auto-switch" />
-              <span>{{ t('staticIpSupply.renewPlans.dialog.autoPricing') }}</span>
-            </label>
-            <label class="flex items-center gap-2 text-xs text-foreground">
-              <Switch v-model="renewPlanCreateForm.is_active" data-testid="create-renew-plan-active-switch" />
               <span>{{ t('staticIpSupply.renewPlans.dialog.isActive') }}</span>
             </label>
-          </div>
-        </div>
-        <DialogFooter class="gap-2">
-          <Button variant="outline" @click="renewPlanDialogOpen = false">
-            {{ t('staticIpSupply.renewPlans.dialog.cancel') }}
-          </Button>
-          <Button data-testid="submit-create-renew-plan-btn" :disabled="creatingRenewPlan" @click="handleCreateRenewPlan">
-            {{ creatingRenewPlan ? t('staticIpSupply.renewPlans.dialog.saving') : t('staticIpSupply.renewPlans.dialog.save') }}
-          </Button>
-        </DialogFooter>
+            <div class="flex justify-end gap-2">
+              <Button type="button" variant="outline" @click="renewPlanDialogOpen = false">
+                {{ t('staticIpSupply.renewPlans.dialog.cancel') }}
+              </Button>
+              <Button type="submit" data-testid="submit-create-renew-plan-btn" :disabled="creatingRenewPlan">
+                {{ creatingRenewPlan ? t('staticIpSupply.renewPlans.dialog.saving') : t('staticIpSupply.renewPlans.dialog.save') }}
+              </Button>
+            </div>
+          </DialogFooter>
+        </form>
       </DialogScrollContent>
     </Dialog>
   </div>

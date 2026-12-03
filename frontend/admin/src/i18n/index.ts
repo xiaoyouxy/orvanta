@@ -509,6 +509,8 @@ const messages = {
         saving: '保存中...',
         dialog: {
           title: '手动新增续费方案',
+          basicSection: '基础与套餐配置',
+          pricingSection: '定价配置',
           connection: '供应商连接',
           connectionPlaceholder: '选择供应商连接',
           productLine: '所属产品线（可选）',
@@ -5753,6 +5755,8 @@ const messages = {
         saving: '儲存中...',
         dialog: {
           title: '手動新增續費方案',
+          basicSection: '基礎與套餐設定',
+          pricingSection: '定價設定',
           connection: '供應商連線',
           connectionPlaceholder: '選擇供應商連線',
           productLine: '所屬產品線（選填）',
@@ -10997,6 +11001,8 @@ const messages = {
         saving: 'Saving...',
         dialog: {
           title: 'Create Supply Renew Plan',
+          basicSection: 'Plan & Routing Details',
+          pricingSection: 'Pricing',
           connection: 'Supplier Connection',
           connectionPlaceholder: 'Select supplier connection',
           productLine: 'Product Line (Optional)',
