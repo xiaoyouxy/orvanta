@@ -81,9 +81,19 @@ func (s *Service) ApplyWithdraw(userID uint, input WithdrawApplyInput) (*affilia
 				continue
 			}
 
-			// 最后一条记录金额大于申请剩余金额时，拆分记录避免超额冻结。
 			boundAmount := remaining.Round(2)
 			remainAmount := rowAmount.Sub(boundAmount).Round(2)
+			rowBase := commission.BaseAmount.Decimal.Round(2)
+			boundBase := decimal.Zero
+			remainBase := decimal.Zero
+			if rowBase.GreaterThan(decimal.Zero) && rowAmount.GreaterThan(decimal.Zero) {
+				boundBase = rowBase.Mul(boundAmount).Div(rowAmount).Round(2)
+				if boundBase.GreaterThan(rowBase) {
+					boundBase = rowBase
+				}
+				remainBase = rowBase.Sub(boundBase).Round(2)
+			}
+			commission.BaseAmount = money.FromDecimal(boundBase)
 			commission.CommissionAmount = money.FromDecimal(boundAmount)
 			commission.UpdatedAt = now
 			if err := repoTx.UpdateCommission(&commission); err != nil {
@@ -92,8 +102,11 @@ func (s *Service) ApplyWithdraw(userID uint, input WithdrawApplyInput) (*affilia
 
 			remainCommission := commission
 			remainCommission.ID = 0
-			remainCommission.CommissionType = buildSplitCommissionType(commission.ID)
+			remainCommission.CommissionType = buildSplitCommissionType()
+			remainCommission.BaseAmount = money.FromDecimal(remainBase)
 			remainCommission.CommissionAmount = money.FromDecimal(remainAmount)
+			remainCommission.CommissionSnapshot = nil
+			remainCommission.DeferredRefundDeduct = money.FromDecimal(decimal.Zero)
 			remainCommission.WithdrawRequestID = nil
 			remainCommission.Status = constants.AffiliateCommissionStatusAvailable
 			remainCommission.InvalidReason = ""

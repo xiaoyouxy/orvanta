@@ -1,7 +1,8 @@
 package application
 
 import (
-	"strconv"
+	"crypto/rand"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -428,12 +429,10 @@ func collectAffiliateItemIDs(order *orderdomain.Order, pick func(orderdomain.Ord
 	return ids
 }
 
-func buildSplitCommissionType(sourceID uint) string {
-	suffix := strconv.FormatInt(time.Now().UnixNano()%1000000, 10)
-	base := affiliateSplitTypePrefix + strconv.FormatUint(uint64(sourceID), 36)
-	result := base + suffix
-	if len(result) > 20 {
-		return result[:20]
+func buildSplitCommissionType() string {
+	var buf [6]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		panic(err)
 	}
-	return result
+	return affiliateSplitTypePrefix + hex.EncodeToString(buf[:])
 }

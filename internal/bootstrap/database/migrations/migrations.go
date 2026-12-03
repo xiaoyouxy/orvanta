@@ -1,12 +1,14 @@
 package migrations
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 	cardsecretdomain "github.com/dujiao-next/internal/modules/cardsecret/domain"
 	cartdomain "github.com/dujiao-next/internal/modules/cart/domain"
 	externalidentitydomain "github.com/dujiao-next/internal/modules/identity/externalidentity/domain"
@@ -34,6 +36,7 @@ const (
 	orderRefundPaymentFeeMigrationSettingKey        = "migration/order_refund_payment_fee_v1"
 	orderItemOriginalPriceMigrationKey              = "migration/order_item_original_price_v1"
 	productAffiliateRateMigrationKey                = "migration/product_affiliate_rate_v1"
+	affiliateCommissionSnapshotBackfillMigrationKey = "migration/affiliate_commission_snapshot_backfill_v1"
 	manualStockUnlimitedValue                       = -1
 	cartProductForeignKeyConstraint                 = "fk_cart_items_product"
 	cartSKUForeignKeyConstraint                     = "fk_cart_items_sku"
@@ -952,4 +955,193 @@ func ensureCategoryParentMigration() error {
 		},
 	}
 	return gormdb.DB.Save(&doneMarker).Error
+}
+
+// EnsureAffiliateCommissionSnapshotBackfillMigration backfills baseline snapshots once for legacy order commissions.
+func EnsureAffiliateCommissionSnapshotBackfillMigration() error {
+	if gormdb.DB == nil {
+		return errors.New("database is not initialized")
+	}
+
+	var marker settingsstore.SettingRecord
+	if err := gormdb.DB.First(&marker, "key = ?", affiliateCommissionSnapshotBackfillMigrationKey).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	} else if migrationDone(marker.ValueJSON) {
+		return nil
+	}
+
+	return gormdb.DB.Transaction(func(tx *gorm.DB) error {
+		const chunkSize = 500
+		const updateBatchSize = 200
+		isPostgres := tx.Dialector.Name() == "postgres"
+
+		type origCommissionRow struct {
+			ID                 uint
+			OrderID            uint
+			AffiliateProfileID uint
+			RatePercent        money.Amount
+		}
+		type orderSummaryRow struct {
+			ID             uint
+			TotalAmount    money.Amount
+			RefundedAmount money.Amount
+		}
+		type commissionSumRow struct {
+			OrderID            uint
+			AffiliateProfileID uint
+			NetCommission      decimal.Decimal
+			NetBase            decimal.Decimal
+		}
+		type orderProfileKey struct {
+			OrderID            uint
+			AffiliateProfileID uint
+		}
+		type snapshotUpdate struct {
+			ID      uint
+			Payload string
+		}
+
+		var lastID uint
+		migratedCount := 0
+		for {
+			var chunk []origCommissionRow
+			if err := tx.Model(&affiliatedomain.Commission{}).
+				Select("id, order_id, affiliate_profile_id, rate_percent").
+				Where("deleted_at IS NULL AND commission_type = ? AND commission_snapshot IS NULL AND id > ?",
+					constants.AffiliateCommissionTypeOrder, lastID).
+				Order("id ASC").
+				Limit(chunkSize).
+				Find(&chunk).Error; err != nil {
+				return err
+			}
+			if len(chunk) == 0 {
+				break
+			}
+			lastID = chunk[len(chunk)-1].ID
+
+			orderIDSet := make(map[uint]struct{}, len(chunk))
+			orderIDs := make([]uint, 0, len(chunk))
+			for _, row := range chunk {
+				if _, ok := orderIDSet[row.OrderID]; !ok {
+					orderIDSet[row.OrderID] = struct{}{}
+					orderIDs = append(orderIDs, row.OrderID)
+				}
+			}
+
+			var orders []orderSummaryRow
+			if err := tx.Unscoped().Model(&orderdomain.Order{}).
+				Select("id, total_amount, refunded_amount").
+				Where("id IN ?", orderIDs).
+				Find(&orders).Error; err != nil {
+				return err
+			}
+			orderMap := make(map[uint]orderSummaryRow, len(orders))
+			for _, ord := range orders {
+				orderMap[ord.ID] = ord
+			}
+
+			var sums []commissionSumRow
+			if err := tx.Model(&affiliatedomain.Commission{}).
+				Select("order_id, affiliate_profile_id, COALESCE(SUM(commission_amount - deferred_refund_deduct), 0) AS net_commission, COALESCE(SUM(base_amount), 0) AS net_base").
+				Where("deleted_at IS NULL AND status <> ? AND order_id IN ?",
+					constants.AffiliateCommissionStatusRejected, orderIDs).
+				Group("order_id, affiliate_profile_id").
+				Scan(&sums).Error; err != nil {
+				return err
+			}
+			sumMap := make(map[orderProfileKey]commissionSumRow, len(sums))
+			for _, s := range sums {
+				sumMap[orderProfileKey{OrderID: s.OrderID, AffiliateProfileID: s.AffiliateProfileID}] = s
+			}
+
+			updates := make([]snapshotUpdate, 0, len(chunk))
+			for _, row := range chunk {
+				ord := orderMap[row.OrderID]
+				baselineRefunded := ord.RefundedAmount.Decimal.Round(2)
+				if baselineRefunded.IsNegative() {
+					baselineRefunded = decimal.Zero
+				}
+				remainingOrderTotal := ord.TotalAmount.Decimal.Sub(baselineRefunded).Round(2)
+				if remainingOrderTotal.IsNegative() {
+					remainingOrderTotal = decimal.Zero
+				}
+				agg := sumMap[orderProfileKey{OrderID: row.OrderID, AffiliateProfileID: row.AffiliateProfileID}]
+				netCommission := agg.NetCommission.Round(2)
+				if netCommission.IsNegative() {
+					netCommission = decimal.Zero
+				}
+				netBase := agg.NetBase.Round(2)
+				if netBase.IsNegative() {
+					netBase = decimal.Zero
+				}
+				snap := affiliatedomain.CommissionSnapshot{
+					BaselineRootRefunded: money.FromDecimal(baselineRefunded),
+					InitialCommission:    money.FromDecimal(netCommission),
+					UncappedTotal:        money.FromDecimal(netCommission),
+					Items: []affiliatedomain.CommissionSnapshotItem{
+						{
+							OrderID:     row.OrderID,
+							OrderTotal:  money.FromDecimal(remainingOrderTotal),
+							BaseAmount:  money.FromDecimal(netBase),
+							RatePercent: row.RatePercent,
+							Commission:  money.FromDecimal(netCommission),
+						},
+					},
+				}
+				payload, err := json.Marshal(snap)
+				if err != nil {
+					return err
+				}
+				updates = append(updates, snapshotUpdate{ID: row.ID, Payload: string(payload)})
+			}
+
+			for start := 0; start < len(updates); start += updateBatchSize {
+				end := start + updateBatchSize
+				if end > len(updates) {
+					end = len(updates)
+				}
+				batch := updates[start:end]
+				var query strings.Builder
+				args := make([]interface{}, 0, len(batch)*3)
+				query.WriteString("UPDATE affiliate_commissions SET commission_snapshot = CASE id ")
+				for _, u := range batch {
+					if isPostgres {
+						query.WriteString("WHEN ? THEN CAST(? AS json) ")
+					} else {
+						query.WriteString("WHEN ? THEN ? ")
+					}
+					args = append(args, u.ID, u.Payload)
+				}
+				query.WriteString("END WHERE id IN (")
+				for i, u := range batch {
+					if i > 0 {
+						query.WriteByte(',')
+					}
+					query.WriteByte('?')
+					args = append(args, u.ID)
+				}
+				query.WriteByte(')')
+				if err := tx.Exec(query.String(), args...).Error; err != nil {
+					return err
+				}
+				migratedCount += len(batch)
+			}
+
+			if len(chunk) < chunkSize {
+				break
+			}
+		}
+
+		doneMarker := settingsstore.SettingRecord{
+			Key: affiliateCommissionSnapshotBackfillMigrationKey,
+			ValueJSON: jsonmap.JSON{
+				"done":           true,
+				"migrated_at":    time.Now().UTC().Format(time.RFC3339),
+				"migrated_count": migratedCount,
+			},
+		}
+		return tx.Save(&doneMarker).Error
+	})
 }
