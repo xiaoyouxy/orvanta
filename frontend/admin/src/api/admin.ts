@@ -496,6 +496,12 @@ export const adminAPI = {
     api.patch(`/admin/affiliates/users/${id}/config`, data),
   batchUpdateAffiliateUserConfig: (data: AdminAffiliateUserConfigPayload & { profile_ids: number[] }) =>
     api.patch('/admin/affiliates/users/batch-config', data),
+  getAffiliateUserReferrals: (profileId: number, params?: Record<string, unknown>) =>
+    api.get(`/admin/affiliates/users/${profileId}/referrals`, { params }),
+  getUserAffiliateReferrer: (userId: number) =>
+    api.get(`/admin/users/${userId}/affiliate-referrer`),
+  setUserAffiliateReferrer: (userId: number, data: { affiliate_code: string }) =>
+    api.put(`/admin/users/${userId}/affiliate-referrer`, data),
   getAffiliateCommissions: (params?: Record<string, unknown>) => api.get('/admin/affiliates/commissions', { params }),
   getAffiliateWithdraws: (params?: Record<string, unknown>) => api.get('/admin/affiliates/withdraws', { params }),
   rejectAffiliateWithdraw: (id: number, data: { reason?: string }) => api.post(`/admin/affiliates/withdraws/${id}/reject`, data),

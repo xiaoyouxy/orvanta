@@ -19,7 +19,7 @@
         <Alert v-if="dashboard.status === 'disabled'" class="mb-5" :class="pageAlertToneClass('warning')">
           <AlertDescription>{{ t('personalCenter.affiliate.disabledNotice') }}</AlertDescription>
         </Alert>
-        <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-4">
           <div class="rounded-xl border p-4 md:col-span-2">
             <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.affiliateCode') }}</div>
             <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -29,6 +29,11 @@
               </Button>
             </div>
             <div class="mt-3 text-xs text-muted-foreground break-all">{{ promotionUrl }}</div>
+          </div>
+          <div class="rounded-xl border p-4">
+            <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.referralCount') }}</div>
+            <div class="mt-2 text-lg font-bold tabular-nums text-foreground">{{ dashboard?.referral_count || 0 }}</div>
+            <div class="mt-2 text-xs text-muted-foreground">{{ t('personalCenter.affiliate.referralCountHint') }}</div>
           </div>
           <div class="rounded-xl border p-4">
             <div class="text-xs text-muted-foreground">{{ t('personalCenter.affiliate.conversionRate') }}</div>
@@ -145,6 +150,75 @@
     </div>
 
     <div v-if="dashboard?.opened" class="rounded-2xl border bg-card p-7 shadow-sm">
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h3 class="text-lg font-bold text-foreground">{{ t('personalCenter.affiliate.referralsTitle') }}</h3>
+        <div class="flex flex-wrap items-center gap-2">
+          <div role="group" :aria-label="t('personalCenter.affiliate.referralsTitle')" class="inline-flex items-center gap-1">
+            <Button
+              v-for="opt in referralStatusOptions"
+              :key="opt.value"
+              type="button"
+              size="sm"
+              :variant="referralsStatus === opt.value ? 'default' : 'outline'"
+              :aria-pressed="referralsStatus === opt.value"
+              @click="changeReferralsStatus(opt.value)"
+            >
+              {{ opt.label }}
+            </Button>
+          </div>
+          <Button type="button" variant="outline" size="sm" @click="loadReferrals(referralsPagination.page)">
+            {{ t('orders.filters.refresh') }}
+          </Button>
+        </div>
+      </div>
+
+      <div v-if="referralsLoading" class="space-y-3">
+        <div v-for="idx in 3" :key="idx" class="h-14 animate-pulse rounded-xl border bg-muted"></div>
+      </div>
+      <div v-else-if="referrals.length === 0" class="rounded-xl border border-dashed px-4 py-6 text-sm text-muted-foreground">
+        {{ t('personalCenter.affiliate.referralsEmpty') }}
+      </div>
+      <div v-else tabindex="0" role="region" :aria-label="t('personalCenter.affiliate.referralsTitle')" class="overflow-x-auto rounded-xl border">
+        <Table>
+          <TableHeader>
+            <TableRow class="bg-muted/50">
+              <TableHead class="px-4">{{ t('personalCenter.affiliate.referralsTable.customer') }}</TableHead>
+              <TableHead class="px-4">{{ t('personalCenter.affiliate.referralsTable.registeredAt') }}</TableHead>
+              <TableHead class="px-4">{{ t('personalCenter.affiliate.referralsTable.status') }}</TableHead>
+              <TableHead class="px-4">{{ t('personalCenter.affiliate.referralsTable.validOrders') }}</TableHead>
+              <TableHead class="px-4">{{ t('personalCenter.affiliate.referralsTable.totalCommission') }}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="item in referrals" :key="item.id">
+              <TableCell class="px-4 font-mono text-xs text-foreground">{{ item.user_label || '-' }}</TableCell>
+              <TableCell class="px-4 text-xs text-muted-foreground">{{ formatDate(item.registered_at) }}</TableCell>
+              <TableCell class="px-4">
+                <Badge :variant="item.converted ? 'success' : 'neutral'" size="sm">
+                  {{
+                    item.converted
+                      ? t('personalCenter.affiliate.referralsStatus.converted')
+                      : t('personalCenter.affiliate.referralsStatus.unconverted')
+                  }}
+                </Badge>
+              </TableCell>
+              <TableCell class="px-4 tabular-nums text-xs text-foreground">{{ item.valid_order_count }}</TableCell>
+              <TableCell class="px-4 tabular-nums text-xs font-medium text-foreground">{{ item.total_commission }}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+
+      <PaginationNav
+        :current-page="referralsPagination.page"
+        :total-pages="referralsPagination.total_page"
+        :loading="referralsLoading"
+        :scroll-top="false"
+        @change-page="loadReferrals"
+      />
+    </div>
+
+    <div v-if="dashboard?.opened" class="rounded-2xl border bg-card p-7 shadow-sm">
       <div class="mb-4 flex items-center justify-between">
         <h3 class="text-lg font-bold text-foreground">{{ t('personalCenter.affiliate.commissionTitle') }}</h3>
         <Button type="button" variant="outline" size="sm" @click="loadCommissions(commissionsPagination.page)">
@@ -256,7 +330,13 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Megaphone } from 'lucide-vue-next'
 import PanelHeading from '../../components/shared/PanelHeading.vue'
-import { affiliateAPI, type AffiliateCommissionData, type AffiliateDashboardData, type AffiliateWithdrawData } from '../../api'
+import {
+  affiliateAPI,
+  type AffiliateCommissionData,
+  type AffiliateDashboardData,
+  type AffiliateWithdrawData,
+} from '../../api'
+import type { AffiliateReferralData } from '../../api/types'
 import {
   AFFILIATE_COMMISSION_STATUS_AVAILABLE,
   AFFILIATE_COMMISSION_STATUS_PENDING_CONFIRM,
@@ -286,11 +366,27 @@ const opening = ref(false)
 const submittingWithdraw = ref(false)
 const commissionsLoading = ref(false)
 const withdrawsLoading = ref(false)
+const referralsLoading = ref(false)
 const dashboard = ref<AffiliateDashboardData | null>(null)
 const panelAlert = ref<PageAlert | null>(null)
 
+const referrals = ref<AffiliateReferralData[]>([])
+const referralsStatus = ref<'all' | 'converted' | 'unconverted'>('all')
 const commissions = ref<AffiliateCommissionData[]>([])
 const withdraws = ref<AffiliateWithdrawData[]>([])
+
+const referralsPagination = reactive({
+  page: 1,
+  page_size: 20,
+  total: 0,
+  total_page: 1,
+})
+
+const referralStatusOptions = computed(() => [
+  { value: 'all' as const, label: t('personalCenter.affiliate.referralsFilter.all') },
+  { value: 'converted' as const, label: t('personalCenter.affiliate.referralsFilter.converted') },
+  { value: 'unconverted' as const, label: t('personalCenter.affiliate.referralsFilter.unconverted') },
+])
 
 const commissionsPagination = reactive({
   page: 1,
@@ -395,9 +491,32 @@ const loadWithdraws = async (page = 1) => {
   }
 }
 
+const loadReferrals = async (page = 1) => {
+  referralsLoading.value = true
+  try {
+    const response = await affiliateAPI.referrals({
+      page,
+      page_size: referralsPagination.page_size,
+      status: referralsStatus.value,
+    })
+    referrals.value = response.data.data || []
+    Object.assign(referralsPagination, response.data.pagination || referralsPagination)
+  } catch {
+    referrals.value = []
+  } finally {
+    referralsLoading.value = false
+  }
+}
+
+const changeReferralsStatus = (next: 'all' | 'converted' | 'unconverted') => {
+  if (referralsStatus.value === next) return
+  referralsStatus.value = next
+  void loadReferrals(1)
+}
+
 const reloadOpenedData = async () => {
   if (!dashboard.value?.opened) return
-  await Promise.all([loadCommissions(1), loadWithdraws(1)])
+  await Promise.all([loadReferrals(1), loadCommissions(1), loadWithdraws(1)])
 }
 
 const initialize = async () => {

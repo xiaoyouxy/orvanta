@@ -1091,6 +1091,31 @@ export interface AdminAffiliateUserConfigPayload {
   rate_note?: string | null
 }
 
+export interface AdminAffiliateReferral {
+  id: number
+  referred_user_id: number
+  user_email: string
+  user_display_name: string
+  affiliate_code: string
+  source: string
+  converted: boolean
+  valid_order_count: number
+  total_commission: string
+  created_at: string
+}
+
+export interface AdminUserAffiliateReferrer {
+  user_id: number
+  affiliate_profile_id: number
+  affiliate_code: string
+  referrer_user_id: number
+  referrer_email: string
+  referrer_display_name: string
+  referrer_status: string
+  source: string
+  created_at: string
+}
+
 export interface AdminAffiliateCommission {
   id: number
   affiliate_profile_id: number

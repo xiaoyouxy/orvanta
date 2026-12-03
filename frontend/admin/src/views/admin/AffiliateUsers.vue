@@ -3,13 +3,14 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
-import type { AdminAffiliateUserConfigPayload } from '@/api/types'
+import type { AdminAffiliateReferral, AdminAffiliateUserConfigPayload } from '@/api/types'
 import { AFFILIATE_PROFILE_STATUS_ACTIVE, AFFILIATE_PROFILE_STATUS_DISABLED } from '@/constants/affiliate'
 import { useAdminAuthStore } from '@/stores/auth'
 import IdCell from '@/components/IdCell.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toggleArrayMember } from '@/lib/utils'
@@ -34,6 +35,72 @@ const canUpdateStatus = computed(() => authStore.hasPermission('PATCH:/admin/aff
 const canBatchStatus = computed(() => authStore.hasPermission('PATCH:/admin/affiliates/users/batch-status'))
 const canUpdateConfig = computed(() => authStore.hasPermission('PATCH:/admin/affiliates/users/:id/config'))
 const canBatchConfig = computed(() => authStore.hasPermission('PATCH:/admin/affiliates/users/batch-config'))
+const canViewReferrals = computed(() => authStore.hasPermission('GET:/admin/affiliates/users/:id/referrals'))
+
+const referralsSheetOpen = ref(false)
+const referralsTargetProfileID = ref<number | null>(null)
+const referralsTargetCode = ref('')
+const referralsStatus = ref<'all' | 'converted' | 'unconverted'>('all')
+const referralsLoading = ref(false)
+const referralsRows = ref<AdminAffiliateReferral[]>([])
+const referralsPagination = ref({
+  page: 1,
+  page_size: 20,
+  total: 0,
+  total_page: 1,
+})
+const referralStatusOptions = computed(() => [
+  { value: 'all' as const, label: t('admin.affiliatesUsers.referrals.filters.all') },
+  { value: 'converted' as const, label: t('admin.affiliatesUsers.referrals.filters.converted') },
+  { value: 'unconverted' as const, label: t('admin.affiliatesUsers.referrals.filters.unconverted') },
+])
+
+const fetchProfileReferrals = async (page = 1) => {
+  if (!referralsTargetProfileID.value || !canViewReferrals.value) return
+  referralsLoading.value = true
+  try {
+    const response = await adminAPI.getAffiliateUserReferrals(referralsTargetProfileID.value, {
+      page,
+      page_size: referralsPagination.value.page_size,
+      status: referralsStatus.value,
+    })
+    referralsRows.value = (response.data.data as AdminAffiliateReferral[]) || []
+    referralsPagination.value = response.data.pagination || referralsPagination.value
+  } catch {
+    referralsRows.value = []
+  } finally {
+    referralsLoading.value = false
+  }
+}
+
+const openReferralsSheet = (row: Record<string, unknown>) => {
+  const profileID = resolveProfileID(row)
+  if (!profileID || !canViewReferrals.value) return
+  const profile = resolveProfile(row)
+  referralsTargetProfileID.value = profileID
+  referralsTargetCode.value = String(profile.code || profile.affiliate_code || `#${profileID}`)
+  referralsStatus.value = 'all'
+  referralsPagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+  referralsSheetOpen.value = true
+  void fetchProfileReferrals(1)
+}
+
+const changeReferralsStatus = (next: 'all' | 'converted' | 'unconverted') => {
+  if (referralsStatus.value === next) return
+  referralsStatus.value = next
+  void fetchProfileReferrals(1)
+}
+
+const changeReferralsPage = (page: number) => {
+  if (page < 1 || page > referralsPagination.value.total_page) return
+  void fetchProfileReferrals(page)
+}
+
+const referralSourceLabel = (source?: string) => {
+  const key = `admin.affiliatesUsers.referrals.sources.${source || ''}`
+  const translated = t(key)
+  return translated === key ? source || '-' : translated
+}
 
 const configDialogOpen = ref(false)
 const configDialogMode = ref<'single' | 'batch'>('single')
@@ -428,6 +495,7 @@ onMounted(() => {
             <TableHead class="min-w-[160px] px-6 py-3">{{ t('admin.affiliatesUsers.table.user') }}</TableHead>
             <TableHead class="min-w-[140px] px-6 py-3">{{ t('admin.affiliatesUsers.table.code') }}</TableHead>
             <TableHead class="px-6 py-3">{{ t('admin.affiliatesUsers.table.clicks') }}</TableHead>
+            <TableHead class="px-6 py-3">{{ t('admin.affiliatesUsers.table.referrals') }}</TableHead>
             <TableHead class="px-6 py-3">{{ t('admin.affiliatesUsers.table.validOrders') }}</TableHead>
             <TableHead class="px-6 py-3">{{ t('admin.affiliatesUsers.table.conversionRate') }}</TableHead>
             <TableHead class="px-6 py-3">{{ t('admin.affiliatesUsers.table.pending') }}</TableHead>
@@ -442,12 +510,12 @@ onMounted(() => {
         </TableHeader>
         <TableBody class="divide-y divide-border">
           <TableRow v-if="loading">
-            <TableCell :colspan="15" class="p-0">
-              <TableSkeleton :columns="15" :rows="5" />
+            <TableCell :colspan="16" class="p-0">
+              <TableSkeleton :columns="16" :rows="5" />
             </TableCell>
           </TableRow>
           <TableRow v-else-if="rows.length === 0">
-            <TableCell colspan="15" class="px-6 py-8 text-center text-muted-foreground">{{ t('admin.affiliatesUsers.empty') }}</TableCell>
+            <TableCell colspan="16" class="px-6 py-8 text-center text-muted-foreground">{{ t('admin.affiliatesUsers.empty') }}</TableCell>
           </TableRow>
           <TableRow v-for="item in rows" :key="item?.profile?.id || item?.id" class="hover:bg-muted/30">
             <TableCell class="px-6 py-4">
@@ -482,6 +550,7 @@ onMounted(() => {
               </span>
             </TableCell>
             <TableCell class="px-6 py-4 font-mono text-xs text-foreground">{{ pickStatNumber(item?.stats, 'ClickCount', 'click_count') }}</TableCell>
+            <TableCell class="px-6 py-4 font-mono text-xs text-foreground">{{ pickStatNumber(item?.stats, 'ReferralCount', 'referral_count') }}</TableCell>
             <TableCell class="px-6 py-4 font-mono text-xs text-foreground">{{ pickStatNumber(item?.stats, 'ValidOrderCount', 'valid_order_count') }}</TableCell>
             <TableCell class="px-6 py-4 font-mono text-xs text-foreground">{{ conversionRateText(item?.stats) }}</TableCell>
             <TableCell class="px-6 py-4 font-mono text-xs text-foreground">{{ pickStatAmount(item?.stats, 'PendingCommission', 'pending_commission') }}</TableCell>
@@ -521,6 +590,15 @@ onMounted(() => {
             <TableCell class="min-w-[140px] px-6 py-4 text-xs text-muted-foreground">{{ formatDate(item?.profile?.created_at || item?.created_at) }}</TableCell>
             <TableCell class="min-w-[180px] px-6 py-4 text-right">
               <div class="flex items-center justify-end gap-2">
+                <Button
+                  v-if="canViewReferrals"
+                  size="sm"
+                  variant="outline"
+                  :disabled="resolveProfileID(item) <= 0"
+                  @click="openReferralsSheet(item)"
+                >
+                  {{ t('admin.affiliatesUsers.actions.viewReferrals') }}
+                </Button>
                 <Button
                   v-if="canUpdateConfig"
                   size="sm"
@@ -666,5 +744,104 @@ onMounted(() => {
         </form>
       </DialogContent>
     </Dialog>
+
+    <Sheet v-model:open="referralsSheetOpen">
+      <SheetContent side="right" class="w-full overflow-y-auto sm:max-w-3xl">
+        <SheetHeader>
+          <SheetTitle>{{ t('admin.affiliatesUsers.referrals.title', { code: referralsTargetCode }) }}</SheetTitle>
+          <SheetDescription>{{ t('admin.affiliatesUsers.referrals.description') }}</SheetDescription>
+        </SheetHeader>
+
+        <div class="mt-4 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div role="group" :aria-label="t('admin.affiliatesUsers.referrals.title', { code: referralsTargetCode })" class="inline-flex items-center gap-1">
+              <Button
+                v-for="opt in referralStatusOptions"
+                :key="opt.value"
+                type="button"
+                size="sm"
+                :variant="referralsStatus === opt.value ? 'default' : 'outline'"
+                :aria-pressed="referralsStatus === opt.value"
+                @click="changeReferralsStatus(opt.value)"
+              >
+                {{ opt.label }}
+              </Button>
+            </div>
+            <Button type="button" size="sm" variant="outline" :disabled="referralsLoading" @click="fetchProfileReferrals(referralsPagination.page)">
+              {{ t('admin.common.refresh') }}
+            </Button>
+          </div>
+
+          <div tabindex="0" role="region" :aria-label="t('admin.affiliatesUsers.referrals.title', { code: referralsTargetCode })" class="overflow-x-auto rounded-xl border border-border bg-card">
+            <Table>
+              <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
+                <TableRow>
+                  <TableHead class="px-4 py-3">{{ t('admin.affiliatesUsers.referrals.table.customer') }}</TableHead>
+                  <TableHead class="px-4 py-3">{{ t('admin.affiliatesUsers.referrals.table.source') }}</TableHead>
+                  <TableHead class="px-4 py-3">{{ t('admin.affiliatesUsers.referrals.table.status') }}</TableHead>
+                  <TableHead class="px-4 py-3">{{ t('admin.affiliatesUsers.referrals.table.validOrders') }}</TableHead>
+                  <TableHead class="px-4 py-3">{{ t('admin.affiliatesUsers.referrals.table.totalCommission') }}</TableHead>
+                  <TableHead class="px-4 py-3">{{ t('admin.affiliatesUsers.referrals.table.registeredAt') }}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody class="divide-y divide-border">
+                <TableRow v-if="referralsLoading">
+                  <TableCell :colspan="6" class="p-0">
+                    <TableSkeleton :columns="6" :rows="4" />
+                  </TableCell>
+                </TableRow>
+                <TableRow v-else-if="referralsRows.length === 0">
+                  <TableCell :colspan="6" class="px-4 py-8 text-center text-muted-foreground">
+                    {{ t('admin.affiliatesUsers.referrals.empty') }}
+                  </TableCell>
+                </TableRow>
+                <TableRow v-for="refItem in referralsRows" :key="refItem.id" class="hover:bg-muted/30">
+                  <TableCell class="px-4 py-3 text-xs text-muted-foreground">
+                    <div>
+                      <a
+                        v-if="refItem.referred_user_id > 0"
+                        :href="userDetailLink(refItem.referred_user_id)"
+                        target="_blank"
+                        rel="noopener"
+                        class="font-mono text-primary underline-offset-4 hover:underline"
+                      >
+                        #{{ refItem.referred_user_id }}
+                      </a>
+                      <span v-else>-</span>
+                    </div>
+                    <div v-if="refItem.user_display_name" class="mt-0.5 text-foreground">{{ refItem.user_display_name }}</div>
+                    <div v-if="refItem.user_email" class="mt-0.5 break-all">{{ refItem.user_email }}</div>
+                  </TableCell>
+                  <TableCell class="px-4 py-3 text-xs text-muted-foreground">{{ referralSourceLabel(refItem.source) }}</TableCell>
+                  <TableCell class="px-4 py-3 text-xs">
+                    <span
+                      class="inline-flex rounded-full border px-2 py-0.5 text-xs"
+                      :class="refItem.converted ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-zinc-200 bg-zinc-50 text-zinc-700'"
+                    >
+                      {{
+                        refItem.converted
+                          ? t('admin.affiliatesUsers.referrals.status.converted')
+                          : t('admin.affiliatesUsers.referrals.status.unconverted')
+                      }}
+                    </span>
+                  </TableCell>
+                  <TableCell class="px-4 py-3 font-mono text-xs text-foreground">{{ refItem.valid_order_count }}</TableCell>
+                  <TableCell class="px-4 py-3 font-mono text-xs font-medium text-foreground">{{ refItem.total_commission }}</TableCell>
+                  <TableCell class="px-4 py-3 text-xs text-muted-foreground">{{ formatDate(refItem.created_at) }}</TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+
+            <ListPagination
+              :page="referralsPagination.page"
+              :total-page="referralsPagination.total_page"
+              :total="referralsPagination.total"
+              :page-size="referralsPagination.page_size"
+              @change-page="changeReferralsPage"
+            />
+          </div>
+        </div>
+      </SheetContent>
+    </Sheet>
   </div>
 </template>

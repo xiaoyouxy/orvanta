@@ -4,7 +4,14 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminAuthStore } from '@/stores/auth'
 import { adminAPI, type AdminWalletAccount, type AdminWalletTransaction } from '@/api/admin'
-import type { AdminUser, AdminOrder, AdminPayment, AdminMemberLevel, AdminUserOAuthIdentity } from '@/api/types'
+import type {
+  AdminUser,
+  AdminOrder,
+  AdminPayment,
+  AdminMemberLevel,
+  AdminUserOAuthIdentity,
+  AdminUserAffiliateReferrer,
+} from '@/api/types'
 import IdCell from '@/components/IdCell.vue'
 import { BadgeCheck, Copy, BadgeAlert } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
@@ -48,6 +55,8 @@ const canViewCoupons = computed(() => authStore.hasPermission('GET:/admin/users/
 const canViewWallet = computed(() => authStore.hasPermission('GET:/admin/users/:id/wallet'))
 const canViewWalletTransactions = computed(() => authStore.hasPermission('GET:/admin/users/:id/wallet/transactions'))
 const canAdjustWallet = computed(() => authStore.hasPermission('POST:/admin/users/:id/wallet/adjust'))
+const canViewAffiliateReferrer = computed(() => authStore.hasPermission('GET:/admin/users/:id/affiliate-referrer'))
+const canEditAffiliateReferrer = computed(() => authStore.hasPermission('PUT:/admin/users/:id/affiliate-referrer'))
 
 const canUnbindOAuth = (identity: AdminUserOAuthIdentity) => {
   const provider = managedOAuthProvider(identity)
@@ -523,11 +532,72 @@ const handleUnbindOAuthIdentity = async (identity: AdminUserOAuthIdentity) => {
   }
 }
 
+const affiliateReferrer = ref<AdminUserAffiliateReferrer | null>(null)
+const referrerLoading = ref(false)
+const referrerSaving = ref(false)
+const referrerCodeInput = ref('')
+const referrerError = ref('')
+const referrerSuccess = ref('')
+
+const fetchAffiliateReferrer = async () => {
+  if (!canViewAffiliateReferrer.value || !Number.isFinite(userId.value) || userId.value <= 0) {
+    affiliateReferrer.value = null
+    return
+  }
+  referrerLoading.value = true
+  referrerError.value = ''
+  try {
+    const response = await adminAPI.getUserAffiliateReferrer(userId.value)
+    affiliateReferrer.value = (response.data.data as AdminUserAffiliateReferrer | null) || null
+    referrerCodeInput.value = affiliateReferrer.value?.affiliate_code || ''
+  } catch (err: any) {
+    affiliateReferrer.value = null
+    referrerError.value = err?.message || t('admin.userDetail.affiliateReferrer.fetchFailed')
+  } finally {
+    referrerLoading.value = false
+  }
+}
+
+const referrerSourceLabel = (source?: string) => {
+  const key = `admin.userDetail.affiliateReferrer.sources.${source || ''}`
+  const translated = t(key)
+  return translated === key ? source || '-' : translated
+}
+
+const submitAffiliateReferrer = async (codeOverride?: string) => {
+  if (!canEditAffiliateReferrer.value || !Number.isFinite(userId.value) || userId.value <= 0) return
+  const code = String(codeOverride ?? referrerCodeInput.value).trim()
+  if (code === '' && affiliateReferrer.value) {
+    const confirmed = await confirmAction({
+      description: t('admin.userDetail.affiliateReferrer.confirmUnbind'),
+      confirmText: t('admin.userDetail.affiliateReferrer.unbind'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
+  }
+  referrerError.value = ''
+  referrerSuccess.value = ''
+  referrerSaving.value = true
+  try {
+    const response = await adminAPI.setUserAffiliateReferrer(userId.value, { affiliate_code: code })
+    affiliateReferrer.value = (response.data.data as AdminUserAffiliateReferrer | null) || null
+    referrerCodeInput.value = affiliateReferrer.value?.affiliate_code || ''
+    referrerSuccess.value = code === ''
+      ? t('admin.userDetail.affiliateReferrer.unbindSuccess')
+      : t('admin.userDetail.affiliateReferrer.saveSuccess')
+  } catch (err: any) {
+    referrerError.value = err?.message || t('admin.userDetail.affiliateReferrer.saveFailed')
+  } finally {
+    referrerSaving.value = false
+  }
+}
+
 onMounted(() => {
   syncActiveTab()
   void fetchSiteCurrency()
   void fetchUser()
   void fetchMemberLevels()
+  void fetchAffiliateReferrer()
   loadTabData(activeTab.value, 1)
 })
 
@@ -536,6 +606,7 @@ watch(
   () => {
     syncActiveTab()
     void fetchUser()
+    void fetchAffiliateReferrer()
     loadTabData(activeTab.value, 1)
   }
 )
@@ -764,6 +835,70 @@ watch(
             </div>
           </div>
         </div>
+      </CardContent>
+    </Card>
+
+    <Card v-if="canViewAffiliateReferrer || canEditAffiliateReferrer" class="rounded-lg border-border bg-background shadow-none">
+      <CardContent class="space-y-3 p-4">
+        <div>
+          <div class="text-xs text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.title') }}</div>
+          <div class="text-sm text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.subtitle') }}</div>
+        </div>
+        <div v-if="referrerError" class="text-xs text-destructive">{{ referrerError }}</div>
+        <div v-if="referrerSuccess" class="text-xs text-emerald-600">{{ referrerSuccess }}</div>
+        <div v-if="referrerLoading" class="text-sm text-muted-foreground">{{ t('admin.common.loading') }}</div>
+        <div v-else-if="affiliateReferrer" class="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-border bg-card px-4 py-3 text-xs">
+          <div>
+            <span class="text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.referrer') }}: </span>
+            <router-link
+              v-if="canViewUsersList && affiliateReferrer.referrer_user_id > 0"
+              :to="`/users/${affiliateReferrer.referrer_user_id}`"
+              class="font-mono text-primary underline-offset-4 hover:underline"
+            >
+              #{{ affiliateReferrer.referrer_user_id }}
+            </router-link>
+            <span v-else class="font-mono text-foreground">#{{ affiliateReferrer.referrer_user_id }}</span>
+            <span v-if="affiliateReferrer.referrer_display_name" class="ml-1.5 text-foreground">{{ affiliateReferrer.referrer_display_name }}</span>
+            <span v-if="affiliateReferrer.referrer_email" class="ml-1.5 text-muted-foreground">{{ affiliateReferrer.referrer_email }}</span>
+          </div>
+          <div>
+            <span class="text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.code') }}: </span>
+            <span class="rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-foreground">{{ affiliateReferrer.affiliate_code }}</span>
+          </div>
+          <div>
+            <span class="text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.source') }}: </span>
+            <span class="text-foreground">{{ referrerSourceLabel(affiliateReferrer.source) }}</span>
+          </div>
+          <div>
+            <span class="text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.boundAt') }}: </span>
+            <span class="text-foreground">{{ formatDate(affiliateReferrer.created_at) }}</span>
+          </div>
+        </div>
+        <div v-else class="text-sm text-muted-foreground">
+          {{ t('admin.userDetail.affiliateReferrer.empty') }}
+        </div>
+
+        <form v-if="canEditAffiliateReferrer" class="flex flex-wrap items-center gap-2 pt-1" @submit.prevent="submitAffiliateReferrer()">
+          <Input
+            v-model="referrerCodeInput"
+            type="text"
+            class="h-9 w-full sm:w-64 font-mono"
+            :placeholder="t('admin.userDetail.affiliateReferrer.codePlaceholder')"
+          />
+          <Button type="submit" size="sm" :disabled="referrerSaving">
+            {{ referrerSaving ? t('admin.common.saving') : t('admin.userDetail.affiliateReferrer.save') }}
+          </Button>
+          <Button
+            v-if="affiliateReferrer"
+            type="button"
+            size="sm"
+            variant="destructive"
+            :disabled="referrerSaving"
+            @click="submitAffiliateReferrer('')"
+          >
+            {{ t('admin.userDetail.affiliateReferrer.unbind') }}
+          </Button>
+        </form>
       </CardContent>
     </Card>
 

@@ -630,6 +630,8 @@
       "copyPromotionUrl": "複製推廣連結",
       "copySuccess": "推廣連結已複製",
       "disabledNotice": "你的推廣資格已被停用：不會產生新的佣金，提現也已暫停。如有疑問請聯繫站點客服。",
+      "referralCount": "累計邀請人數",
+      "referralCountHint": "透過你的連結註冊綁定的客戶",
       "conversionRate": "轉化率",
       "conversionDetail": "點擊 {clicks} · 有效訂單 {orders}",
       "pendingCommission": "待確認佣金",
@@ -652,6 +654,24 @@
       "withdrawSubmit": "提交申請",
       "withdrawing": "提交中...",
       "withdrawSuccess": "提現申請已提交",
+      "referralsTitle": "我邀請的客戶",
+      "referralsEmpty": "暫無邀請客戶記錄",
+      "referralsFilter": {
+        "all": "全部",
+        "converted": "已下單",
+        "unconverted": "未下單"
+      },
+      "referralsTable": {
+        "customer": "客戶",
+        "registeredAt": "註冊時間",
+        "status": "轉化狀態",
+        "validOrders": "有效訂單數",
+        "totalCommission": "累計貢獻佣金"
+      },
+      "referralsStatus": {
+        "converted": "已下單",
+        "unconverted": "未下單"
+      },
       "commissionTitle": "佣金記錄",
       "commissionEmpty": "暫無佣金記錄",
       "withdrawRecordTitle": "提現記錄",

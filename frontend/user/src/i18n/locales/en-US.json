@@ -630,6 +630,8 @@
       "copyPromotionUrl": "Copy URL",
       "copySuccess": "Promotion URL copied",
       "disabledNotice": "Your affiliate access has been disabled: no new commissions will be earned and withdrawals are paused. Please contact support if you have questions.",
+      "referralCount": "Referred Customers",
+      "referralCountHint": "Users registered via your link",
       "conversionRate": "Conversion Rate",
       "conversionDetail": "Clicks {clicks} · Valid Orders {orders}",
       "pendingCommission": "Pending Commission",
@@ -652,6 +654,24 @@
       "withdrawSubmit": "Submit",
       "withdrawing": "Submitting...",
       "withdrawSuccess": "Withdraw request submitted",
+      "referralsTitle": "Referred Customers",
+      "referralsEmpty": "No referred customers yet",
+      "referralsFilter": {
+        "all": "All",
+        "converted": "Converted",
+        "unconverted": "Not Ordered"
+      },
+      "referralsTable": {
+        "customer": "Customer",
+        "registeredAt": "Registered At",
+        "status": "Status",
+        "validOrders": "Valid Orders",
+        "totalCommission": "Total Commission"
+      },
+      "referralsStatus": {
+        "converted": "Converted",
+        "unconverted": "Not Ordered"
+      },
       "commissionTitle": "Commission Records",
       "commissionEmpty": "No commission records",
       "withdrawRecordTitle": "Withdraw Records",

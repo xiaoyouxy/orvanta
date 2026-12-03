@@ -26,6 +26,7 @@ import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
 import { useFormValidation } from './useFormValidation'
 import { normalizeSafeInternalRedirect } from '../utils/staticIp'
+import { getAffiliateCode, getAffiliateVisitorKey } from '../utils/affiliate'
 
 /**
  * 用户登录页共享逻辑（classic + vault 双模板共用）。
@@ -293,6 +294,8 @@ export function useLogin() {
       photo_url: String(raw?.photo_url || '').trim(),
       auth_date: authDate,
       hash,
+      affiliate_code: getAffiliateCode() || undefined,
+      affiliate_visitor_key: getAffiliateVisitorKey() || undefined,
     }
   }
 
@@ -351,7 +354,10 @@ export function useLogin() {
   }
 
   const prepareGoogleRedirectLogin = async () => {
-    const response = await userAuthAPI.googleRedirectIntent()
+    const response = await userAuthAPI.googleRedirectIntent({
+      affiliate_code: getAffiliateCode() || undefined,
+      affiliate_visitor_key: getAffiliateVisitorKey() || undefined,
+    })
     const preparedIntent = createGoogleRedirectPreparedIntent(response.data.data)
     if (!preparedIntent) {
       throw new Error('Google redirect state is invalid')
@@ -401,7 +407,10 @@ export function useLogin() {
       } else {
         sessionStorage.removeItem('tg_oidc_redirect')
       }
-      const res = await userAuthAPI.telegramOidcStart()
+      const res = await userAuthAPI.telegramOidcStart({
+        affiliate_code: getAffiliateCode() || undefined,
+        affiliate_visitor_key: getAffiliateVisitorKey() || undefined,
+      })
       const url = String(res?.data?.data?.auth_url || '')
       if (!url) {
         error.value = t('auth.login.telegramLoginFailed')

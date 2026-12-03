@@ -64,14 +64,20 @@ export interface TelegramAuthPayload {
     photo_url?: string
     auth_date: number
     hash: string
+    affiliate_code?: string
+    affiliate_visitor_key?: string
 }
 
 export interface TelegramMiniAppAuthPayload {
     init_data: string
+    affiliate_code?: string
+    affiliate_visitor_key?: string
 }
 
 export interface GoogleCredentialPayload {
     credential: string
+    affiliate_code?: string
+    affiliate_visitor_key?: string
 }
 
 export interface TelegramBindingData {
@@ -174,6 +180,7 @@ export interface AffiliateDashboardData {
     status?: string
     promotion_path: string
     click_count: number
+    referral_count?: number
     valid_order_count: number
     conversion_rate: number
     pending_commission: string
@@ -184,6 +191,16 @@ export interface AffiliateDashboardData {
     commission_cap_amount?: string | null
     order_commission_cap_amount?: string | null
     used_commission_quota?: string
+}
+
+export interface AffiliateReferralData {
+    id: number
+    user_label: string
+    source: string
+    converted: boolean
+    valid_order_count: number
+    total_commission: string
+    registered_at: string
 }
 
 export interface AffiliateCommissionData {
