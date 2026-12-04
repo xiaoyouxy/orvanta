@@ -95,11 +95,16 @@
 | 模块分层、禁止跨层/遗留包导入、单包文件预算 | `internal/architecture/dependencies_test.go`、`internal/architecture/*_structure_test.go`、`internal/architecture/complete_migration_guard_test.go` |
 | SQLite 事务闭包禁触 `gormdb.DB` / 外层 `.db`、应用层禁调 GORM | `internal/architecture/service_transaction_boundary_test.go` |
 | 领域层 `*SKUID` 显式 `column:...sku_id`、禁增 `bool` + `default:true` | `internal/persistence/gormutil/query_test.go`（存量 `default:true` 统一走 `gormutil.CreatePreservingFalseBools`） |
+| PostgreSQL 外键父表禁加 `FOR UPDATE` 行锁（避免与子表 `FOR KEY SHARE` 死锁） | `internal/persistence/gormutil/query_test.go`（`TestNoForUpdateOnFKReferencedParentTables`，统一走 `gormutil.LockForNoKeyUpdate()`） |
+| SQLite 测试与全量迁移显式启用并校验外键约束 | `internal/persistence/gormutil/query.go`（`EnableSQLiteForeignKeys`）、`internal/bootstrap/database/migrations/sku_migration_test.go`（`TestAutoMigrateSQLiteEnforcesForeignKeys`）、`internal/modules/staticipsupply/integrationtest/supply_test.go` |
+| `gormstore` 联表查询（`Joins`）不得遗漏软删表 `deleted_at IS NULL` 过滤 | `internal/persistence/gormutil/query_test.go`（`TestStoreJoinsSoftDeleteRatchet`，`LEFT JOIN` 须写在 `ON` 子句） |
+| 渠道/Bot 推广访客键命名空间唯一真源与公开端保留前缀隔离 | `internal/shared/affiliatekey/visitor_key.go`、`internal/shared/affiliatekey/visitor_key_test.go`（禁在 `internal/modules/` 硬编码 `"channel:tg:"` / `"channel:"`） |
 | 后台 RBAC 预置角色路由全覆盖 | `internal/app/httpserver/rbac_coverage_test.go` |
 | 后端默认 CORS 允许 `X-Lang` | `internal/app/httpserver/middleware/middleware_test.go`（`defaultCORSAllowedHeaders`） |
 | `jsonmap` / `jsonslice` 兼容 SQLite `TEXT` 且非法类型显式报错 | `internal/shared/jsonmap/json_test.go`、`internal/shared/jsonslice/jsonslice_test.go` |
 | 后端 / 后台 / 前台三语 i18n key、非空与占位符一致 | `internal/i18n/messages_test.go`、`frontend/admin/src/i18n/i18n.test.ts`、`frontend/user/tests/i18nParity.test.ts` |
 | Admin 运行时路径（禁拼 `/admin/` 前缀、原生跳转走 `adminUrl()`） | `frontend/admin/src/utils/adminBase.test.ts` |
 | 前端禁止新增空 `catch` 吞错（预期 404 走 `silentStatuses` + `err.statusCode`） | `frontend/admin/src/api/emptyCatchGuard.test.ts`、`frontend/user/tests/emptyCatchGuard.test.ts` |
+| 前端异步列表竞态守卫统一复用（禁止新增手写 `let *Seq = 0` 样板） | `frontend/admin/src/utils/latestRequest.test.ts`、`frontend/user/tests/latestRequest.test.ts`（统一复用 `createLatestRequestGuard` / `resolveClampedPage`） |
 | 前台三套模板与视图禁止复制静态 IP 订单/交付判定逻辑 | `frontend/user/tests/staticIpTemplateGuard.test.ts`（统一复用 `frontend/user/src/utils/staticIp.ts`） |
 | 注释与代码自解释（判断类：不写复述步骤的旁白注释、Vue 模板分区横幅或为未收口接口辩护的规避注释） | 仅保留导出契约 GoDoc 与非显而易见的协议/安全不变量说明，其余经 `/no-comments` 审查清除 |
