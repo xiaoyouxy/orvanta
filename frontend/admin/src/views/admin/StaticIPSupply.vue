@@ -1295,7 +1295,7 @@ onMounted(async () => {
         </div>
 
         <div class="rounded-xl border border-border bg-card">
-          <TableSkeleton v-if="loadingRoutes" :rows="6" :columns="10" />
+          <TableSkeleton v-if="loadingRoutes" :rows="6" :columns="11" />
           <div v-else tabindex="0" role="region" :aria-label="t('staticIpSupply.tabs.routes')" class="overflow-x-auto">
             <Table data-testid="routes-table" class="text-xs [&_th]:px-1.5 [&_td]:px-1.5">
               <TableHeader>
@@ -1305,6 +1305,7 @@ onMounted(async () => {
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.connection') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.upstreamPrice') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.localPrice') }}</TableHead>
+                  <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.margin') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.priority') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.stockStatus') }}</TableHead>
                   <TableHead class="whitespace-nowrap">{{ t('staticIpSupply.routes.columns.status') }}</TableHead>
@@ -1314,7 +1315,7 @@ onMounted(async () => {
               </TableHeader>
               <TableBody>
                 <TableRow v-if="routes.length === 0">
-                  <TableCell colspan="10" class="py-10 text-center text-muted-foreground">
+                  <TableCell colspan="11" class="py-10 text-center text-muted-foreground">
                     {{ t('staticIpSupply.routes.empty') }}
                   </TableCell>
                 </TableRow>
@@ -1351,10 +1352,18 @@ onMounted(async () => {
                       {{ formatConnectionProtocol(item.provider_protocol) }}
                     </div>
                   </TableCell>
-                  <TableCell class="font-mono text-xs whitespace-nowrap">
-                    {{ item.upstream_price }} {{ item.upstream_currency }}
+                  <TableCell class="font-mono text-xs tabular-nums whitespace-nowrap">
+                    <div>{{ item.upstream_price }} {{ item.upstream_currency }}</div>
+                    <div
+                      v-if="item.local_cost !== undefined && item.local_cost !== ''"
+                      class="text-[11px] text-muted-foreground"
+                      :title="`${t('staticIpSupply.routes.localCostLabel')}: ${item.local_cost}`"
+                      :data-testid="`route-local-cost-${item.id}`"
+                    >
+                      ≈ {{ item.local_cost }}
+                    </div>
                   </TableCell>
-                  <TableCell class="font-mono text-xs font-medium whitespace-nowrap">
+                  <TableCell class="font-mono text-xs font-medium tabular-nums whitespace-nowrap">
                     <div class="inline-flex items-center gap-1.5">
                       <span>{{ item.local_price }}</span>
                       <Badge
@@ -1366,6 +1375,41 @@ onMounted(async () => {
                         {{ t('staticIpSupply.routes.pricingModeFixedTag') }}
                       </Badge>
                     </div>
+                  </TableCell>
+                  <TableCell
+                    class="font-mono text-xs tabular-nums whitespace-nowrap"
+                    :data-testid="`route-margin-${item.id}`"
+                  >
+                    <template v-if="item.margin_amount !== undefined && item.margin_amount !== ''">
+                      <div :class="item.negative_margin ? 'font-semibold text-destructive' : ''">
+                        {{ item.margin_amount }} ({{ item.margin_percent ?? '0' }}%)
+                      </div>
+                      <div
+                        v-if="item.profit_per_30d !== undefined && item.profit_per_30d !== ''"
+                        class="text-[11px]"
+                        :class="item.negative_margin ? 'text-destructive/90' : 'text-muted-foreground'"
+                        :data-testid="`route-profit-per-30d-${item.id}`"
+                      >
+                        {{ t('staticIpSupply.repriceDialog.profitPer30d', { amount: item.profit_per_30d }) }}
+                      </div>
+                      <div
+                        v-if="item.negative_margin"
+                        class="mt-0.5 inline-flex items-center gap-1 font-sans text-[11px] text-destructive"
+                        :data-testid="`route-negative-margin-${item.id}`"
+                      >
+                        <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{{ t('staticIpSupply.routes.negativeMargin') }}</span>
+                      </div>
+                      <div
+                        v-else-if="item.margin_warning"
+                        class="mt-0.5 inline-flex items-center gap-1 font-sans text-[11px] text-amber-700 dark:text-amber-300"
+                        :data-testid="`route-margin-warning-${item.id}`"
+                      >
+                        <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{{ t('staticIpSupply.repriceDialog.actions.marginWarning') }}</span>
+                      </div>
+                    </template>
+                    <span v-else class="text-muted-foreground">-</span>
                   </TableCell>
                   <TableCell class="whitespace-nowrap">
                     <Badge variant="outline">{{ item.priority }}</Badge>

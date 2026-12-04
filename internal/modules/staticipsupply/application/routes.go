@@ -9,6 +9,7 @@ import (
 	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/shared/staticippricing"
 	"github.com/shopspring/decimal"
 )
 
@@ -71,6 +72,11 @@ func (s *Service) ListRoutes(filter contract.RouteListFilter) ([]contract.RouteA
 		connByID = loaded
 	}
 
+	policyByConnID := make(map[uint]staticippricing.Policy, len(connByID))
+	for connID, conn := range connByID {
+		policyByConnID[connID] = staticippricing.ParseExtraConfig(conn.ExtraConfig)
+	}
+
 	views := make([]contract.RouteAdminView, 0, len(routes))
 	for _, r := range routes {
 		view := contract.RouteAdminView{SKURoute: r}
@@ -94,6 +100,34 @@ func (s *Service) ListRoutes(filter contract.RouteListFilter) ([]contract.RouteA
 		if conn, ok := connByID[r.ConnectionID]; ok {
 			view.ConnectionName = conn.Name
 			view.ProviderName = conn.Protocol
+			if skuPtr != nil {
+				policy := policyByConnID[r.ConnectionID]
+				effectiveUpstream := computeEffectiveUpstreamPrice(r, *skuPtr, policy)
+				if effectiveUpstream.GreaterThan(decimal.Zero) {
+					localCost := ConvertCostPrice(effectiveUpstream, conn.ExchangeRate)
+					effectiveDays := view.DurationDays
+					if effectiveDays <= 0 {
+						effectiveDays = resolveRouteDurationDays(r, *skuPtr)
+					}
+					marginAmount, marginPercent, profitPer30d, negMargin, marginWarn := computeMargin(
+						skuPtr.PriceAmount.Decimal,
+						localCost,
+						effectiveDays,
+						policy.MinMarginPercent,
+						policy.MinProfitPer30d,
+					)
+					localCostVal := money.FromDecimal(localCost)
+					marginAmountVal := money.FromDecimal(marginAmount)
+					marginPercentVal := marginPercent
+					profitPer30dVal := money.FromDecimal(profitPer30d)
+					view.LocalCost = &localCostVal
+					view.MarginAmount = &marginAmountVal
+					view.MarginPercent = &marginPercentVal
+					view.ProfitPer30d = &profitPer30dVal
+					view.NegativeMargin = negMargin
+					view.MarginWarning = marginWarn
+				}
+			}
 		}
 		views = append(views, view)
 	}

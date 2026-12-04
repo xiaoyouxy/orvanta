@@ -84,6 +84,12 @@ export interface StaticIPRouteAdminView extends StaticIPSpecDisplay {
   duration_days?: number
   local_price: string
   pricing_mode: string
+  local_cost?: string
+  margin_amount?: string
+  margin_percent?: string
+  profit_per_30d?: string
+  negative_margin?: boolean
+  margin_warning?: boolean
   connection_name?: string
   provider_protocol?: string
   created_at: string

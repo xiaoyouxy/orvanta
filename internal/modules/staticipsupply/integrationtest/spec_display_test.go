@@ -497,3 +497,228 @@ func TestAdminHotCountriesIncludesCatalogCountries(t *testing.T) {
 		t.Fatalf("expected US in catalog_countries")
 	}
 }
+
+func TestAdminListRoutesMarginMetrics(t *testing.T) {
+	f := newRepriceFixture(t)
+	connID := f.seedConnection(t, "MarginConn", constants.ConnectionProtocolIPDeep, 7.2, 50, true)
+	f.updateConnPricing(connID, 7.2, 50, "none", jsonmap.JSON{
+		"static_ip_pricing": map[string]any{
+			"min_margin_percent": "20",
+			"min_profit_per_30d": "10.00",
+		},
+	})
+
+	line, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_margin",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "利润测试线", "zh-TW": "利潤測試線", "en-US": "Margin Line"},
+	})
+	if err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	healthySKU := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "US-LAX-10M-30D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code":   "US",
+			"city_code":      "LAX",
+			"bandwidth_mbps": 10,
+			"duration_days":  30,
+			"renew_spec_key": "res_margin:US:LAX:10m",
+			"pricing_mode":   "auto",
+		},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("40.00")),
+		CostPriceAmount: money.FromDecimal(decimal.RequireFromString("21.60")),
+		IsActive:        true,
+	}
+	multiMonthSKU := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "JP-TYO-10M-180D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code":   "JP",
+			"city_code":      "TYO",
+			"bandwidth_mbps": 10,
+			"duration_days":  180,
+			"renew_spec_key": "res_margin:JP:TYO:10m",
+			"pricing_mode":   "fixed",
+		},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("160.00")),
+		CostPriceAmount: money.FromDecimal(decimal.RequireFromString("108.00")),
+		IsActive:        true,
+	}
+	negativeSKU := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "GB-LON-10M-30D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code":   "GB",
+			"city_code":      "LON",
+			"bandwidth_mbps": 10,
+			"duration_days":  30,
+			"renew_spec_key": "res_margin:GB:LON:10m",
+			"pricing_mode":   "fixed",
+		},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("25.00")),
+		CostPriceAmount: money.FromDecimal(decimal.RequireFromString("36.00")),
+		IsActive:        true,
+	}
+	zeroCostSKU := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "SG-SIN-10M-30D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code":   "SG",
+			"city_code":      "SIN",
+			"bandwidth_mbps": 10,
+			"duration_days":  30,
+			"renew_spec_key": "res_margin:SG:SIN:10m",
+			"pricing_mode":   "auto",
+		},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("30.00")),
+		CostPriceAmount: money.FromDecimal(decimal.Zero),
+		IsActive:        true,
+	}
+	for _, sku := range []*productdomain.ProductSKU{healthySKU, multiMonthSKU, negativeSKU, zeroCostSKU} {
+		if err := f.db.Create(sku).Error; err != nil {
+			t.Fatalf("create sku %s: %v", sku.SKUCode, err)
+		}
+	}
+
+	up3 := decimal.RequireFromString("3.00")
+	up15 := decimal.RequireFromString("15.00")
+	up5 := decimal.RequireFromString("5.00")
+	up0 := decimal.Zero
+
+	seedRoute := func(skuID uint, offerKey, renewKey string, upstream *decimal.Decimal) {
+		t.Helper()
+		if _, err := f.svc.UpsertRoute(staticipsupplycontract.UpsertRouteInput{
+			LocalSKUID:       skuID,
+			ConnectionID:     connID,
+			ProviderOfferKey: offerKey,
+			RenewSpecKey:     renewKey,
+			ProviderSpec:     jsonmap.JSON{"setmeal_id": offerKey},
+			UpstreamPrice:    upstream,
+		}); err != nil {
+			t.Fatalf("upsert route %s: %v", offerKey, err)
+		}
+	}
+	seedRoute(healthySKU.ID, "offer:healthy:30", "res_margin:US:LAX:10m", &up3)
+	seedRoute(multiMonthSKU.ID, "offer:multi:180", "res_margin:JP:TYO:10m", &up15)
+	seedRoute(negativeSKU.ID, "offer:negative:30", "res_margin:GB:LON:10m", &up5)
+	seedRoute(zeroCostSKU.ID, "offer:zero:30", "res_margin:SG:SIN:10m", &up0)
+
+	assertDecimalPtr := func(source, offerKey, field string, got *decimal.Decimal, want string) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("[%s] %s %s = nil, want %s", source, offerKey, field, want)
+		}
+		if !got.Equal(decimal.RequireFromString(want)) {
+			t.Fatalf("[%s] %s %s = %s, want %s", source, offerKey, field, got.String(), want)
+		}
+	}
+	assertAmountPtr := func(source, offerKey, field string, got *money.Amount, want string) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("[%s] %s %s = nil, want %s", source, offerKey, field, want)
+		}
+		if !got.Decimal.Equal(decimal.RequireFromString(want)) {
+			t.Fatalf("[%s] %s %s = %s, want %s", source, offerKey, field, got.String(), want)
+		}
+	}
+
+	assertViews := func(source string, views []staticipsupplycontract.RouteAdminView) {
+		t.Helper()
+		if len(views) != 4 {
+			t.Fatalf("[%s] expected 4 routes, got %d", source, len(views))
+		}
+		byOffer := make(map[string]staticipsupplycontract.RouteAdminView, len(views))
+		for _, v := range views {
+			byOffer[v.ProviderOfferKey] = v
+		}
+
+		healthy := byOffer["offer:healthy:30"]
+		assertAmountPtr(source, "offer:healthy:30", "local_cost", healthy.LocalCost, "21.60")
+		assertAmountPtr(source, "offer:healthy:30", "margin_amount", healthy.MarginAmount, "18.40")
+		assertDecimalPtr(source, "offer:healthy:30", "margin_percent", healthy.MarginPercent, "46")
+		assertAmountPtr(source, "offer:healthy:30", "profit_per_30d", healthy.ProfitPer30d, "18.40")
+		if healthy.NegativeMargin || healthy.MarginWarning {
+			t.Fatalf("[%s] healthy route flags: negative_margin=%v margin_warning=%v, want false/false", source, healthy.NegativeMargin, healthy.MarginWarning)
+		}
+
+		multi := byOffer["offer:multi:180"]
+		assertAmountPtr(source, "offer:multi:180", "local_cost", multi.LocalCost, "108.00")
+		assertAmountPtr(source, "offer:multi:180", "margin_amount", multi.MarginAmount, "52.00")
+		assertDecimalPtr(source, "offer:multi:180", "margin_percent", multi.MarginPercent, "32.5")
+		assertAmountPtr(source, "offer:multi:180", "profit_per_30d", multi.ProfitPer30d, "8.67")
+		if multi.NegativeMargin || !multi.MarginWarning {
+			t.Fatalf("[%s] multi-month route flags: negative_margin=%v margin_warning=%v, want false/true", source, multi.NegativeMargin, multi.MarginWarning)
+		}
+
+		neg := byOffer["offer:negative:30"]
+		assertAmountPtr(source, "offer:negative:30", "local_cost", neg.LocalCost, "36.00")
+		assertAmountPtr(source, "offer:negative:30", "margin_amount", neg.MarginAmount, "-11.00")
+		assertDecimalPtr(source, "offer:negative:30", "margin_percent", neg.MarginPercent, "-44")
+		assertAmountPtr(source, "offer:negative:30", "profit_per_30d", neg.ProfitPer30d, "-11.00")
+		if !neg.NegativeMargin || !neg.MarginWarning {
+			t.Fatalf("[%s] negative-margin route flags: negative_margin=%v margin_warning=%v, want true/true", source, neg.NegativeMargin, neg.MarginWarning)
+		}
+
+		zero := byOffer["offer:zero:30"]
+		if zero.LocalCost != nil || zero.MarginAmount != nil || zero.MarginPercent != nil || zero.ProfitPer30d != nil {
+			t.Fatalf("[%s] zero-upstream route should have nil margin pointers: cost=%v margin=%v pct=%v p30=%v", source, zero.LocalCost, zero.MarginAmount, zero.MarginPercent, zero.ProfitPer30d)
+		}
+		if zero.NegativeMargin || zero.MarginWarning {
+			t.Fatalf("[%s] zero-upstream route flags: negative_margin=%v margin_warning=%v, want false/false", source, zero.NegativeMargin, zero.MarginWarning)
+		}
+	}
+
+	svcViews, total, err := f.svc.ListRoutes(staticipsupplycontract.RouteListFilter{ProductLineID: line.ID})
+	if err != nil {
+		t.Fatalf("ListRoutes: %v", err)
+	}
+	if total != 4 {
+		t.Fatalf("ListRoutes total = %d, want 4", total)
+	}
+	assertViews("service", svcViews)
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	adminGroup := router.Group("/api/v1/admin")
+	staticipsupplyhttp.RegisterAdminRoutes(adminGroup, staticipsupplyhttp.NewAdminHandler(f.svc))
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/admin/static-ips/routes?product_line_id=%d", line.ID), nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET routes status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var typedEnv struct {
+		Data []staticipsupplycontract.RouteAdminView `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &typedEnv); err != nil {
+		t.Fatalf("decode typed routes response: %v", err)
+	}
+	assertViews("http", typedEnv.Data)
+
+	var rawEnv struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawEnv); err != nil {
+		t.Fatalf("decode raw routes response: %v", err)
+	}
+	var zeroRaw map[string]any
+	for _, item := range rawEnv.Data {
+		if item["provider_offer_key"] == "offer:zero:30" {
+			zeroRaw = item
+			break
+		}
+	}
+	if zeroRaw == nil {
+		t.Fatalf("missing offer:zero:30 in raw HTTP response")
+	}
+	for _, omittedKey := range []string{"local_cost", "margin_amount", "margin_percent", "profit_per_30d", "negative_margin", "margin_warning"} {
+		if val, exists := zeroRaw[omittedKey]; exists {
+			t.Fatalf("zero-upstream JSON should omit %q, got %v", omittedKey, val)
+		}
+	}
+}

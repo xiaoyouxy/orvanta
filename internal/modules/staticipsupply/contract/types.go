@@ -108,15 +108,21 @@ type RouteListFilter struct {
 type RouteAdminView struct {
 	domain.SKURoute
 	SpecDisplay
-	ProductLineID   uint         `json:"product_line_id"`
-	ProductLineCode string       `json:"product_line_code,omitempty"`
-	LocalProductID  uint         `json:"local_product_id"`
-	SKUCode         string       `json:"sku_code,omitempty"`
-	DurationDays    int          `json:"duration_days,omitempty"`
-	LocalPrice      money.Amount `json:"local_price"`
-	PricingMode     string       `json:"pricing_mode"`
-	ConnectionName  string       `json:"connection_name,omitempty"`
-	ProviderName    string       `json:"provider_protocol,omitempty"`
+	ProductLineID   uint             `json:"product_line_id"`
+	ProductLineCode string           `json:"product_line_code,omitempty"`
+	LocalProductID  uint             `json:"local_product_id"`
+	SKUCode         string           `json:"sku_code,omitempty"`
+	DurationDays    int              `json:"duration_days,omitempty"`
+	LocalPrice      money.Amount     `json:"local_price"`
+	PricingMode     string           `json:"pricing_mode"`
+	ConnectionName  string           `json:"connection_name,omitempty"`
+	ProviderName    string           `json:"provider_protocol,omitempty"`
+	LocalCost       *money.Amount    `json:"local_cost,omitempty"`
+	MarginAmount    *money.Amount    `json:"margin_amount,omitempty"`
+	MarginPercent   *decimal.Decimal `json:"margin_percent,omitempty"`
+	ProfitPer30d    *money.Amount    `json:"profit_per_30d,omitempty"`
+	NegativeMargin  bool             `json:"negative_margin,omitempty"`
+	MarginWarning   bool             `json:"margin_warning,omitempty"`
 }
 
 // UpsertRouteInput creates or updates a route binding for a local static IP SKU.
