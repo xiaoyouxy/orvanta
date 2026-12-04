@@ -35,6 +35,7 @@ import (
 	staticipsupplydomain "github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	staticipsupplygormstore "github.com/dujiao-next/internal/modules/staticipsupply/infrastructure/gormstore"
 	staticipsupplyhttp "github.com/dujiao-next/internal/modules/staticipsupply/transport/http"
+	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/dujiao-next/internal/upstream"
@@ -117,6 +118,7 @@ func newSupplyFixture(t testing.TB) *supplyTestFixture {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	if err := db.AutoMigrate(
+		&categorydomain.Category{},
 		&productdomain.Product{},
 		&productdomain.ProductSKU{},
 		&siteconnectiondomain.Connection{},
@@ -130,6 +132,9 @@ func newSupplyFixture(t testing.TB) *supplyTestFixture {
 		&memberleveldomain.UserProductPrice{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
+	}
+	if err := gormutil.EnableSQLiteForeignKeys(db); err != nil {
+		t.Fatalf("enable sqlite foreign keys: %v", err)
 	}
 
 	fixture := &supplyTestFixture{
@@ -197,9 +202,16 @@ func TestStaticIPSupplyRouteResolutionThreeStates(t *testing.T) {
 	connPrimary := f.seedConnection(t, "ProviderAlpha", constants.ConnectionProtocolIPDeep, 7.2, 50, true)
 	connBackup := f.seedConnection(t, "ProviderBeta", "mock_provider", 7.2, 40, true)
 
-	// State 1: non-static-IP SKU returns owned=false, nil error.
+	regularCategory := &categorydomain.Category{
+		Slug:     "regular-card-category",
+		NameJSON: jsonmap.JSON{"zh-CN": "普通分类", "en-US": "Regular Category"},
+		IsActive: true,
+	}
+	if err := f.db.Create(regularCategory).Error; err != nil {
+		t.Fatalf("create regular category: %v", err)
+	}
 	regularProduct := &productdomain.Product{
-		CategoryID:        0,
+		CategoryID:        regularCategory.ID,
 		Slug:              "regular-card-product",
 		TitleJSON:         jsonmap.JSON{"zh-CN": "普通商品", "en-US": "Regular"},
 		PurchaseType:      constants.ProductPurchaseMember,

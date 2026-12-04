@@ -10,6 +10,7 @@ import (
 	invitecodestore "github.com/dujiao-next/internal/modules/identity/invitecode/infrastructure/gormstore"
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	userauthapp "github.com/dujiao-next/internal/modules/identity/userauth/application"
+	"github.com/dujiao-next/internal/persistence/gormutil"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -82,7 +83,7 @@ func (t *transaction) GetUserByEmail(email string) (*userdomain.User, error) {
 		return nil, nil
 	}
 	var user userdomain.User
-	err := t.db.Clauses(clause.Locking{Strength: "UPDATE"}).
+	err := t.db.Clauses(gormutil.LockForNoKeyUpdate()).
 		Where("email = ? AND deleted_at IS NULL", email).
 		First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -99,7 +100,7 @@ func (t *transaction) GetUserByIDForUpdate(userID uint) (*userdomain.User, error
 		return nil, nil
 	}
 	var user userdomain.User
-	err := t.db.Clauses(clause.Locking{Strength: "UPDATE"}).
+	err := t.db.Clauses(gormutil.LockForNoKeyUpdate()).
 		Where("id = ? AND deleted_at IS NULL", userID).
 		First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

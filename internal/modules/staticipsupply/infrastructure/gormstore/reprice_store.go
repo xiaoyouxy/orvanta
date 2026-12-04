@@ -12,7 +12,6 @@ import (
 	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/shared/money"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const repriceChunkSize = 400
@@ -222,7 +221,7 @@ func (s *Store) LockConnectionForUpdate(connectionID uint) error {
 	}
 	var id uint
 	if err := s.db.Table("site_connections").
-		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Clauses(gormutil.LockForNoKeyUpdate()).
 		Select("id").
 		Where("id = ? AND deleted_at IS NULL", connectionID).
 		Take(&id).Error; err != nil {

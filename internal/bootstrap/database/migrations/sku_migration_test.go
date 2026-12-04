@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
 	cardsecretdomain "github.com/dujiao-next/internal/modules/cardsecret/domain"
 	cartdomain "github.com/dujiao-next/internal/modules/cart/domain"
 	externalidentitydomain "github.com/dujiao-next/internal/modules/identity/externalidentity/domain"
@@ -17,6 +18,7 @@ import (
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	resellerdomain "github.com/dujiao-next/internal/modules/reseller/domain"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
+	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
@@ -736,5 +738,38 @@ func TestEnsureProductAffiliateRateMigrationFreshInstall(t *testing.T) {
 	}
 	if !migrationDone(marker.ValueJSON) {
 		t.Fatalf("marker should be done, got %v", marker.ValueJSON)
+	}
+}
+
+func TestAutoMigrateSQLiteEnforcesForeignKeys(t *testing.T) {
+	db := setupRegistryMigrationTestDB(t)
+	if err := AutoMigrate(); err != nil {
+		t.Fatalf("AutoMigrate failed: %v", err)
+	}
+	if err := gormutil.EnableSQLiteForeignKeys(db); err != nil {
+		t.Fatalf("EnableSQLiteForeignKeys: %v", err)
+	}
+
+	rawProduct := &productdomain.Product{
+		CategoryID: 0,
+		Slug:       "fk-guard-zero-category",
+		TitleJSON:  jsonmap.JSON{"en-US": "FK Guard Probe"},
+		IsActive:   false,
+	}
+	if err := db.Create(rawProduct).Error; err == nil {
+		t.Fatalf("expected foreign key failure for Product with CategoryID=0 (6215b6e regression), got nil")
+	}
+
+	rawCommission := &affiliatedomain.Commission{
+		AffiliateProfileID: 999999,
+		OrderID:            999999,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		BaseAmount:         money.FromDecimal(decimal.NewFromInt(100)),
+		RatePercent:        money.FromDecimal(decimal.NewFromInt(10)),
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+		Status:             constants.AffiliateCommissionStatusPendingConfirm,
+	}
+	if err := db.Create(rawCommission).Error; err == nil {
+		t.Fatalf("expected foreign key failure for Commission with dangling AffiliateProfileID/OrderID, got nil")
 	}
 }

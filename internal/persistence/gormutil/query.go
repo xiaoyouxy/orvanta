@@ -7,6 +7,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var localizedJSONSearchKeys = append([]string(nil), constants.SupportedLocales...)
@@ -130,6 +131,34 @@ func CreatePreservingFalseBools(db *gorm.DB, record any, boolPtrs map[string]*bo
 	}
 	for _, ptr := range falsePtrs {
 		*ptr = false
+	}
+	return nil
+}
+
+// LockForNoKeyUpdate 返回 SELECT ... FOR NO KEY UPDATE 行锁。
+// PostgreSQL 下可串行更新且不与子表外键隐式申请的 FOR KEY SHARE 死锁；SQLite 下为 no-op。
+func LockForNoKeyUpdate() clause.Locking {
+	return clause.Locking{Strength: "NO KEY UPDATE"}
+}
+
+// EnableSQLiteForeignKeys 在 SQLite 连接上显式开启并校验 PRAGMA foreign_keys = ON，
+// 并收敛连接池为单连接以避免新连接回退到 foreign_keys=OFF，确保测试期捕获 PostgreSQL 外键违规。
+func EnableSQLiteForeignKeys(db *gorm.DB) error {
+	if db == nil || DialectName(db) != "sqlite" {
+		return nil
+	}
+	if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	if err := db.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
+		return err
+	}
+	var enabled int
+	if err := db.Raw("PRAGMA foreign_keys").Scan(&enabled).Error; err != nil {
+		return err
+	}
+	if enabled != 1 {
+		return fmt.Errorf("sqlite PRAGMA foreign_keys did not activate (got %d)", enabled)
 	}
 	return nil
 }

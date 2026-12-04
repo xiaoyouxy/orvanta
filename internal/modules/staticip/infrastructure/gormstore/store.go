@@ -1412,7 +1412,7 @@ func (s *Store) SaveBinding(cmd staticipcontract.SaveBindingCommand) (*staticipc
 
 func saveBindingTx(tx *gorm.DB, cmd staticipcontract.SaveBindingCommand, result *staticipcontract.SKUMappingMeta) error {
 	var product productdomain.Product
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ? AND deleted_at IS NULL", cmd.LocalProductID).Take(&product).Error; err != nil {
+	if err := tx.Clauses(gormutil.LockForNoKeyUpdate()).Select("id").Where("id = ? AND deleted_at IS NULL", cmd.LocalProductID).Take(&product).Error; err != nil {
 		return err
 	}
 	now := time.Now()
@@ -1616,7 +1616,7 @@ func (s *Store) ListImportCandidates(codes []string) ([]staticipcontract.ImportC
 
 func lockBindingConnection(tx *gorm.DB, connectionID uint, requirePurchases bool) error {
 	var connection siteconnectiondomain.Connection
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status", "allow_new_purchase").
+	err := tx.Clauses(gormutil.LockForNoKeyUpdate()).Select("id", "status", "allow_new_purchase").
 		Where("id = ? AND deleted_at IS NULL", connectionID).Take(&connection).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return staticipcontract.ErrConnectionNotFound
@@ -1670,7 +1670,7 @@ func (s *Store) ImportOffer(cmd staticipcontract.ImportCommand) (staticipcontrac
 
 func lockImportTarget(tx *gorm.DB, productID, skuID uint) error {
 	var product productdomain.Product
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ? AND deleted_at IS NULL", productID).Take(&product).Error
+	err := tx.Clauses(gormutil.LockForNoKeyUpdate()).Select("id").Where("id = ? AND deleted_at IS NULL", productID).Take(&product).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return staticipcontract.ErrImportTargetUnavailable
 	}

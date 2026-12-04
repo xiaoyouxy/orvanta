@@ -222,7 +222,7 @@ func (r *Store) ListProfiles(filter affiliatecontract.ProfileListFilter) ([]affi
 	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
 		like := "%" + keyword + "%"
 		query = query.
-			Joins("LEFT JOIN users ON users.id = affiliate_profiles.user_id").
+			Joins("LEFT JOIN users ON users.id = affiliate_profiles.user_id AND users.deleted_at IS NULL").
 			Where("(users.email LIKE ? OR users.display_name LIKE ? OR affiliate_profiles.affiliate_code LIKE ?)", like, like, like)
 	}
 
@@ -364,8 +364,8 @@ func (r *Store) ListCommissions(filter affiliatecontract.CommissionListFilter) (
 	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
 		like := "%" + keyword + "%"
 		query = query.
-			Joins("LEFT JOIN affiliate_profiles ap ON ap.id = affiliate_commissions.affiliate_profile_id").
-			Joins("LEFT JOIN users u ON u.id = ap.user_id").
+			Joins("LEFT JOIN affiliate_profiles ap ON ap.id = affiliate_commissions.affiliate_profile_id AND ap.deleted_at IS NULL").
+			Joins("LEFT JOIN users u ON u.id = ap.user_id AND u.deleted_at IS NULL").
 			Where("(u.email LIKE ? OR u.display_name LIKE ? OR ap.affiliate_code LIKE ?)", like, like, like)
 	}
 	if filter.CreatedFrom != nil {
@@ -645,8 +645,8 @@ func (r *Store) ListWithdraws(filter affiliatecontract.WithdrawListFilter) ([]af
 	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
 		like := "%" + keyword + "%"
 		query = query.
-			Joins("LEFT JOIN affiliate_profiles ap ON ap.id = affiliate_withdraw_requests.affiliate_profile_id").
-			Joins("LEFT JOIN users u ON u.id = ap.user_id").
+			Joins("LEFT JOIN affiliate_profiles ap ON ap.id = affiliate_withdraw_requests.affiliate_profile_id AND ap.deleted_at IS NULL").
+			Joins("LEFT JOIN users u ON u.id = ap.user_id AND u.deleted_at IS NULL").
 			Where("(u.email LIKE ? OR u.display_name LIKE ? OR ap.affiliate_code LIKE ? OR affiliate_withdraw_requests.account LIKE ?)",
 				like, like, like, like)
 	}

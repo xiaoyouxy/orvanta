@@ -4,10 +4,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	memberlevelapp "github.com/dujiao-next/internal/modules/memberlevel/application"
@@ -37,7 +37,7 @@ func (r *UserStore) GetByID(id uint) (*userdomain.User, error) {
 // GetByIDForUpdate 锁定用户行，保证退款前资格快照与累计扣减、等级回退使用同一用户状态。
 func (r *UserStore) GetByIDForUpdate(id uint) (*userdomain.User, error) {
 	var user userdomain.User
-	if err := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND deleted_at IS NULL", id).First(&user).Error; err != nil {
+	if err := r.db.Clauses(gormutil.LockForNoKeyUpdate()).Where("id = ? AND deleted_at IS NULL", id).First(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}

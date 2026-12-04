@@ -351,3 +351,59 @@ func TestStoreReferralCRUDAndScopedList(t *testing.T) {
 		t.Fatalf("expected hard-deleted referral to be nil, got %+v", gone)
 	}
 }
+
+func TestStoreKeywordSearchExcludesSoftDeletedUsersAndProfiles(t *testing.T) {
+	store, db := openTestStore(t)
+	user := &userdomain.User{Email: "ghost-promoter@example.com", DisplayName: "GhostPromoter", PasswordHash: "x", Status: constants.UserStatusActive}
+	if err := db.Create(user).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	profile := createTestProfile(t, store, user.ID, "GHOSTCODE9")
+	order := &orderdomain.Order{OrderNo: "GHOST-ORD-1", Status: constants.OrderStatusPaid, Currency: "USD"}
+	if err := db.Create(order).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	if err := store.CreateCommission(&affiliatedomain.Commission{
+		AffiliateProfileID: profile.ID,
+		OrderID:            order.ID,
+		CommissionType:     constants.AffiliateCommissionTypeOrder,
+		CommissionAmount:   money.FromDecimal(decimal.NewFromInt(10)),
+		Status:             constants.AffiliateCommissionStatusAvailable,
+	}); err != nil {
+		t.Fatalf("create commission: %v", err)
+	}
+	if err := store.CreateWithdraw(&affiliatedomain.WithdrawRequest{
+		AffiliateProfileID: profile.ID,
+		Amount:             money.FromDecimal(decimal.NewFromInt(10)),
+		Channel:            "usdt",
+		Account:            "TRC-ACTIVE",
+		Status:             constants.AffiliateWithdrawStatusPendingReview,
+	}); err != nil {
+		t.Fatalf("create withdraw: %v", err)
+	}
+
+	deletedAt := time.Now()
+	if err := db.Model(user).Update("deleted_at", &deletedAt).Error; err != nil {
+		t.Fatalf("soft delete user: %v", err)
+	}
+
+	if rows, total, err := store.ListProfiles(affiliatecontract.ProfileListFilter{Keyword: "ghost-promoter", Page: 1, PageSize: 20}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("ListProfiles matched soft-deleted user email: total=%d rows=%d err=%v", total, len(rows), err)
+	}
+	if rows, total, err := store.ListCommissions(affiliatecontract.CommissionListFilter{Keyword: "ghost-promoter", Page: 1, PageSize: 20}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("ListCommissions matched soft-deleted user email: total=%d rows=%d err=%v", total, len(rows), err)
+	}
+	if rows, total, err := store.ListWithdraws(affiliatecontract.WithdrawListFilter{Keyword: "ghost-promoter", Page: 1, PageSize: 20}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("ListWithdraws matched soft-deleted user email: total=%d rows=%d err=%v", total, len(rows), err)
+	}
+
+	if err := db.Model(profile).Update("deleted_at", &deletedAt).Error; err != nil {
+		t.Fatalf("soft delete profile: %v", err)
+	}
+	if rows, total, err := store.ListCommissions(affiliatecontract.CommissionListFilter{Keyword: "GHOSTCODE9", Page: 1, PageSize: 20}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("ListCommissions matched soft-deleted profile code: total=%d rows=%d err=%v", total, len(rows), err)
+	}
+	if rows, total, err := store.ListWithdraws(affiliatecontract.WithdrawListFilter{Keyword: "GHOSTCODE9", Page: 1, PageSize: 20}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("ListWithdraws matched soft-deleted profile code: total=%d rows=%d err=%v", total, len(rows), err)
+	}
+}
