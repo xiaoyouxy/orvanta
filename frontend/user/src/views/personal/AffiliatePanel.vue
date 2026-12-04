@@ -348,6 +348,7 @@ import {
 } from '../../constants/affiliate'
 import { useAppStore } from '../../stores/app'
 import { pageAlertVariant, pageAlertToneClass, type PageAlert } from '../../utils/alerts'
+import { createLatestRequestGuard, resolveClampedPage } from '../../utils/latestRequest'
 import type { BadgeTone } from '../../utils/status'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -459,70 +460,72 @@ const loadDashboard = async () => {
   }
 }
 
-let commissionsSeq = 0
-let withdrawsSeq = 0
-let referralsSeq = 0
+const commissionsRequest = createLatestRequestGuard()
+const withdrawsRequest = createLatestRequestGuard()
+const referralsRequest = createLatestRequestGuard()
 
 const loadCommissions = async (page = 1) => {
-  const seq = ++commissionsSeq
+  const token = commissionsRequest.next()
   commissionsLoading.value = true
   try {
     const response = await affiliateAPI.commissions({
       page,
       page_size: commissionsPagination.page_size,
     })
-    if (seq !== commissionsSeq) return
+    if (!commissionsRequest.isLatest(token)) return
     const nextRows = response.data.data || []
     const nextPagination = response.data.pagination || commissionsPagination
-    if (page > 1 && nextRows.length === 0 && nextPagination.total_page >= 1 && page > nextPagination.total_page) {
-      await loadCommissions(nextPagination.total_page)
+    const clampedPage = resolveClampedPage(page, nextRows.length, nextPagination.total_page)
+    if (clampedPage !== null) {
+      await loadCommissions(clampedPage)
       return
     }
     commissions.value = nextRows
     Object.assign(commissionsPagination, nextPagination)
   } catch (err: any) {
-    if (seq !== commissionsSeq) return
+    if (!commissionsRequest.isLatest(token)) return
     commissions.value = []
     panelAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.affiliate.errors.loadFailed'),
     }
   } finally {
-    if (seq === commissionsSeq) commissionsLoading.value = false
+    if (commissionsRequest.isLatest(token)) commissionsLoading.value = false
   }
 }
 
 const loadWithdraws = async (page = 1) => {
-  const seq = ++withdrawsSeq
+  const token = withdrawsRequest.next()
   withdrawsLoading.value = true
   try {
     const response = await affiliateAPI.withdraws({
       page,
       page_size: withdrawsPagination.page_size,
     })
-    if (seq !== withdrawsSeq) return
+    if (!withdrawsRequest.isLatest(token)) return
     const nextRows = response.data.data || []
     const nextPagination = response.data.pagination || withdrawsPagination
-    if (page > 1 && nextRows.length === 0 && nextPagination.total_page >= 1 && page > nextPagination.total_page) {
-      await loadWithdraws(nextPagination.total_page)
+    const clampedPage = resolveClampedPage(page, nextRows.length, nextPagination.total_page)
+    if (clampedPage !== null) {
+      await loadWithdraws(clampedPage)
       return
     }
     withdraws.value = nextRows
     Object.assign(withdrawsPagination, nextPagination)
   } catch (err: any) {
-    if (seq !== withdrawsSeq) return
+    if (!withdrawsRequest.isLatest(token)) return
     withdraws.value = []
     panelAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.affiliate.errors.loadFailed'),
     }
   } finally {
-    if (seq === withdrawsSeq) withdrawsLoading.value = false
+    if (withdrawsRequest.isLatest(token)) withdrawsLoading.value = false
   }
 }
 
 const loadReferrals = async (page = 1) => {
-  const seq = ++referralsSeq
+  const token = referralsRequest.next()
   referralsLoading.value = true
   try {
     const response = await affiliateAPI.referrals({
@@ -530,24 +533,25 @@ const loadReferrals = async (page = 1) => {
       page_size: referralsPagination.page_size,
       status: referralsStatus.value,
     })
-    if (seq !== referralsSeq) return
+    if (!referralsRequest.isLatest(token)) return
     const nextRows = response.data.data || []
     const nextPagination = response.data.pagination || referralsPagination
-    if (page > 1 && nextRows.length === 0 && nextPagination.total_page >= 1 && page > nextPagination.total_page) {
-      await loadReferrals(nextPagination.total_page)
+    const clampedPage = resolveClampedPage(page, nextRows.length, nextPagination.total_page)
+    if (clampedPage !== null) {
+      await loadReferrals(clampedPage)
       return
     }
     referrals.value = nextRows
     Object.assign(referralsPagination, nextPagination)
   } catch (err: any) {
-    if (seq !== referralsSeq) return
+    if (!referralsRequest.isLatest(token)) return
     referrals.value = []
     panelAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.affiliate.errors.loadFailed'),
     }
   } finally {
-    if (seq === referralsSeq) referralsLoading.value = false
+    if (referralsRequest.isLatest(token)) referralsLoading.value = false
   }
 }
 
