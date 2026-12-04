@@ -19,6 +19,7 @@ import (
 	"github.com/dujiao-next/internal/authz"
 	staticipsupplybootstrap "github.com/dujiao-next/internal/bootstrap/staticipsupply"
 	"github.com/dujiao-next/internal/constants"
+	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
 	productcontract "github.com/dujiao-next/internal/modules/catalog/product/contract"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	productgormstore "github.com/dujiao-next/internal/modules/catalog/product/store/gormstore"
@@ -1426,5 +1427,58 @@ func TestStaticIPSupplyPublicCatalogDurationDiscounts(t *testing.T) {
 	}
 	if opt360.DurationReferencePrice.String() != "442.80" || !opt360.DurationDiscountRate.Equal(decimal.RequireFromString("85")) {
 		t.Fatalf("member 360d got ref=%s rate=%s, want ref=442.80 rate=85", opt360.DurationReferencePrice.String(), opt360.DurationDiscountRate.String())
+	}
+}
+
+func TestCreateProductLineAutoEnsuresInactiveDedicatedCategoryWithForeignKeys(t *testing.T) {
+	f := newSupplyFixture(t)
+	if err := f.db.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
+		t.Fatalf("enable sqlite foreign_keys: %v", err)
+	}
+
+	line1, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_fk_1",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "静态住宅 1", "en-US": "Residential 1"},
+	})
+	if err != nil {
+		t.Fatalf("CreateProductLine #1 without category_id failed: %v", err)
+	}
+	line2, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "dc_fk_2",
+		ProxyCategory: "datacenter",
+		Name:          jsonmap.JSON{"zh-CN": "静态机房 2", "en-US": "Datacenter 2"},
+	})
+	if err != nil {
+		t.Fatalf("CreateProductLine #2 without category_id failed: %v", err)
+	}
+
+	var p1, p2 productdomain.Product
+	if err := f.db.First(&p1, line1.LocalProductID).Error; err != nil {
+		t.Fatalf("load product #1: %v", err)
+	}
+	if err := f.db.First(&p2, line2.LocalProductID).Error; err != nil {
+		t.Fatalf("load product #2: %v", err)
+	}
+	if p1.CategoryID == 0 || p1.CategoryID != p2.CategoryID {
+		t.Fatalf("expected both dedicated products to share non-zero reserved category, got %d and %d", p1.CategoryID, p2.CategoryID)
+	}
+
+	var cat categorydomain.Category
+	if err := f.db.First(&cat, p1.CategoryID).Error; err != nil {
+		t.Fatalf("load reserved category: %v", err)
+	}
+	if cat.IsActive {
+		t.Fatalf("reserved dedicated category must remain inactive so storefront hides it, got is_active=true")
+	}
+
+	_, err = f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_bad_cat",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "无效分类", "en-US": "Invalid Category"},
+		CategoryID:    999999,
+	})
+	if !errors.Is(err, staticipsupplycontract.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for nonexistent explicit category_id, got %v", err)
 	}
 }
