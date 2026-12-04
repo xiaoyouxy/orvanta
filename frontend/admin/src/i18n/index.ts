@@ -3165,6 +3165,7 @@ const messages = {
           unbindSuccess: '已解除邀请人绑定',
           saveFailed: '更新邀请人失败',
           fetchFailed: '加载邀请人信息失败',
+          deletedProfile: '推广档案已删除',
           sources: {
             register: '注册绑定',
             admin_bind: '后台绑定',
@@ -8530,6 +8531,7 @@ const messages = {
           unbindSuccess: '已解除邀請人綁定',
           saveFailed: '更新邀請人失敗',
           fetchFailed: '載入邀請人資訊失敗',
+          deletedProfile: '推廣檔案已刪除',
           sources: {
             register: '註冊綁定',
             admin_bind: '後台綁定',
@@ -13895,6 +13897,7 @@ const messages = {
           unbindSuccess: 'Affiliate referrer unbound',
           saveFailed: 'Failed to update affiliate referrer',
           fetchFailed: 'Failed to load affiliate referrer',
+          deletedProfile: 'Profile deleted',
           sources: {
             register: 'Register',
             admin_bind: 'Admin Bind',

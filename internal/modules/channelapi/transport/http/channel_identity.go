@@ -10,15 +10,17 @@ import (
 )
 
 type telegramIdentityRequest struct {
-	ChannelUserID  string `json:"channel_user_id"`
-	TelegramUserID string `json:"telegram_user_id"`
-	Username       string `json:"username"`
-	TelegramUser   string `json:"telegram_username"`
-	FirstName      string `json:"first_name"`
-	LastName       string `json:"last_name"`
-	AvatarURL      string `json:"avatar_url"`
-	Locale         string `json:"locale"`
-	InviteCode     string `json:"invite_code"`
+	ChannelUserID       string `json:"channel_user_id"`
+	TelegramUserID      string `json:"telegram_user_id"`
+	Username            string `json:"username"`
+	TelegramUser        string `json:"telegram_username"`
+	FirstName           string `json:"first_name"`
+	LastName            string `json:"last_name"`
+	AvatarURL           string `json:"avatar_url"`
+	Locale              string `json:"locale"`
+	InviteCode          string `json:"invite_code"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 type telegramBindRequest struct {
@@ -75,6 +77,8 @@ func (h *Handler) ProvisionTelegramIdentity(c *gin.Context) {
 		return
 	}
 	input.InviteCode = strings.TrimSpace(req.InviteCode)
+	input.AffiliateCode = strings.TrimSpace(req.AffiliateCode)
+	input.AffiliateVisitorKey = channelAffiliateVisitorKey(req.AffiliateVisitorKey, input.ChannelUserID)
 
 	user, identity, created, err := h.UserAuthService.ProvisionTelegramChannelIdentity(input)
 	if err != nil {
@@ -172,6 +176,18 @@ func telegramChannelIdentityInput(channelUserID, legacyUserID, username, legacyU
 
 func (h *Handler) provisionTelegramChannelUserID(input TelegramIdentityInput) (uint, error) {
 	return h.UserAuthService.ProvisionTelegramChannelUserID(input)
+}
+
+func channelAffiliateVisitorKey(rawVisitorKey, channelUserID string) string {
+	visitorKey := strings.TrimSpace(rawVisitorKey)
+	if visitorKey != "" {
+		return visitorKey
+	}
+	channelID := strings.TrimSpace(channelUserID)
+	if channelID == "" {
+		return ""
+	}
+	return "channel:tg:" + channelID
 }
 
 func firstNonEmpty(values ...string) string {

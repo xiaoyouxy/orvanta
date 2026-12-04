@@ -2436,7 +2436,8 @@ func TestPR06PerfPostgresListUserReferrals10kAndExplain(t *testing.T) {
 	var planLines []string
 	if err := db.Raw(`
 		EXPLAIN SELECT r.id, r.affiliate_profile_id, r.referred_user_id, r.affiliate_code, r.source, r.created_at
-		FROM affiliate_referrals r
+		FROM affiliate_referrals AS r
+		INNER JOIN users u ON u.id = r.referred_user_id AND u.deleted_at IS NULL
 		WHERE r.affiliate_profile_id = ?
 		ORDER BY r.created_at DESC, r.id DESC
 		LIMIT 20 OFFSET 0
@@ -2447,6 +2448,9 @@ func TestPR06PerfPostgresListUserReferrals10kAndExplain(t *testing.T) {
 	t.Logf("PR06_EXPLAIN:\n%s", planText)
 	if !strings.Contains(planText, "idx_affiliate_referrals_profile_created") {
 		t.Fatalf("expected index scan on idx_affiliate_referrals_profile_created, got:\n%s", planText)
+	}
+	if strings.Contains(planText, "Seq Scan on affiliate_referrals") {
+		t.Fatalf("unexpected seq scan on affiliate_referrals:\n%s", planText)
 	}
 
 	settings := settingsapp.NewService(memorysettings.New())
@@ -2558,8 +2562,19 @@ func TestGate2AffiliateSecurityLockingAndEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAdminUserReferrer with deleted profile: %v", err)
 	}
-	if refView != nil {
-		t.Fatalf("expected nil referrer when bound profile is soft-deleted, got %+v", refView)
+	if refView == nil || refView.AffiliateProfileID != profA.ID || refView.AffiliateCode != profA.AffiliateCode || refView.ReferrerStatus != "deleted" {
+		t.Fatalf("expected deleted-profile referrer view so support can inspect/unbind, got %+v", refView)
+	}
+	if _, err := svc.SetAdminUserReferrer(buyer.ID, ""); err != nil {
+		t.Fatalf("unbind deleted profile referrer: %v", err)
+	}
+	afterUnbind, err := svc.GetAdminUserReferrer(buyer.ID)
+	if err != nil || afterUnbind != nil {
+		t.Fatalf("expected nil referrer after unbinding deleted profile, got %+v err=%v", afterUnbind, err)
+	}
+	resolvedAfterUnbind, resolvedCodeAfterUnbind, err := svc.ResolveOrderAffiliateSnapshot(buyer.ID, profB.AffiliateCode, "vk-g2-b", "")
+	if err != nil || resolvedAfterUnbind == nil || *resolvedAfterUnbind != profB.ID || resolvedCodeAfterUnbind != profB.AffiliateCode {
+		t.Fatalf("after unbinding deleted profile, click attribution should resume to profB: id=%v code=%q err=%v", resolvedAfterUnbind, resolvedCodeAfterUnbind, err)
 	}
 }
 

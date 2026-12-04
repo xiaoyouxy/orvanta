@@ -89,7 +89,14 @@ func (s *Service) GetAdminUserReferrer(userID uint) (*AdminUserReferrer, error) 
 		return nil, err
 	}
 	if profile == nil {
-		return nil, nil
+		return &AdminUserReferrer{
+			UserID:             userID,
+			AffiliateProfileID: ref.AffiliateProfileID,
+			AffiliateCode:      ref.AffiliateCode,
+			ReferrerStatus:     "deleted",
+			Source:             ref.Source,
+			CreatedAt:          ref.CreatedAt,
+		}, nil
 	}
 	code := ref.AffiliateCode
 	if profile.AffiliateCode != "" {

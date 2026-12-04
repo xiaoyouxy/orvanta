@@ -1,6 +1,8 @@
 package channelhttp
 
 import (
+	"strings"
+
 	"github.com/dujiao-next/internal/logger"
 	"github.com/dujiao-next/internal/platform/http/response"
 	"github.com/dujiao-next/internal/shared/jsonmap"
@@ -64,7 +66,7 @@ func (h *Handler) PreviewOrder(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(telegramChannelIdentityInput(
+	identityInput := telegramChannelIdentityInput(
 		req.ChannelUserID,
 		req.TelegramUserID,
 		req.Username,
@@ -72,9 +74,14 @@ func (h *Handler) PreviewOrder(c *gin.Context) {
 		req.FirstName,
 		req.LastName,
 		req.AvatarURL,
-	))
+	)
+	visitorKey := channelAffiliateVisitorKey(req.AffiliateKey, identityInput.ChannelUserID)
+	identityInput.AffiliateCode = strings.TrimSpace(req.AffiliateCode)
+	identityInput.AffiliateVisitorKey = visitorKey
+
+	userID, err := h.provisionTelegramChannelUserID(identityInput)
 	if err != nil {
-		logger.Errorw("channel_order_preview_resolve_user", "channel_user_id", channelUserIDValue(req.ChannelUserID, req.TelegramUserID), "error", err)
+		logger.Errorw("channel_order_preview_resolve_user", "channel_user_id", identityInput.ChannelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
@@ -84,7 +91,7 @@ func (h *Handler) PreviewOrder(c *gin.Context) {
 		Items:               items,
 		CouponCode:          req.CouponCode,
 		AffiliateCode:       req.AffiliateCode,
-		AffiliateVisitorKey: req.AffiliateKey,
+		AffiliateVisitorKey: visitorKey,
 		ClientIP:            c.ClientIP(),
 		ManualFormData:      req.ManualFormData,
 	})
@@ -112,7 +119,7 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(telegramChannelIdentityInput(
+	identityInput := telegramChannelIdentityInput(
 		req.ChannelUserID,
 		req.TelegramUserID,
 		req.Username,
@@ -120,9 +127,14 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		req.FirstName,
 		req.LastName,
 		req.AvatarURL,
-	))
+	)
+	visitorKey := channelAffiliateVisitorKey(req.AffiliateKey, identityInput.ChannelUserID)
+	identityInput.AffiliateCode = strings.TrimSpace(req.AffiliateCode)
+	identityInput.AffiliateVisitorKey = visitorKey
+
+	userID, err := h.provisionTelegramChannelUserID(identityInput)
 	if err != nil {
-		logger.Errorw("channel_order_resolve_user", "channel_user_id", channelUserIDValue(req.ChannelUserID, req.TelegramUserID), "error", err)
+		logger.Errorw("channel_order_resolve_user", "channel_user_id", identityInput.ChannelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
@@ -132,7 +144,7 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		Items:               items,
 		CouponCode:          req.CouponCode,
 		AffiliateCode:       req.AffiliateCode,
-		AffiliateVisitorKey: req.AffiliateKey,
+		AffiliateVisitorKey: visitorKey,
 		ClientIP:            c.ClientIP(),
 		ManualFormData:      req.ManualFormData,
 		SkipIPRiskControl:   true, // Bot 服务器 IP 共用，跳过 IP 维度风控避免误杀

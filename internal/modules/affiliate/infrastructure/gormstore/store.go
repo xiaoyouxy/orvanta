@@ -968,21 +968,28 @@ func (r *Store) ListReferralsByProfile(filter affiliatecontract.ReferralListFilt
 			OrderID         uint            `gorm:"column:order_id"`
 			TotalCommission decimal.Decimal `gorm:"column:total_commission"`
 		}
-		var orderComms []orderCommAgg
-		if err := r.db.Table("affiliate_commissions").
-			Select("order_id, COALESCE(SUM(CASE WHEN commission_amount > deferred_refund_deduct THEN commission_amount - deferred_refund_deduct ELSE 0 END), 0) AS total_commission").
-			Where("order_id IN ? AND affiliate_profile_id = ? AND status <> ? AND deleted_at IS NULL",
-				orderIDs, filter.AffiliateProfileID, constants.AffiliateCommissionStatusRejected).
-			Group("order_id").
-			Scan(&orderComms).Error; err != nil {
-			return nil, 0, err
-		}
-		for _, oc := range orderComms {
-			uid := orderUserMap[oc.OrderID]
-			agg := contribMap[uid]
-			agg.ValidOrderCount++
-			agg.TotalCommission = agg.TotalCommission.Add(oc.TotalCommission)
-			contribMap[uid] = agg
+		const orderIDBatchSize = 500
+		for start := 0; start < len(orderIDs); start += orderIDBatchSize {
+			end := start + orderIDBatchSize
+			if end > len(orderIDs) {
+				end = len(orderIDs)
+			}
+			var orderComms []orderCommAgg
+			if err := r.db.Table("affiliate_commissions").
+				Select("order_id, COALESCE(SUM(CASE WHEN commission_amount > deferred_refund_deduct THEN commission_amount - deferred_refund_deduct ELSE 0 END), 0) AS total_commission").
+				Where("order_id IN ? AND affiliate_profile_id = ? AND status <> ? AND deleted_at IS NULL",
+					orderIDs[start:end], filter.AffiliateProfileID, constants.AffiliateCommissionStatusRejected).
+				Group("order_id").
+				Scan(&orderComms).Error; err != nil {
+				return nil, 0, err
+			}
+			for _, oc := range orderComms {
+				uid := orderUserMap[oc.OrderID]
+				agg := contribMap[uid]
+				agg.ValidOrderCount++
+				agg.TotalCommission = agg.TotalCommission.Add(oc.TotalCommission)
+				contribMap[uid] = agg
+			}
 		}
 	}
 

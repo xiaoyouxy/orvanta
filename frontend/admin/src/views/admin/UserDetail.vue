@@ -869,6 +869,12 @@ watch(
           <div>
             <span class="text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.code') }}: </span>
             <span class="rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-foreground">{{ affiliateReferrer.affiliate_code }}</span>
+            <span
+              v-if="affiliateReferrer.referrer_status === 'deleted'"
+              class="ml-1.5 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-destructive"
+            >
+              {{ t('admin.userDetail.affiliateReferrer.deletedProfile') }}
+            </span>
           </div>
           <div>
             <span class="text-muted-foreground">{{ t('admin.userDetail.affiliateReferrer.source') }}: </span>

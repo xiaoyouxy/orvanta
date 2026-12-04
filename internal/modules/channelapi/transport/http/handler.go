@@ -63,12 +63,14 @@ var (
 )
 
 type TelegramIdentityInput struct {
-	ChannelUserID string
-	Username      string
-	FirstName     string
-	LastName      string
-	AvatarURL     string
-	InviteCode    string
+	ChannelUserID       string
+	Username            string
+	FirstName           string
+	LastName            string
+	AvatarURL           string
+	InviteCode          string
+	AffiliateCode       string
+	AffiliateVisitorKey string
 }
 
 type BindTelegramIdentityInput struct {

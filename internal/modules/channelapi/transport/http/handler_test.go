@@ -646,3 +646,95 @@ func TestGetPaymentChannelsFiltersByUserEligibility(t *testing.T) {
 		}
 	}
 }
+
+type channelAffiliateIdentitySpy struct {
+	IdentityService
+	lastProvisionInput TelegramIdentityInput
+}
+
+func (s *channelAffiliateIdentitySpy) ProvisionTelegramChannelIdentity(input TelegramIdentityInput) (*userdomain.User, *externalidentitydomain.Identity, bool, error) {
+	s.lastProvisionInput = input
+	return &userdomain.User{ID: 42}, nil, true, nil
+}
+
+func (s *channelAffiliateIdentitySpy) ProvisionTelegramChannelUserID(input TelegramIdentityInput) (uint, error) {
+	s.lastProvisionInput = input
+	return 42, nil
+}
+
+type channelAffiliateOrdersSpy struct {
+	Orders
+	lastPreviewInput CreateOrderInput
+	lastCreateInput  CreateOrderInput
+}
+
+func (s *channelAffiliateOrdersSpy) PreviewOrder(input CreateOrderInput) (*OrderPreview, error) {
+	s.lastPreviewInput = input
+	return &OrderPreview{Currency: "USD"}, nil
+}
+
+func (s *channelAffiliateOrdersSpy) CreateOrder(input CreateOrderInput) (*orderdomain.Order, error) {
+	s.lastCreateInput = input
+	return &orderdomain.Order{ID: 99, OrderNo: "DJ99", Status: "pending_payment", Currency: "USD"}, nil
+}
+
+func TestChannelOrderAndProvisionAffiliateVisitorKeySymmetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	idSpy := &channelAffiliateIdentitySpy{}
+	orderSpy := &channelAffiliateOrdersSpy{}
+	handler := &Handler{Dependencies: Dependencies{
+		UserAuthService: idSpy,
+		OrderService:    orderSpy,
+	}}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/channel/identities/telegram/provision", strings.NewReader(`{"channel_user_id":"9001","affiliate_code":"PARTNER12"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	handler.ProvisionTelegramIdentity(c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("provision expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if idSpy.lastProvisionInput.AffiliateCode != "PARTNER12" || idSpy.lastProvisionInput.AffiliateVisitorKey != "channel:tg:9001" {
+		t.Fatalf("provision affiliate mismatch: %+v", idSpy.lastProvisionInput)
+	}
+
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/channel/orders/preview", strings.NewReader(`{"channel_user_id":"9001","items":[{"product_id":1,"quantity":1}],"affiliate_code":"PARTNER12"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	handler.PreviewOrder(c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if orderSpy.lastPreviewInput.AffiliateVisitorKey != "channel:tg:9001" {
+		t.Fatalf("preview expected default channel:tg:9001 visitor key, got %q", orderSpy.lastPreviewInput.AffiliateVisitorKey)
+	}
+	if idSpy.lastProvisionInput.AffiliateCode != "PARTNER12" || idSpy.lastProvisionInput.AffiliateVisitorKey != "channel:tg:9001" {
+		t.Fatalf("preview provision affiliate mismatch: %+v", idSpy.lastProvisionInput)
+	}
+
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/channel/orders", strings.NewReader(`{"channel_user_id":"9001","product_id":1,"quantity":1,"affiliate_code":"PARTNER12"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	handler.CreateOrder(c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create order expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if orderSpy.lastCreateInput.AffiliateVisitorKey != "channel:tg:9001" {
+		t.Fatalf("create order expected default channel:tg:9001 visitor key, got %q", orderSpy.lastCreateInput.AffiliateVisitorKey)
+	}
+
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/channel/orders", strings.NewReader(`{"channel_user_id":"9001","product_id":1,"quantity":1,"affiliate_visitor_key":"custom-vk"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	handler.CreateOrder(c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create order custom vk expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if orderSpy.lastCreateInput.AffiliateVisitorKey != "custom-vk" {
+		t.Fatalf("create order expected custom-vk preserved, got %q", orderSpy.lastCreateInput.AffiliateVisitorKey)
+	}
+}
