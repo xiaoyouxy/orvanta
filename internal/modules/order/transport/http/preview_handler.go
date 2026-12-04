@@ -17,6 +17,7 @@ import (
 	resellermodule "github.com/dujiao-next/internal/modules/reseller/contract"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/affiliatekey"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/jsonslice"
 	"github.com/dujiao-next/internal/shared/money"
@@ -207,7 +208,7 @@ func (h *PreviewHandler) PreviewOrder(c *gin.Context) {
 		Items:               mapOrderItems(req.Items),
 		CouponCode:          req.CouponCode,
 		AffiliateCode:       req.AffiliateCode,
-		AffiliateVisitorKey: req.AffiliateVisitorKey,
+		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
 		ClientIP:            c.ClientIP(),
 		ManualFormData:      req.ManualFormData,
 	})
@@ -234,7 +235,7 @@ func (h *PreviewHandler) PreviewGuestOrder(c *gin.Context) {
 		Items:               mapOrderItems(req.Items),
 		CouponCode:          req.CouponCode,
 		AffiliateCode:       req.AffiliateCode,
-		AffiliateVisitorKey: req.AffiliateVisitorKey,
+		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
 		ClientIP:            c.ClientIP(),
 		ManualFormData:      req.ManualFormData,
 	})

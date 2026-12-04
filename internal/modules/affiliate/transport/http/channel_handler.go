@@ -16,6 +16,7 @@ import (
 	"github.com/dujiao-next/internal/platform/http/channelresponse"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/affiliatekey"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -141,10 +142,7 @@ func (h *ChannelHandler) TrackAffiliateClick(c *gin.Context) {
 		return
 	}
 
-	visitorKey := strings.TrimSpace(req.VisitorKey)
-	if visitorKey == "" {
-		visitorKey = "channel:tg:" + channelUserID
-	}
+	visitorKey := affiliatekey.TelegramVisitorKey(req.VisitorKey, channelUserID)
 
 	if err := h.affiliate.TrackClick(affiliateapp.TrackClickInput{
 		AffiliateCode: req.AffiliateCode,

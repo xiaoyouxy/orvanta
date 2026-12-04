@@ -16,6 +16,7 @@ import (
 	orderpresenter "github.com/dujiao-next/internal/modules/order/transport/presenter"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/affiliatekey"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 
@@ -114,7 +115,7 @@ func (h *CreateHandler) CreateOrder(c *gin.Context) {
 		Items:               mapOrderItems(req.Items),
 		CouponCode:          req.CouponCode,
 		AffiliateCode:       req.AffiliateCode,
-		AffiliateVisitorKey: req.AffiliateVisitorKey,
+		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
 		ClientIP:            c.ClientIP(),
 		ManualFormData:      req.ManualFormData,
 	})
@@ -147,7 +148,7 @@ func (h *CreateHandler) CreateGuestOrder(c *gin.Context) {
 		Items:               mapOrderItems(req.Items),
 		CouponCode:          req.CouponCode,
 		AffiliateCode:       req.AffiliateCode,
-		AffiliateVisitorKey: req.AffiliateVisitorKey,
+		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
 		ClientIP:            c.ClientIP(),
 		ManualFormData:      req.ManualFormData,
 	})
@@ -179,7 +180,7 @@ func (h *CreateHandler) CreateOrderAndPay(c *gin.Context) {
 		Items:               mapOrderItems(req.Items),
 		CouponCode:          req.CouponCode,
 		AffiliateCode:       req.AffiliateCode,
-		AffiliateVisitorKey: req.AffiliateVisitorKey,
+		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
 		ClientIP:            c.ClientIP(),
 		ManualFormData:      req.ManualFormData,
 	})
@@ -221,7 +222,7 @@ func (h *CreateHandler) CreateGuestOrderAndPay(c *gin.Context) {
 		Items:               mapOrderItems(req.Items),
 		CouponCode:          req.CouponCode,
 		AffiliateCode:       req.AffiliateCode,
-		AffiliateVisitorKey: req.AffiliateVisitorKey,
+		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
 		ClientIP:            c.ClientIP(),
 		ManualFormData:      req.ManualFormData,
 	})

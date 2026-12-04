@@ -9,6 +9,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	externalidentitydomain "github.com/dujiao-next/internal/modules/identity/externalidentity/domain"
 	telegramauthapp "github.com/dujiao-next/internal/modules/identity/telegramauth/application"
+	"github.com/dujiao-next/internal/shared/affiliatekey"
 	"github.com/dujiao-next/internal/telegramidentity"
 )
 
@@ -47,10 +48,7 @@ func (s *Service) ProvisionTelegramChannelIdentity(input TelegramChannelIdentity
 	if err != nil {
 		return nil, nil, false, err
 	}
-	visitorKey := strings.TrimSpace(input.AffiliateVisitorKey)
-	if visitorKey == "" {
-		visitorKey = "channel:tg:" + verified.ProviderUserID
-	}
+	visitorKey := affiliatekey.TelegramVisitorKey(input.AffiliateVisitorKey, verified.ProviderUserID)
 	return s.provisionTelegramChannelIdentity(verified, input.InviteCode, AffiliateBindContext{
 		Code:       strings.TrimSpace(input.AffiliateCode),
 		VisitorKey: visitorKey,

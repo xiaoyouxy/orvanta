@@ -16,6 +16,7 @@ import (
 	userpresenter "github.com/dujiao-next/internal/modules/identity/userauth/transport/presenter"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/affiliatekey"
 
 	"github.com/gin-gonic/gin"
 )
@@ -70,7 +71,7 @@ func WithAffiliateAttribution(ctx context.Context, attr AffiliateAttribution) co
 		ctx = context.Background()
 	}
 	attr.Code = strings.TrimSpace(attr.Code)
-	attr.VisitorKey = strings.TrimSpace(attr.VisitorKey)
+	attr.VisitorKey = affiliatekey.SanitizePublicVisitorKey(attr.VisitorKey)
 	if attr.Code == "" && attr.VisitorKey == "" {
 		return ctx
 	}
@@ -98,7 +99,7 @@ func parseOptionalAffiliateBody(c *gin.Context) AffiliateAttribution {
 	}
 	return AffiliateAttribution{
 		Code:       strings.TrimSpace(payload.Code),
-		VisitorKey: strings.TrimSpace(payload.VisitorKey),
+		VisitorKey: affiliatekey.SanitizePublicVisitorKey(payload.VisitorKey),
 	}
 }
 

@@ -1,6 +1,7 @@
 package userauthhttp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -116,5 +117,25 @@ func assertTelegramErrorResponse(t *testing.T, recorder *httptest.ResponseRecord
 	}
 	if body.Msg != wantMsg {
 		t.Fatalf("msg = %q, want %q; body=%s", body.Msg, wantMsg, recorder.Body.String())
+	}
+}
+
+func TestWithAffiliateAttributionStripsReservedChannelVisitorKey(t *testing.T) {
+	ctx := WithAffiliateAttribution(context.Background(), AffiliateAttribution{
+		Code:       " PARTNER1 ",
+		VisitorKey: "channel:tg:9001",
+	})
+	got := AffiliateAttributionFromContext(ctx)
+	if got.Code != "PARTNER1" || got.VisitorKey != "" {
+		t.Fatalf("reserved channel visitor key must be stripped, got %+v", got)
+	}
+
+	ctxWeb := WithAffiliateAttribution(context.Background(), AffiliateAttribution{
+		Code:       "PARTNER1",
+		VisitorKey: "  web-vk-42  ",
+	})
+	gotWeb := AffiliateAttributionFromContext(ctxWeb)
+	if gotWeb.VisitorKey != "web-vk-42" {
+		t.Fatalf("web visitor key must be preserved, got %+v", gotWeb)
 	}
 }

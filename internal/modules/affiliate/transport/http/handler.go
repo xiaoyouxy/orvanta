@@ -11,6 +11,7 @@ import (
 	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
 	affiliatepresenter "github.com/dujiao-next/internal/modules/affiliate/transport/presenter"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/affiliatekey"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -60,7 +61,7 @@ func (h *Handler) TrackAffiliateClick(c *gin.Context) {
 		ginutil.RespondBindError(c, err)
 		return
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.VisitorKey)), "channel:") {
+	if affiliatekey.IsReservedChannelVisitorKey(req.VisitorKey) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 		return
 	}

@@ -5,6 +5,7 @@ import (
 
 	externalidentitydomain "github.com/dujiao-next/internal/modules/identity/externalidentity/domain"
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
+	"github.com/dujiao-next/internal/shared/affiliatekey"
 
 	"github.com/gin-gonic/gin"
 )
@@ -179,15 +180,7 @@ func (h *Handler) provisionTelegramChannelUserID(input TelegramIdentityInput) (u
 }
 
 func channelAffiliateVisitorKey(rawVisitorKey, channelUserID string) string {
-	visitorKey := strings.TrimSpace(rawVisitorKey)
-	if visitorKey != "" {
-		return visitorKey
-	}
-	channelID := strings.TrimSpace(channelUserID)
-	if channelID == "" {
-		return ""
-	}
-	return "channel:tg:" + channelID
+	return affiliatekey.TelegramVisitorKey(rawVisitorKey, channelUserID)
 }
 
 func firstNonEmpty(values ...string) string {
