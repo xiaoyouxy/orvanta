@@ -340,7 +340,7 @@
 
                 <div class="grid grid-cols-2 gap-3">
                   <button
-                    v-for="sku in durationSKUs"
+                    v-for="{ sku, display } in durationSKUItems"
                     :key="sku.local_sku_id"
                     type="button"
                     :disabled="!isSKUAvailable(sku)"
@@ -356,16 +356,36 @@
                     ]"
                     @click="selectDuration(sku.duration_days)"
                   >
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-sm font-bold text-foreground">
+                    <div class="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+                      <span class="shrink-0 text-sm font-bold text-foreground">
                         {{ t('staticIpBuy.durationLabel', { days: sku.duration_days }) }}
                       </span>
-                      <Badge v-if="!isSKUAvailable(sku)" variant="danger" size="xs">
-                        {{ t('staticIpBuy.outOfStock') }}
-                      </Badge>
-                      <Badge v-else-if="sku.member_price" variant="warning" size="xs">
-                        {{ t('staticIpBuy.memberPriceBadge') }}
-                      </Badge>
+                      <div
+                        v-if="display.showOutOfStockBadge || display.showMemberBadge || display.durationDiscountLabel"
+                        class="flex flex-wrap items-center justify-end gap-1"
+                      >
+                        <Badge v-if="display.showOutOfStockBadge" variant="danger" size="xs">
+                          {{ t('staticIpBuy.outOfStock') }}
+                        </Badge>
+                        <template v-else>
+                          <Badge
+                            v-if="display.showMemberBadge"
+                            variant="warning"
+                            size="xs"
+                            data-testid="static-ip-member-badge"
+                          >
+                            {{ t('staticIpBuy.memberPriceBadge') }}
+                          </Badge>
+                          <Badge
+                            v-if="display.durationDiscountLabel"
+                            variant="success"
+                            size="xs"
+                            data-testid="static-ip-duration-discount-badge"
+                          >
+                            {{ display.durationDiscountLabel }}
+                          </Badge>
+                        </template>
+                      </div>
                     </div>
 
                     <div class="space-y-0.5">
@@ -374,10 +394,20 @@
                           {{ formatPrice(sku.unit_price, catalogCurrency) }}
                         </span>
                         <span
-                          v-if="sku.original_price && sku.member_price"
+                          v-if="display.strikethroughPrice"
                           class="font-mono text-xs tabular-nums text-muted-foreground line-through"
+                          :data-testid="display.strikethroughKind === 'duration_reference'
+                            ? 'static-ip-duration-reference-price'
+                            : 'static-ip-original-price'"
                         >
-                          {{ formatPrice(sku.original_price, catalogCurrency) }}
+                          <span class="sr-only">
+                            {{
+                              display.strikethroughKind === 'duration_reference'
+                                ? t('staticIpBuy.durationReferencePriceSr')
+                                : t('staticIpBuy.originalPriceSr')
+                            }}
+                          </span>
+                          {{ formatPrice(display.strikethroughPrice, catalogCurrency) }}
                         </span>
                       </div>
                       <div class="font-mono text-xs tabular-nums text-muted-foreground">
@@ -488,8 +518,16 @@
               </div>
               <div class="flex items-center justify-between gap-3">
                 <dt class="text-muted-foreground">{{ t('staticIpBuy.summary.duration') }}</dt>
-                <dd class="font-semibold text-foreground">
-                  {{ selectedSKU ? t('staticIpBuy.durationLabel', { days: selectedSKU.duration_days }) : '-' }}
+                <dd class="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <span>{{ selectedSKU ? t('staticIpBuy.durationLabel', { days: selectedSKU.duration_days }) : '-' }}</span>
+                  <Badge
+                    v-if="selectedDurationDiscountLabel"
+                    variant="success"
+                    size="xs"
+                    data-testid="static-ip-summary-duration-discount-badge"
+                  >
+                    {{ selectedDurationDiscountLabel }}
+                  </Badge>
                 </dd>
               </div>
             </dl>
@@ -1118,7 +1156,9 @@ import { getActiveTemplate } from '../templates/registry'
 import {
   buildStaticIPBuyRedirectPath,
   consumeStaticIPBuySelectionDraft,
+  formatDurationDiscountBadge,
   parseStaticIPBuySelectionQuery,
+  resolveDurationCardDisplay,
   saveStaticIPBuySelectionDraft,
 } from '../utils/staticIp'
 import { useLocalized } from '../composables/useProduct'
@@ -1131,7 +1171,7 @@ import { Input } from '@/components/ui/input'
 import BreadcrumbNav from '../components/BreadcrumbNav.vue'
 import EmptyState from '../components/EmptyState.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const cartStore = useCartStore()
@@ -1240,9 +1280,29 @@ const durationSKUs = computed(() =>
   getDurationSKUsForCity(activeCity.value, selection.value.bandwidthMbps),
 )
 
+const formatDurationDiscountLabel = (value: string) =>
+  t('staticIpBuy.durationDiscountBadge', { value })
+
+const durationSKUItems = computed(() =>
+  durationSKUs.value.map((sku) => ({
+    sku,
+    display: resolveDurationCardDisplay(sku, locale.value, formatDurationDiscountLabel),
+  })),
+)
+
 const selectedSKU = computed(() =>
   resolveSelectedSKU(activeCity.value, selection.value.bandwidthMbps, selection.value.durationDays),
 )
+
+const selectedDurationDiscountLabel = computed(() => {
+  const sku = selectedSKU.value
+  if (!sku || !isSKUAvailable(sku)) return null
+  return formatDurationDiscountBadge(
+    sku.duration_discount_rate,
+    locale.value,
+    formatDurationDiscountLabel,
+  )
+})
 
 const minPurchaseQty = computed(() => {
   const min = activeLine.value?.min_purchase_quantity ?? 1

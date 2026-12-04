@@ -6,7 +6,10 @@ import type {
     StaticIPRenewReceipt,
     StaticIPStatus,
 } from '../api/types'
-import type { StaticIPBandwidthChangeReceipt } from '../api/staticIp'
+import type {
+    PublicStaticIPSKUOption,
+    StaticIPBandwidthChangeReceipt,
+} from '../api/staticIp'
 
 export type ProxyFormat = 'colon' | 'http' | 'socks5'
 
@@ -1023,6 +1026,98 @@ export function downloadTextFile(
         URL.revokeObjectURL(url)
     }, 1000)
     return true
+}
+
+export interface StaticIPDurationCardDisplay {
+    showOutOfStockBadge: boolean
+    showMemberBadge: boolean
+    durationDiscountLabel: string | null
+    strikethroughPrice: string | null
+    strikethroughKind: 'member_original' | 'duration_reference' | null
+}
+
+export function formatDurationDiscountBadge(
+    rate: string | number | null | undefined,
+    locale: string = 'zh-CN',
+    formatLabel?: (value: string) => string,
+): string | null {
+    if (rate === null || rate === undefined) return null
+    const raw = String(rate).trim()
+    if (!raw || !/^[+-]?\d+(?:\.\d+)?$/.test(raw)) return null
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed >= 100) return null
+    if (100 - parsed < 1) return null
+
+    const isZh = cleanStr(locale).toLowerCase().startsWith('zh')
+    const value = isZh
+        ? (Math.min(99, Math.max(1, Math.round(parsed))) / 10).toFixed(1).replace(/\.0$/, '')
+        : String(Math.min(99, Math.max(1, Math.round(100 - parsed))))
+
+    if (formatLabel) return formatLabel(value)
+    return isZh ? `${value}折` : `${value}% OFF`
+}
+
+export function resolveDurationCardDisplay(
+    sku: Pick<
+        PublicStaticIPSKUOption,
+        | 'available'
+        | 'stock_status'
+        | 'unit_price'
+        | 'original_price'
+        | 'member_price'
+        | 'duration_reference_price'
+        | 'duration_discount_rate'
+    > | null | undefined,
+    locale: string = 'zh-CN',
+    formatDiscountLabel?: (value: string) => string,
+): StaticIPDurationCardDisplay {
+    const available = Boolean(sku && sku.available && sku.stock_status !== 'out_of_stock')
+    if (!available || !sku) {
+        return {
+            showOutOfStockBadge: true,
+            showMemberBadge: false,
+            durationDiscountLabel: null,
+            strikethroughPrice: null,
+            strikethroughKind: null,
+        }
+    }
+
+    const hasMemberPrice = Boolean(cleanStr(sku.member_price))
+    const durationDiscountLabel = formatDurationDiscountBadge(
+        sku.duration_discount_rate,
+        locale,
+        formatDiscountLabel,
+    )
+
+    if (hasMemberPrice) {
+        const originalPrice = cleanStr(sku.original_price)
+        return {
+            showOutOfStockBadge: false,
+            showMemberBadge: true,
+            durationDiscountLabel,
+            strikethroughPrice: originalPrice || null,
+            strikethroughKind: originalPrice ? 'member_original' : null,
+        }
+    }
+
+    const refPrice = cleanStr(sku.duration_reference_price)
+    const refNum = Number(refPrice)
+    const unitNum = Number(cleanStr(sku.unit_price))
+    const showRefPrice = Boolean(
+        durationDiscountLabel
+        && refPrice
+        && Number.isFinite(refNum)
+        && refNum > 0
+        && (!Number.isFinite(unitNum) || refNum > unitNum),
+    )
+
+    return {
+        showOutOfStockBadge: false,
+        showMemberBadge: false,
+        durationDiscountLabel,
+        strikethroughPrice: showRefPrice ? refPrice : null,
+        strikethroughKind: showRefPrice ? 'duration_reference' : null,
+    }
 }
 
 export const STATIC_IP_BUY_DRAFT_KEY = 'static_ip_buy_draft_v1'

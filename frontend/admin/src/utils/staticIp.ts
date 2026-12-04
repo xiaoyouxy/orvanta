@@ -8,6 +8,7 @@ import type {
   AdminStaticIPBindSKUPayload,
   AdminStaticIPCapabilities,
   AdminStaticIPInstance,
+  AdminStaticIPPricingConfig,
   AdminStaticIPRenewPlanInput,
   AdminStaticIPSaveRenewPlansPayload,
   AdminStaticIPSpec,
@@ -577,37 +578,53 @@ const PRICE_ROUNDING_MODE_LABEL_KEYS: Record<StaticIPPriceRoundingMode, string> 
 export const getPriceRoundingModeLabelKey = (mode?: string): string =>
   PRICE_ROUNDING_MODE_LABEL_KEYS[normalizePriceRoundingMode(mode)]
 
-export const calculateLocalPricePreview = (
-  upstreamPrice: string | number | null | undefined,
-  exchangeRate: string | number | null | undefined,
-  markupPercent: string | number | null | undefined,
-  roundingMode?: StaticIPPriceRoundingMode | string,
-): number | null => {
-  const base = parseFiniteNumber(upstreamPrice)
-  if (base === null || base <= 0) return null
+export interface LocalPricePreviewOptions {
+  durationDays?: number | string | null
+  base30dUpstreamPrice?: string | number | null
+  minProfitPer30d?: string | number | null
+  durationDiscounts?: Record<string, number | string> | null
+}
 
-  const parsedRate = parseFiniteNumber(exchangeRate)
-  const effectiveExchangeRate = parsedRate !== null && parsedRate > 0 ? parsedRate : 1
-  const markup = parseFiniteNumber(markupPercent) ?? 0
-
-  const converted = Number((base * effectiveExchangeRate).toPrecision(12))
-  if (markup === 0) {
-    return roundToScale(converted, 2)
+export const extractStaticIPPricingConfig = (
+  extraConfig?: Record<string, unknown> | null,
+): AdminStaticIPPricingConfig | null => {
+  if (!extraConfig || typeof extraConfig !== 'object' || Array.isArray(extraConfig)) {
+    return null
   }
+  const raw = extraConfig.static_ip_pricing
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null
+  }
+  return raw as AdminStaticIPPricingConfig
+}
 
-  const rawResult = Number((converted * (1 + markup / 100)).toPrecision(12))
-  if (rawResult < 0) return 0
+export const isActiveStaticIPDiscountRate = (rate: string | number | null | undefined): boolean => {
+  const n = parseFiniteNumber(rate)
+  return n !== null && n > 0 && n < 100
+}
 
+export const formatStaticIPDiscountRate = (rate: string | number | null | undefined): string => {
+  const n = parseFiniteNumber(rate)
+  if (n === null) return ''
+  return String(roundToScale(n, 2))
+}
+
+const applyPriceRounding = (
+  value: number,
+  roundingMode?: StaticIPPriceRoundingMode | string,
+): number => {
+  const cleaned = Number(value.toPrecision(12))
+  if (cleaned < 0) return 0
   switch (normalizePriceRoundingMode(roundingMode)) {
     case 'ceil_int': {
-      const floored = Math.floor(rawResult)
-      if (Math.abs(rawResult - floored) < 1e-9) {
+      const floored = Math.floor(cleaned)
+      if (Math.abs(cleaned - floored) < 1e-9) {
         return floored
       }
-      return Math.ceil(rawResult)
+      return Math.ceil(cleaned)
     }
     case 'ceil_tenth': {
-      const scaled = Number((rawResult * 10).toPrecision(12))
+      const scaled = Number((cleaned * 10).toPrecision(12))
       const floored = Math.floor(scaled)
       if (Math.abs(scaled - floored) < 1e-9) {
         return roundToScale(floored / 10, 1)
@@ -615,8 +632,76 @@ export const calculateLocalPricePreview = (
       return roundToScale(Math.ceil(scaled) / 10, 1)
     }
     case 'none':
-      return roundToScale(rawResult, 2)
+      return roundToScale(cleaned, 2)
   }
+}
+
+const resolveDurationDiscountRate = (
+  durationDiscounts: Record<string, number | string> | null | undefined,
+  effectiveDays: number,
+): number | null => {
+  if (!durationDiscounts || typeof durationDiscounts !== 'object' || Array.isArray(durationDiscounts)) {
+    return null
+  }
+  const rate = parseFiniteNumber(durationDiscounts[String(effectiveDays)])
+  if (rate === null || rate <= 0 || rate >= 100) {
+    return null
+  }
+  return rate
+}
+
+export const calculateLocalPricePreview = (
+  upstreamPrice: string | number | null | undefined,
+  exchangeRate: string | number | null | undefined,
+  markupPercent: string | number | null | undefined,
+  roundingMode?: StaticIPPriceRoundingMode | string,
+  options?: LocalPricePreviewOptions,
+): number | null => {
+  const base = parseFiniteNumber(upstreamPrice)
+  if (base === null || base <= 0) return null
+
+  const parsedRate = parseFiniteNumber(exchangeRate)
+  const effectiveExchangeRate = parsedRate !== null && parsedRate > 0 ? parsedRate : 1
+  const markup = parseFiniteNumber(markupPercent) ?? 0
+  const parsedDays = parseFiniteNumber(options?.durationDays)
+  const effectiveDays = parsedDays !== null && Math.trunc(parsedDays) > 0 ? Math.trunc(parsedDays) : 30
+  const parsedMinProfit = parseFiniteNumber(options?.minProfitPer30d)
+  const minProfit30d = parsedMinProfit !== null && parsedMinProfit > 0 ? roundToScale(parsedMinProfit, 2) : 0
+  const discountRate = resolveDurationDiscountRate(options?.durationDiscounts, effectiveDays)
+
+  const localCostRaw = Number((base * effectiveExchangeRate).toPrecision(12))
+  const markupMultiplier = 1 + markup / 100
+
+  if (discountRate === null) {
+    const markupRaw = Math.max(0, Number((localCostRaw * markupMultiplier).toPrecision(12)))
+    const floorRaw = Number((localCostRaw + (minProfit30d * effectiveDays) / 30).toPrecision(12))
+    const floorApplied = minProfit30d > 0 && floorRaw > markupRaw
+    const rawRetail = Math.max(markupRaw, floorRaw)
+    if (markup === 0 && !floorApplied) {
+      return roundToScale(localCostRaw, 2)
+    }
+    return applyPriceRounding(rawRetail, roundingMode)
+  }
+
+  const parsedBase30d = parseFiniteNumber(options?.base30dUpstreamPrice)
+  const anchor30dUpstream =
+    parsedBase30d !== null && parsedBase30d > 0
+      ? parsedBase30d
+      : Number(((base * 30) / effectiveDays).toPrecision(12))
+  const cost30dRaw = Number((anchor30dUpstream * effectiveExchangeRate).toPrecision(12))
+  const markup30d = Math.max(0, Number((cost30dRaw * markupMultiplier).toPrecision(12)))
+  const floor30d = Number((cost30dRaw + minProfit30d).toPrecision(12))
+  const floorApplied = minProfit30d > 0 && floor30d > markup30d
+  const p30Raw = Math.max(markup30d, floor30d)
+
+  const p30 =
+    markup === 0 && !floorApplied
+      ? roundToScale(cost30dRaw, 2)
+      : applyPriceRounding(p30Raw, roundingMode)
+
+  const pTarget = Number(((p30 * effectiveDays * discountRate) / 3000).toPrecision(12))
+  const rawRetail = Math.max(pTarget, localCostRaw)
+  return applyPriceRounding(rawRetail, roundingMode)
 }
 
 export interface FlattenedStaticProxyAreaOption {

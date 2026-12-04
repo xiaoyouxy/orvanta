@@ -38,9 +38,11 @@ import { formatDate, getLocalizedText } from '@/utils/format'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import {
   buildStaticIPRenewSpecKey,
+  formatStaticIPDiscountRate,
   formatStaticIPSpecSummary,
   getConnectionProtocolLabelKey,
   getPriceRoundingModeLabelKey,
+  isActiveStaticIPDiscountRate,
   isStaticProxyProtocol,
   isValidStaticIPCountryCode,
   parseStaticIPSpecKey,
@@ -955,6 +957,29 @@ const handleSyncOffers = async () => {
   }
 }
 
+const repricePreviewMinProfit = computed(() => {
+  const raw = repricePreview.value?.min_profit_per_30d
+  if (raw === undefined || raw === null || String(raw).trim() === '') return ''
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? String(raw).trim() : ''
+})
+
+const repricePreviewDiscountsSummary = computed(() => {
+  const discounts = repricePreview.value?.duration_discounts
+  if (!discounts || typeof discounts !== 'object') return ''
+  const parts = Object.entries(discounts)
+    .map(([days, rate]) => ({ days: Number(days), daysKey: days, rate }))
+    .filter((entry) => Number.isInteger(entry.days) && entry.days > 0 && formatStaticIPDiscountRate(entry.rate) !== '')
+    .sort((a, b) => a.days - b.days)
+    .map((entry) =>
+      t('staticIpSupply.repriceDialog.discountEntry', {
+        days: entry.daysKey,
+        rate: formatStaticIPDiscountRate(entry.rate),
+      }),
+    )
+  return parts.join(', ')
+})
+
 const handlePreviewReprice = async () => {
   const connectionId = Number(repriceForm.connection_id)
   if (!connectionId) {
@@ -1863,7 +1888,7 @@ onMounted(async () => {
           <DialogTitle>
             {{ t('staticIpSupply.repriceDialog.title', { name: repricePreview?.connection_name || `#${repricePreview?.connection_id ?? ''}` }) }}
           </DialogTitle>
-          <p v-if="repricePreview" class="text-xs text-muted-foreground">
+          <p v-if="repricePreview" class="text-xs text-muted-foreground" data-testid="reprice-preview-meta">
             {{
               t('staticIpSupply.repriceDialog.meta', {
                 rate: repricePreview.exchange_rate,
@@ -1871,7 +1896,11 @@ onMounted(async () => {
                 rounding: t(getPriceRoundingModeLabelKey(repricePreview.price_rounding_mode)),
                 minMargin: repricePreview.min_margin_percent,
               })
-            }}
+            }}<template v-if="repricePreviewMinProfit"> · {{
+              t('staticIpSupply.repriceDialog.metaMinProfitPer30d', { amount: repricePreviewMinProfit })
+            }}</template><template v-if="repricePreviewDiscountsSummary"> · {{
+              t('staticIpSupply.repriceDialog.metaDurationDiscounts', { discounts: repricePreviewDiscountsSummary })
+            }}</template>
           </p>
         </DialogHeader>
 
@@ -1950,14 +1979,41 @@ onMounted(async () => {
                       {{ item.upstream_price }} {{ item.upstream_currency }} / {{ item.local_cost }}
                     </TableCell>
                     <TableCell class="font-mono text-xs">
-                      <span class="text-muted-foreground">{{ item.old_local_price }}</span>
-                      <span class="mx-1">→</span>
-                      <span :class="item.price_changed ? 'font-semibold text-primary' : ''">
-                        {{ item.new_local_price }}
-                      </span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span>
+                          <span class="text-muted-foreground">{{ item.old_local_price }}</span>
+                          <span class="mx-1">→</span>
+                          <span :class="item.price_changed ? 'font-semibold text-primary' : ''">
+                            {{ item.new_local_price }}
+                          </span>
+                        </span>
+                        <Badge
+                          v-if="isActiveStaticIPDiscountRate(item.discount_rate)"
+                          variant="secondary"
+                          class="font-sans text-[11px]"
+                          data-testid="reprice-primary-discount-badge"
+                        >
+                          {{ t('staticIpSupply.repriceDialog.discountBadge', { rate: formatStaticIPDiscountRate(item.discount_rate) }) }}
+                        </Badge>
+                      </div>
                     </TableCell>
                     <TableCell class="font-mono text-xs">
-                      {{ item.margin_amount }} ({{ item.margin_percent }}%)
+                      <div>{{ item.margin_amount }} ({{ item.margin_percent }}%)</div>
+                      <div
+                        v-if="item.profit_per_30d !== undefined && item.profit_per_30d !== ''"
+                        class="text-[11px] text-muted-foreground"
+                        data-testid="reprice-primary-profit-per-30d"
+                      >
+                        {{ t('staticIpSupply.repriceDialog.profitPer30d', { amount: item.profit_per_30d }) }}
+                      </div>
+                      <div
+                        v-if="item.margin_warning"
+                        class="mt-0.5 inline-flex items-center gap-1 font-sans text-[11px] text-amber-700 dark:text-amber-300"
+                        data-testid="reprice-primary-margin-warning"
+                      >
+                        <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{{ t('staticIpSupply.repriceDialog.actions.marginWarning') }}</span>
+                      </div>
                     </TableCell>
                     <TableCell class="text-xs">
                       <div v-if="item.renew_plans.length === 0" class="text-muted-foreground">-</div>
@@ -2020,17 +2076,27 @@ onMounted(async () => {
                       {{ item.local_retail_price }}
                     </TableCell>
                     <TableCell class="font-mono text-xs" :class="item.negative_margin ? 'font-semibold text-destructive' : ''">
-                      {{ item.margin_amount }} ({{ item.margin_percent }}%)
+                      <div>{{ item.margin_amount }} ({{ item.margin_percent }}%)</div>
+                      <div
+                        v-if="item.profit_per_30d !== undefined && item.profit_per_30d !== ''"
+                        class="text-[11px]"
+                        :class="item.negative_margin ? 'text-destructive/90' : 'text-muted-foreground'"
+                        data-testid="reprice-backup-profit-per-30d"
+                      >
+                        {{ t('staticIpSupply.repriceDialog.profitPer30d', { amount: item.profit_per_30d }) }}
+                      </div>
                     </TableCell>
                     <TableCell>
-                      <Badge v-if="item.will_pause" variant="destructive">
-                        {{ t('staticIpSupply.repriceDialog.actions.willPause') }}
+                      <Badge v-if="item.will_pause" variant="destructive" class="inline-flex items-center gap-1">
+                        <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{{ t('staticIpSupply.repriceDialog.actions.willPause') }}</span>
                       </Badge>
                       <Badge v-else-if="item.negative_margin" variant="secondary">
                         {{ t('staticIpSupply.repriceDialog.actions.alreadyPaused') }}
                       </Badge>
-                      <Badge v-else-if="item.margin_warning" variant="secondary">
-                        {{ t('staticIpSupply.repriceDialog.actions.marginWarning') }}
+                      <Badge v-else-if="item.margin_warning" variant="secondary" class="inline-flex items-center gap-1">
+                        <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{{ t('staticIpSupply.repriceDialog.actions.marginWarning') }}</span>
                       </Badge>
                       <Badge v-else variant="outline">
                         {{ t('staticIpSupply.repriceDialog.actions.healthy') }}

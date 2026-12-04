@@ -32,6 +32,8 @@ export interface PublicStaticIPSKUOption {
     unit_price: string
     original_price?: string | null
     member_price?: string | null
+    duration_reference_price?: string | null
+    duration_discount_rate?: string | null
     monthly_avg_price: string
     available: boolean
     stock_status: string

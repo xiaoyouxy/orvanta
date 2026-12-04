@@ -1064,3 +1064,113 @@ test('StaticIPBuy degrades gracefully when restored city is delisted and auth fl
   assert.ok(registerSrc.includes('normalizeSafeInternalRedirect'))
   assert.ok(routerSrc.includes('normalizeSafeInternalRedirect'))
 })
+
+test('StaticIPBuy duration cards render duration discount badges and reference prices while coexisting cleanly with member pricing', async () => {
+  const { resolveDurationCardDisplay } = await import('../src/utils/staticIp.ts')
+
+  const multiMonthDiscountOnly = resolveDurationCardDisplay(
+    {
+      available: true,
+      stock_status: 'in_stock',
+      unit_price: '76.50',
+      duration_reference_price: '90.00',
+      duration_discount_rate: '85',
+    },
+    'zh-CN',
+  )
+  assert.deepEqual(multiMonthDiscountOnly, {
+    showOutOfStockBadge: false,
+    showMemberBadge: false,
+    durationDiscountLabel: '8.5折',
+    strikethroughPrice: '90.00',
+    strikethroughKind: 'duration_reference',
+  })
+
+  const multiMonthDiscountOnlyEn = resolveDurationCardDisplay(
+    {
+      available: true,
+      stock_status: 'in_stock',
+      unit_price: '76.50',
+      duration_reference_price: '90.00',
+      duration_discount_rate: '85',
+    },
+    'en-US',
+  )
+  assert.deepEqual(multiMonthDiscountOnlyEn, {
+    showOutOfStockBadge: false,
+    showMemberBadge: false,
+    durationDiscountLabel: '15% OFF',
+    strikethroughPrice: '90.00',
+    strikethroughKind: 'duration_reference',
+  })
+
+  const memberAndDuration = resolveDurationCardDisplay(
+    {
+      available: true,
+      stock_status: 'in_stock',
+      unit_price: '68.85',
+      original_price: '76.50',
+      member_price: '68.85',
+      duration_reference_price: '90.00',
+      duration_discount_rate: '85',
+    },
+    'zh-CN',
+  )
+  assert.deepEqual(memberAndDuration, {
+    showOutOfStockBadge: false,
+    showMemberBadge: true,
+    durationDiscountLabel: '8.5折',
+    strikethroughPrice: '76.50',
+    strikethroughKind: 'member_original',
+  })
+
+  const monthlyNoDiscount = resolveDurationCardDisplay(
+    {
+      available: true,
+      stock_status: 'in_stock',
+      unit_price: '30.00',
+    },
+    'zh-CN',
+  )
+  assert.deepEqual(monthlyNoDiscount, {
+    showOutOfStockBadge: false,
+    showMemberBadge: false,
+    durationDiscountLabel: null,
+    strikethroughPrice: null,
+    strikethroughKind: null,
+  })
+
+  const outOfStockMultiMonth = resolveDurationCardDisplay(
+    {
+      available: false,
+      stock_status: 'out_of_stock',
+      unit_price: '76.50',
+      original_price: '80.00',
+      member_price: '76.50',
+      duration_reference_price: '90.00',
+      duration_discount_rate: '85',
+    },
+    'zh-CN',
+  )
+  assert.deepEqual(outOfStockMultiMonth, {
+    showOutOfStockBadge: true,
+    showMemberBadge: false,
+    durationDiscountLabel: null,
+    strikethroughPrice: null,
+    strikethroughKind: null,
+  })
+
+  const apiSrc = readFileSync(resolve(__dirname, '../src/api/staticIp.ts'), 'utf8')
+  assert.ok(apiSrc.includes('duration_reference_price?: string | null'))
+  assert.ok(apiSrc.includes('duration_discount_rate?: string | null'))
+
+  const buySrc = readFileSync(resolve(__dirname, '../src/views/StaticIPBuy.vue'), 'utf8')
+  assert.ok(buySrc.includes('resolveDurationCardDisplay'))
+  assert.ok(buySrc.includes('data-testid="static-ip-duration-discount-badge"'))
+  assert.ok(buySrc.includes('data-testid="static-ip-member-badge"'))
+  assert.ok(buySrc.includes("'static-ip-duration-reference-price'"))
+  assert.ok(buySrc.includes("'static-ip-original-price'"))
+  assert.ok(buySrc.includes("t('staticIpBuy.durationDiscountBadge'"))
+  assert.ok(buySrc.includes("t('staticIpBuy.durationReferencePriceSr')"))
+  assert.ok(buySrc.includes("t('staticIpBuy.originalPriceSr')"))
+})

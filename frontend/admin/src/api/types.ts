@@ -590,10 +590,12 @@ export interface AdminUserLoginLog {
 // --- SiteConnection ---
 export interface AdminStaticIPPricingConfig {
   min_margin_percent?: number
+  min_profit_per_30d?: number
   base_bandwidth_mbps?: number
   bandwidth_step_mbps?: number
   bandwidth_step_upstream_price?: number
   duration_multipliers?: Record<string, number>
+  duration_discounts?: Record<string, number>
 }
 
 export interface AdminSiteConnectionPingResult {

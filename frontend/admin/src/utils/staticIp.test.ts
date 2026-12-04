@@ -21,9 +21,11 @@ import {
   calculateLocalPricePreview,
   canCancelProcurementOrder,
   canQueryOrderProcurement,
+  extractStaticIPPricingConfig,
   flattenStaticProxyAreas,
   formatExpiryRemaining,
   formatStaticIPConnectionString,
+  formatStaticIPDiscountRate,
   formatStaticIPEndpoint,
   formatStaticIPRegion,
   formatStaticIPSpecSummary,
@@ -33,6 +35,7 @@ import {
   getStaticIPProxyTypeLabelKey,
   getStaticIPStatusMeta,
   isAdminStaticIPOrder,
+  isActiveStaticIPDiscountRate,
   isConnectionLowBalance,
   isIpdeepProtocol,
   isStaticIPProcurementOrder,
@@ -204,6 +207,116 @@ describe('calculateLocalPricePreview', () => {
     expect(calculateLocalPricePreview(3, 1, 10, 'ceil_tenth')).toBe(3.3)
     expect(calculateLocalPricePreview('3.01', 1, 10, 'ceil_tenth')).toBe(3.4)
     expect(calculateLocalPricePreview('4.5', 7.2, 25, 'none')).toBe(40.5)
+  })
+
+  it('applies Scheme 1B min_profit_per_30d floor and rounding parity with backend', () => {
+    expect(
+      calculateLocalPricePreview('3.00', '7.2', '20', 'none', {
+        durationDays: 30,
+        minProfitPer30d: 20,
+      }),
+    ).toBe(41.6)
+    expect(
+      calculateLocalPricePreview('20.00', '7.2', '25', 'none', {
+        durationDays: 30,
+        minProfitPer30d: 20,
+      }),
+    ).toBe(180)
+    expect(
+      calculateLocalPricePreview('3.00', '7.2', 0, 'ceil_int', {
+        durationDays: 0,
+        minProfitPer30d: 20,
+      }),
+    ).toBe(42)
+    expect(
+      calculateLocalPricePreview('3.00', '7.2', '20', 'none', {
+        durationDays: 30,
+        minProfitPer30d: -50,
+      }),
+    ).toBe(25.92)
+    expect(
+      calculateLocalPricePreview('10.00', 1, 10, 'ceil_int', {
+        durationDays: 20,
+        minProfitPer30d: 30,
+      }),
+    ).toBe(30)
+  })
+
+  it('anchors Scheme 1B duration discounts to 30-day retail price without double-discounting', () => {
+    const policy = {
+      durationDays: 360,
+      base30dUpstreamPrice: '3.00',
+      minProfitPer30d: 20,
+      durationDiscounts: { '360': 85 },
+    }
+    expect(calculateLocalPricePreview('36.00', '7.2', '20', 'none', policy)).toBe(424.32)
+    expect(calculateLocalPricePreview('30.00', '7.2', '20', 'none', policy)).toBe(424.32)
+    expect(calculateLocalPricePreview('25.20', '7.2', '20', 'none', policy)).toBe(424.32)
+
+    expect(
+      calculateLocalPricePreview('36.00', '7.2', '20', 'none', {
+        ...policy,
+        durationDiscounts: { '360': 40 },
+      }),
+    ).toBe(259.2)
+
+    expect(
+      calculateLocalPricePreview('30.00', '7.2', '20', 'none', {
+        durationDays: 360,
+        minProfitPer30d: 20,
+        durationDiscounts: { '360': 85 },
+      }),
+    ).toBe(387.6)
+
+    expect(
+      calculateLocalPricePreview('30.00', '7.2', '20', 'none', {
+        durationDays: 360,
+        base30dUpstreamPrice: '3.00',
+        minProfitPer30d: 20,
+        durationDiscounts: { '360': 100 },
+      }),
+    ).toBe(456)
+
+    expect(calculateLocalPricePreview('30.00', '7.2', '20', 'ceil_int', policy)).toBe(429)
+    expect(
+      calculateLocalPricePreview('30.00', '7.2', '20', 'ceil_tenth', {
+        ...policy,
+        base30dUpstreamPrice: '3.004',
+      }),
+    ).toBe(425.4)
+    expect(
+      calculateLocalPricePreview('36.00', '7.2', 0, 'ceil_int', {
+        durationDays: 360,
+        base30dUpstreamPrice: '3.33',
+        durationDiscounts: { '360': 90 },
+      }),
+    ).toBe(260)
+  })
+})
+
+describe('static IP pricing config and discount display helpers', () => {
+  it('extracts static_ip_pricing safely from extra_config', () => {
+    expect(extractStaticIPPricingConfig(null)).toBeNull()
+    expect(extractStaticIPPricingConfig({})).toBeNull()
+    expect(extractStaticIPPricingConfig({ static_ip_pricing: ['invalid'] })).toBeNull()
+    expect(
+      extractStaticIPPricingConfig({
+        static_ip_pricing: { min_profit_per_30d: 20, duration_discounts: { '360': 85 } },
+      }),
+    ).toEqual({ min_profit_per_30d: 20, duration_discounts: { '360': 85 } })
+  })
+
+  it('identifies and formats active duration discount rates', () => {
+    expect(isActiveStaticIPDiscountRate('85')).toBe(true)
+    expect(isActiveStaticIPDiscountRate('95.50')).toBe(true)
+    expect(isActiveStaticIPDiscountRate('100')).toBe(false)
+    expect(isActiveStaticIPDiscountRate('100.00')).toBe(false)
+    expect(isActiveStaticIPDiscountRate('0')).toBe(false)
+    expect(isActiveStaticIPDiscountRate(undefined)).toBe(false)
+
+    expect(formatStaticIPDiscountRate('85.00')).toBe('85')
+    expect(formatStaticIPDiscountRate('90.50')).toBe('90.5')
+    expect(formatStaticIPDiscountRate('')).toBe('')
   })
 })
 

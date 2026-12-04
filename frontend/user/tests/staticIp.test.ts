@@ -1111,3 +1111,37 @@ test('P1-10 post-purchase order detection, payment navigation, and bounded polle
     assert.ok(src.includes('data-testid="payment-static-ip-link"'), `${rel} must preserve payment-static-ip-link`)
   }
 })
+
+test('formatDurationDiscountBadge formats localized duration discounts and rejects invalid or sub-1% rates', async () => {
+  const { formatDurationDiscountBadge } = await import('../src/utils/staticIp.ts')
+
+  assert.equal(formatDurationDiscountBadge('85', 'zh-CN'), '8.5折')
+  assert.equal(formatDurationDiscountBadge('90', 'zh-CN'), '9折')
+  assert.equal(formatDurationDiscountBadge('91.3', 'zh-CN'), '9.1折')
+  assert.equal(formatDurationDiscountBadge(85, 'zh-TW'), '8.5折')
+  assert.equal(formatDurationDiscountBadge('90', 'zh-TW'), '9折')
+  assert.equal(formatDurationDiscountBadge('91.3', 'zh-TW'), '9.1折')
+
+  assert.equal(formatDurationDiscountBadge('85', 'en-US'), '15% OFF')
+  assert.equal(formatDurationDiscountBadge('90', 'en-US'), '10% OFF')
+  assert.equal(formatDurationDiscountBadge('91.3', 'en-US'), '9% OFF')
+  assert.equal(formatDurationDiscountBadge('99', 'en-US'), '1% OFF')
+  assert.equal(formatDurationDiscountBadge('99', 'zh-CN'), '9.9折')
+
+  assert.equal(formatDurationDiscountBadge('99.5', 'zh-CN'), null)
+  assert.equal(formatDurationDiscountBadge('99.5', 'en-US'), null)
+  assert.equal(formatDurationDiscountBadge('100', 'zh-CN'), null)
+  assert.equal(formatDurationDiscountBadge('100', 'en-US'), null)
+  assert.equal(formatDurationDiscountBadge('105', 'zh-CN'), null)
+  assert.equal(formatDurationDiscountBadge('0', 'zh-CN'), null)
+  assert.equal(formatDurationDiscountBadge('-15', 'en-US'), null)
+  assert.equal(formatDurationDiscountBadge('', 'zh-CN'), null)
+  assert.equal(formatDurationDiscountBadge('abc', 'en-US'), null)
+  assert.equal(formatDurationDiscountBadge(undefined, 'zh-CN'), null)
+  assert.equal(formatDurationDiscountBadge(null, 'en-US'), null)
+
+  assert.equal(
+    formatDurationDiscountBadge('85', 'en-US', (v) => `SAVE ${v}%`),
+    'SAVE 15%',
+  )
+})

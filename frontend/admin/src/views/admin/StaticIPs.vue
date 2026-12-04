@@ -39,6 +39,7 @@ import {
   buildSaveRenewPlansPayload,
   calculateLocalPricePreview,
   createEmptyRenewPlanDraft,
+  extractStaticIPPricingConfig,
   flattenStaticProxyAreas,
   formatExpiryRemaining,
   formatStaticIPConnectionString,
@@ -553,23 +554,58 @@ const selectedConnection = computed(() => {
   return connections.value.find((conn) => conn.id === id) || null
 })
 
+const selectedConnectionPricing = computed(() =>
+  extractStaticIPPricingConfig(selectedConnection.value?.extra_config),
+)
+
+const base30dUpstreamPrice = computed(() => {
+  const plan30d = renewPlanDrafts.value.find((plan) => {
+    const days = Math.trunc(Number(plan.duration_days))
+    const price = Number(String(plan.upstream_price ?? '').trim())
+    return days === 30 && Number.isFinite(price) && price > 0
+  })
+  if (plan30d) {
+    return plan30d.upstream_price
+  }
+  const bindingDays = Math.trunc(Number(bindingForm.spec.duration_days))
+  const bindingPrice = Number(String(bindingForm.upstream_price ?? '').trim())
+  if (bindingDays === 30 && Number.isFinite(bindingPrice) && bindingPrice > 0) {
+    return bindingForm.upstream_price
+  }
+  return undefined
+})
+
 const initialLocalPricePreview = computed(() => {
   if (!selectedConnection.value) return null
+  const pricing = selectedConnectionPricing.value
   return calculateLocalPricePreview(
     bindingForm.upstream_price,
     selectedConnection.value.exchange_rate,
     selectedConnection.value.price_markup_percent,
     selectedConnection.value.price_rounding_mode,
+    {
+      durationDays: bindingForm.spec.duration_days,
+      base30dUpstreamPrice: base30dUpstreamPrice.value,
+      minProfitPer30d: pricing?.min_profit_per_30d,
+      durationDiscounts: pricing?.duration_discounts,
+    },
   )
 })
 
 const previewRenewPlanPrice = (plan: StaticIPRenewPlanDraft) => {
   if (!selectedConnection.value) return null
+  const pricing = selectedConnectionPricing.value
   return calculateLocalPricePreview(
     plan.upstream_price,
     selectedConnection.value.exchange_rate,
     selectedConnection.value.price_markup_percent,
     selectedConnection.value.price_rounding_mode,
+    {
+      durationDays: plan.duration_days,
+      base30dUpstreamPrice: base30dUpstreamPrice.value,
+      minProfitPer30d: pricing?.min_profit_per_30d,
+      durationDiscounts: pricing?.duration_discounts,
+    },
   )
 }
 

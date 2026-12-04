@@ -211,6 +211,8 @@ export interface StaticIPRepricePrimaryItem extends StaticIPSpecDisplay {
   price_changed: boolean
   margin_amount: string
   margin_percent: string
+  profit_per_30d?: string
+  discount_rate?: string
   margin_warning: boolean
   renew_plans: StaticIPRepriceRenewPlanItem[]
 }
@@ -235,6 +237,7 @@ export interface StaticIPRepriceBackupMarginItem extends StaticIPSpecDisplay {
   local_retail_price: string
   margin_amount: string
   margin_percent: string
+  profit_per_30d?: string
   margin_warning: boolean
   negative_margin: boolean
   will_pause: boolean
@@ -259,6 +262,8 @@ export interface StaticIPRepricePreviewResult {
   price_markup_percent: string
   price_rounding_mode: string
   min_margin_percent: string
+  min_profit_per_30d?: string
+  duration_discounts?: Record<string, string>
   summary: StaticIPRepriceSummary
   primary_items: StaticIPRepricePrimaryItem[]
   backup_margin_items: StaticIPRepriceBackupMarginItem[]

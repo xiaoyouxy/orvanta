@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminAuthStore } from '@/stores/auth'
@@ -40,6 +40,20 @@ interface DurationMultiplierRow {
   days: string
   multiplier: string
 }
+
+interface DurationDiscountRow {
+  days: string
+  discount: string
+}
+
+const DEFAULT_NEW_STATIC_PROXY_MIN_PROFIT_30D = '20'
+
+const DURATION_DISCOUNT_PRESETS = [
+  { days: '60', discount: '95', labelKey: 'siteConnections.form.durationDiscountPreset60' },
+  { days: '180', discount: '90', labelKey: 'siteConnections.form.durationDiscountPreset180' },
+  { days: '360', discount: '85', labelKey: 'siteConnections.form.durationDiscountPreset360' },
+  { days: '365', discount: '85', labelKey: 'siteConnections.form.durationDiscountPreset365' },
+] as const
 
 const { t } = useI18n()
 const authStore = useAdminAuthStore()
@@ -85,13 +99,17 @@ const form = reactive({
 })
 const pricingForm = reactive({
   min_margin_percent: '',
+  min_profit_per_30d: '',
   base_bandwidth_mbps: '',
   bandwidth_step_mbps: '',
   bandwidth_step_upstream_price: '',
+  duration_discounts: [] as DurationDiscountRow[],
   duration_multipliers: [] as DurationMultiplierRow[],
 })
 const pricingErrors = reactive<Record<string, string>>({})
+const modalFormRef = ref<HTMLFormElement | null>(null)
 let preservedExtraConfig: Record<string, unknown> = {}
+let minProfitPer30dTouched = false
 
 const reapplyingId = ref<number | null>(null)
 const isIpdeep = computed(() => isIpdeepProtocol(form.protocol))
@@ -102,6 +120,8 @@ const showIpdeepExchangeRateCallout = computed(
 )
 const showZeroMarkupWarning = computed(() => {
   if (!isIpdeep.value) return false
+  const minProfit = parseStrictDecimal(pricingForm.min_profit_per_30d)
+  if (minProfit !== null && minProfit > 0) return false
   if (form.price_markup_percent === '' || form.price_markup_percent === null) return true
   const n = Number(form.price_markup_percent)
   return !Number.isFinite(n) || n <= 0
@@ -138,9 +158,23 @@ const resetStaticIpPricing = (extraConfig?: Record<string, unknown> | null) => {
 
   const stringifyNum = (v: unknown) => (v === null || v === undefined ? '' : String(v))
   pricingForm.min_margin_percent = stringifyNum(pricing?.min_margin_percent)
+  pricingForm.min_profit_per_30d = stringifyNum(pricing?.min_profit_per_30d)
   pricingForm.base_bandwidth_mbps = stringifyNum(pricing?.base_bandwidth_mbps)
   pricingForm.bandwidth_step_mbps = stringifyNum(pricing?.bandwidth_step_mbps)
   pricingForm.bandwidth_step_upstream_price = stringifyNum(pricing?.bandwidth_step_upstream_price)
+  minProfitPer30dTouched = false
+
+  const discountRows: DurationDiscountRow[] = []
+  const rawDiscounts = pricing?.duration_discounts
+  if (rawDiscounts && typeof rawDiscounts === 'object' && !Array.isArray(rawDiscounts)) {
+    const entries = Object.entries(rawDiscounts as Record<string, unknown>).sort(
+      (a, b) => Number(a[0]) - Number(b[0]),
+    )
+    for (const [days, rate] of entries) {
+      discountRows.push({ days: String(days), discount: stringifyNum(rate) })
+    }
+  }
+  pricingForm.duration_discounts = discountRows
 
   const rows: DurationMultiplierRow[] = []
   const rawMults = pricing?.duration_multipliers
@@ -154,6 +188,25 @@ const resetStaticIpPricing = (extraConfig?: Record<string, unknown> | null) => {
   }
   pricingForm.duration_multipliers = rows
   clearPricingErrors()
+}
+
+const hasDurationDiscountDay = (days: string): boolean =>
+  pricingForm.duration_discounts.some((row) => String(row.days ?? '').trim() === days)
+
+const addDurationDiscountPreset = (days: string, discount: string) => {
+  if (hasDurationDiscountDay(days)) return
+  pricingForm.duration_discounts.push({ days, discount })
+  pricingErrors.duration_discounts = ''
+}
+
+const addDurationDiscountRow = () => {
+  pricingForm.duration_discounts.push({ days: '', discount: '' })
+  pricingErrors.duration_discounts = ''
+}
+
+const removeDurationDiscountRow = (index: number) => {
+  pricingForm.duration_discounts.splice(index, 1)
+  pricingErrors.duration_discounts = ''
 }
 
 const addDurationMultiplierRow = () => {
@@ -171,6 +224,50 @@ const parseStrictDecimal = (raw: string): number | null => {
   if (!trimmed) return null
   const n = Number(trimmed)
   return Number.isFinite(n) ? n : null
+}
+
+const handleMinProfitPer30dInput = () => {
+  minProfitPer30dTouched = true
+  pricingErrors.min_profit_per_30d = ''
+}
+
+const handleMinProfitPer30dBlur = () => {
+  const raw = pricingForm.min_profit_per_30d.trim()
+  if (!raw) {
+    pricingErrors.min_profit_per_30d = ''
+    return
+  }
+  const n = parseStrictDecimal(raw)
+  pricingErrors.min_profit_per_30d =
+    n === null || n < 0 ? t('siteConnections.form.invalidMinProfitPer30d') : ''
+}
+
+const handleDurationDiscountInput = () => {
+  pricingErrors.duration_discounts = ''
+}
+
+const handleDurationDiscountDaysBlur = (index: number) => {
+  const row = pricingForm.duration_discounts[index]
+  if (!row) return
+  const daysText = String(row.days ?? '').trim()
+  if (!daysText) return
+  const duplicate = pricingForm.duration_discounts.some(
+    (other, idx) => idx !== index && String(other.days ?? '').trim() === daysText,
+  )
+  if (!/^[1-9]\d*$/.test(daysText) || duplicate) {
+    pricingErrors.duration_discounts = t('siteConnections.form.invalidDurationDiscount')
+  }
+}
+
+const handleDurationDiscountRateBlur = (index: number) => {
+  const row = pricingForm.duration_discounts[index]
+  if (!row) return
+  const rateText = String(row.discount ?? '').trim()
+  if (!rateText) return
+  const rate = parseStrictDecimal(rateText)
+  if (rate === null || rate <= 0 || rate > 100) {
+    pricingErrors.duration_discounts = t('siteConnections.form.invalidDurationDiscount')
+  }
 }
 
 const validateAndBuildStaticIpPricing = (): {
@@ -192,6 +289,16 @@ const validateAndBuildStaticIpPricing = (): {
       valid = false
     } else {
       pricing.min_margin_percent = n
+    }
+  }
+
+  if (pricingForm.min_profit_per_30d.trim() !== '') {
+    const n = parseStrictDecimal(pricingForm.min_profit_per_30d)
+    if (n === null || n < 0) {
+      pricingErrors.min_profit_per_30d = t('siteConnections.form.invalidMinProfitPer30d')
+      valid = false
+    } else {
+      pricing.min_profit_per_30d = n
     }
   }
 
@@ -223,6 +330,30 @@ const validateAndBuildStaticIpPricing = (): {
     } else {
       pricing.bandwidth_step_upstream_price = n
     }
+  }
+
+  const discounts: Record<string, number> = {}
+  const seenDiscountDays = new Set<string>()
+  for (const row of pricingForm.duration_discounts) {
+    const daysText = String(row.days ?? '').trim()
+    const rateText = String(row.discount ?? '').trim()
+    if (!daysText && !rateText) continue
+    if (!/^[1-9]\d*$/.test(daysText) || seenDiscountDays.has(daysText)) {
+      pricingErrors.duration_discounts = t('siteConnections.form.invalidDurationDiscount')
+      valid = false
+      continue
+    }
+    const rate = parseStrictDecimal(rateText)
+    if (rate === null || rate <= 0 || rate > 100) {
+      pricingErrors.duration_discounts = t('siteConnections.form.invalidDurationDiscount')
+      valid = false
+      continue
+    }
+    seenDiscountDays.add(daysText)
+    discounts[daysText] = rate
+  }
+  if (Object.keys(discounts).length > 0) {
+    pricing.duration_discounts = discounts
   }
 
   const multipliers: Record<string, number> = {}
@@ -365,6 +496,11 @@ const fetchSiteCurrency = async () => {
 
 const handleProtocolChange = (nextProtocol: string) => {
   form.protocol = nextProtocol
+  if (isStaticProxyProtocol(nextProtocol) && !isEditing.value) {
+    if (!minProfitPer30dTouched && pricingForm.min_profit_per_30d.trim() === '') {
+      pricingForm.min_profit_per_30d = DEFAULT_NEW_STATIC_PROXY_MIN_PROFIT_30D
+    }
+  }
   if (isIpdeepProtocol(nextProtocol)) {
     if (!isEditing.value) {
       if (!form.base_url.trim()) {
@@ -579,7 +715,12 @@ const handleSubmit = async () => {
   if (isEditing.value ? !canEditConnection.value : !canCreateConnection.value) return
   const baseValid = validate({ ...form } as Record<string, unknown>)
   const pricingResult = validateAndBuildStaticIpPricing()
-  if (!baseValid || !pricingResult.valid) return
+  if (!baseValid || !pricingResult.valid) {
+    await nextTick()
+    const firstInvalid = modalFormRef.value?.querySelector<HTMLElement>('[aria-invalid="true"]')
+    firstInvalid?.focus()
+    return
+  }
   try {
     const payload = buildPayload(pricingResult.pricing)
     let savedId = editingId.value
@@ -934,7 +1075,7 @@ onMounted(() => {
           <DialogTitle>{{ isEditing ? t('siteConnections.editTitle') : t('siteConnections.createTitle') }}</DialogTitle>
         </DialogHeader>
 
-        <form class="space-y-6" novalidate @submit.prevent="handleSubmit">
+        <form ref="modalFormRef" class="space-y-6" novalidate @submit.prevent="handleSubmit">
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div class="md:col-span-2">
               <label for="conn-name" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.name') }}</label>
@@ -1169,11 +1310,53 @@ onMounted(() => {
                     inputmode="decimal"
                     data-testid="pricing-min-margin-input"
                     :aria-invalid="Boolean(pricingErrors.min_margin_percent)"
+                    :aria-describedby="pricingErrors.min_margin_percent ? 'pricing-min-margin-error pricing-min-margin-hint' : 'pricing-min-margin-hint'"
                     placeholder="20"
                     @input="pricingErrors.min_margin_percent = ''"
                   />
-                  <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.minMarginPercentHint') }}</p>
-                  <p v-if="pricingErrors.min_margin_percent" class="mt-1 text-xs text-destructive">{{ pricingErrors.min_margin_percent }}</p>
+                  <p id="pricing-min-margin-hint" class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.minMarginPercentHint') }}</p>
+                  <p
+                    v-if="pricingErrors.min_margin_percent"
+                    id="pricing-min-margin-error"
+                    role="alert"
+                    class="mt-1 flex items-start gap-1.5 text-xs text-destructive"
+                  >
+                    <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{{ pricingErrors.min_margin_percent }}</span>
+                  </p>
+                </div>
+                <div>
+                  <label for="pricing-min-profit-30d" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.form.minProfitPer30d', { currency: siteCurrency }) }}
+                  </label>
+                  <div class="relative">
+                    <Input
+                      id="pricing-min-profit-30d"
+                      v-model="pricingForm.min_profit_per_30d"
+                      type="text"
+                      inputmode="decimal"
+                      class="pr-14"
+                      data-testid="pricing-min-profit-30d-input"
+                      :aria-invalid="Boolean(pricingErrors.min_profit_per_30d)"
+                      :aria-describedby="pricingErrors.min_profit_per_30d ? 'pricing-min-profit-30d-error pricing-min-profit-30d-hint' : 'pricing-min-profit-30d-hint'"
+                      placeholder="20"
+                      @blur="handleMinProfitPer30dBlur"
+                      @input="handleMinProfitPer30dInput"
+                    />
+                    <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">{{ siteCurrency }}</span>
+                  </div>
+                  <p id="pricing-min-profit-30d-hint" class="mt-1 text-xs text-muted-foreground">
+                    {{ t('siteConnections.form.minProfitPer30dHint', { currency: siteCurrency }) }}
+                  </p>
+                  <p
+                    v-if="pricingErrors.min_profit_per_30d"
+                    id="pricing-min-profit-30d-error"
+                    role="alert"
+                    class="mt-1 flex items-start gap-1.5 text-xs text-destructive"
+                  >
+                    <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{{ pricingErrors.min_profit_per_30d }}</span>
+                  </p>
                 </div>
                 <div>
                   <label for="pricing-base-bw" class="mb-1.5 block text-xs font-medium text-muted-foreground">
@@ -1209,7 +1392,7 @@ onMounted(() => {
                   <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.bandwidthStepMbpsHint') }}</p>
                   <p v-if="pricingErrors.bandwidth_step_mbps" class="mt-1 text-xs text-destructive">{{ pricingErrors.bandwidth_step_mbps }}</p>
                 </div>
-                <div>
+                <div class="md:col-span-2">
                   <label for="pricing-step-price" class="mb-1.5 block text-xs font-medium text-muted-foreground">
                     {{ t('siteConnections.form.bandwidthStepUpstreamPrice') }}
                   </label>
@@ -1227,6 +1410,104 @@ onMounted(() => {
                   <p v-if="pricingErrors.bandwidth_step_upstream_price" class="mt-1 text-xs text-destructive">{{ pricingErrors.bandwidth_step_upstream_price }}</p>
                 </div>
               </div>
+
+              <fieldset class="mt-4" data-testid="pricing-duration-discounts-section">
+                <legend class="block text-xs font-medium text-muted-foreground">
+                  {{ t('siteConnections.form.durationDiscounts') }}
+                </legend>
+                <p id="pricing-duration-discounts-hint" class="mt-1 text-xs text-muted-foreground">
+                  {{ t('siteConnections.form.durationDiscountsHint') }}
+                </p>
+                <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap gap-1.5">
+                    <Button
+                      v-for="preset in DURATION_DISCOUNT_PRESETS"
+                      :key="preset.days"
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      class="h-7 text-xs"
+                      :data-testid="`preset-duration-discount-${preset.days}`"
+                      :disabled="hasDurationDiscountDay(preset.days)"
+                      @click="addDurationDiscountPreset(preset.days, preset.discount)"
+                    >
+                      {{ t(preset.labelKey) }}
+                    </Button>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 text-xs"
+                    data-testid="add-duration-discount-btn"
+                    @click="addDurationDiscountRow"
+                  >
+                    {{ t('siteConnections.form.addDurationDiscount') }}
+                  </Button>
+                </div>
+                <div v-if="pricingForm.duration_discounts.length > 0" class="mt-2 space-y-2">
+                  <div
+                    v-for="(row, idx) in pricingForm.duration_discounts"
+                    :key="idx"
+                    class="flex items-center gap-2"
+                  >
+                    <label :for="`pricing-discount-days-${idx}`" class="sr-only">
+                      {{ t('siteConnections.form.durationDiscountDaysLabel') }}
+                    </label>
+                    <Input
+                      :id="`pricing-discount-days-${idx}`"
+                      v-model="row.days"
+                      type="text"
+                      inputmode="numeric"
+                      class="w-32"
+                      :data-testid="`pricing-discount-days-${idx}`"
+                      :aria-invalid="Boolean(pricingErrors.duration_discounts)"
+                      :aria-describedby="pricingErrors.duration_discounts ? 'pricing-duration-discounts-error pricing-duration-discounts-hint' : 'pricing-duration-discounts-hint'"
+                      :placeholder="t('siteConnections.form.durationDiscountDaysPlaceholder')"
+                      @blur="handleDurationDiscountDaysBlur(idx)"
+                      @input="handleDurationDiscountInput"
+                    />
+                    <label :for="`pricing-discount-rate-${idx}`" class="sr-only">
+                      {{ t('siteConnections.form.durationDiscountRateLabel') }}
+                    </label>
+                    <div class="relative flex-1">
+                      <Input
+                        :id="`pricing-discount-rate-${idx}`"
+                        v-model="row.discount"
+                        type="text"
+                        inputmode="decimal"
+                        class="pr-8"
+                        :data-testid="`pricing-discount-rate-${idx}`"
+                        :aria-invalid="Boolean(pricingErrors.duration_discounts)"
+                        :aria-describedby="pricingErrors.duration_discounts ? 'pricing-duration-discounts-error pricing-duration-discounts-hint' : 'pricing-duration-discounts-hint'"
+                        :placeholder="t('siteConnections.form.durationDiscountRatePlaceholder')"
+                        @blur="handleDurationDiscountRateBlur(idx)"
+                        @input="handleDurationDiscountInput"
+                      />
+                      <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">%</span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      class="h-9 shrink-0 text-xs"
+                      :data-testid="`remove-duration-discount-btn-${idx}`"
+                      @click="removeDurationDiscountRow(idx)"
+                    >
+                      {{ t('siteConnections.form.removeDurationDiscount') }}
+                    </Button>
+                  </div>
+                </div>
+                <p
+                  v-if="pricingErrors.duration_discounts"
+                  id="pricing-duration-discounts-error"
+                  role="alert"
+                  class="mt-1 flex items-start gap-1.5 text-xs text-destructive"
+                >
+                  <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{{ pricingErrors.duration_discounts }}</span>
+                </p>
+              </fieldset>
 
               <div class="mt-4">
                 <div class="flex items-center justify-between gap-2">
