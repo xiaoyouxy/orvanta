@@ -415,6 +415,115 @@ func TestCalculateLocalPrice(t *testing.T) {
 	}
 }
 
+func TestBindSKUAndRenewPlansScheme1BPricingNoDoubleDiscount(t *testing.T) {
+	db, _ := setupStaticIPTestDB(t)
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key")
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  staticipprovider.New(connSvc),
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+	})
+
+	trueVal := true
+	conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+		Name:               "ipdeep-scheme1b",
+		BaseURL:            "https://mock.local",
+		ApiKey:             "k-1b",
+		ApiSecret:          "s-1b",
+		Protocol:           constants.ConnectionProtocolIPDeep,
+		ExchangeRate:       7.0,
+		PriceMarkupPercent: 50,
+		PriceRoundingMode:  "none",
+		AllowNewPurchase:   &trueVal,
+		AllowRenew:         &trueVal,
+		ExtraConfig: jsonmap.JSON{
+			"static_ip_pricing": map[string]any{
+				"min_profit_per_30d": 20,
+				"duration_discounts": map[string]any{
+					"60":  95,
+					"180": 90,
+					"360": 85,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	if err := connSvc.SetStatus(conn.ID, constants.ConnectionStatusActive); err != nil {
+		t.Fatalf("activate conn: %v", err)
+	}
+
+	product, sku := seedProductAndSKU(t, db, "us-lax-360d-1b", constants.ProductPurchaseMember, constants.FulfillmentTypeUpstream)
+	up30 := decimal.RequireFromString("3.00")
+	up60 := decimal.RequireFromString("5.70")
+	up180 := decimal.RequireFromString("16.20")
+	up360 := decimal.RequireFromString("29.88")
+
+	view, err := svc.BindSKU(context.Background(), staticipcontract.BindSKUInput{
+		ConnectionID:   conn.ID,
+		LocalProductID: product.ID,
+		LocalSKUID:     sku.ID,
+		Spec: staticipdomain.Spec{
+			ProxyType:    "static_residential",
+			AreaCode:     "NA",
+			CountryCode:  "US",
+			CityCode:     "LAX",
+			SetmealID:    "360",
+			DurationDays: 360,
+			NativeType:   1,
+			Mbps:         10,
+		},
+		UpstreamPrice: &up360,
+		AutoPricing:   true,
+		RenewPlans: []staticipdomain.RenewPlanInput{
+			{ProviderPlanID: "30", Name: "30天", DurationDays: 30, UpstreamPrice: &up30, AutoPricing: true, SortOrder: 1},
+			{ProviderPlanID: "60", Name: "60天", DurationDays: 60, UpstreamPrice: &up60, AutoPricing: true, SortOrder: 2},
+			{ProviderPlanID: "360", Name: "360天", DurationDays: 360, UpstreamPrice: &up360, AutoPricing: true, SortOrder: 3},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BindSKU failed: %v", err)
+	}
+	if view.LocalPriceAmount.String() != "418.20" {
+		t.Fatalf("BindSKU 360d LocalPriceAmount = %s, want 418.20 (no double discount)", view.LocalPriceAmount.String())
+	}
+	if view.LocalCostPriceAmount.String() != "209.16" {
+		t.Fatalf("BindSKU 360d LocalCostPriceAmount = %s, want 209.16", view.LocalCostPriceAmount.String())
+	}
+
+	wantPlanPrices := map[int]string{30: "41.00", 60: "77.90", 360: "418.20"}
+	if len(view.RenewPlans) != 3 {
+		t.Fatalf("renew plans len = %d, want 3", len(view.RenewPlans))
+	}
+	for _, p := range view.RenewPlans {
+		if p.PriceAmount.String() != wantPlanPrices[p.DurationDays] {
+			t.Fatalf("BindSKU renew plan %dd price = %s, want %s", p.DurationDays, p.PriceAmount.String(), wantPlanPrices[p.DurationDays])
+		}
+	}
+
+	savedPlans, err := svc.SaveRenewPlans(context.Background(), staticipcontract.SaveRenewPlansInput{
+		ConnectionID:   conn.ID,
+		LocalProductID: product.ID,
+		LocalSKUID:     sku.ID,
+		RenewPlans: []staticipdomain.RenewPlanInput{
+			{ProviderPlanID: "30", Name: "30天", DurationDays: 30, UpstreamPrice: &up30, AutoPricing: true, SortOrder: 1},
+			{ProviderPlanID: "180", Name: "180天", DurationDays: 180, UpstreamPrice: &up180, AutoPricing: true, SortOrder: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveRenewPlans failed: %v", err)
+	}
+	if len(savedPlans) != 2 || savedPlans[0].PriceAmount.String() != "41.00" || savedPlans[1].PriceAmount.String() != "221.40" {
+		t.Fatalf("unexpected SaveRenewPlans prices: %+v", savedPlans)
+	}
+}
+
 func TestBindSKUForcesMemberAndUnlimitedStockAndPreservesCrossConnectionRenewPlans(t *testing.T) {
 	db, _ := setupStaticIPTestDB(t)
 	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret-key", t.TempDir())

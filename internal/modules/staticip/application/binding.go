@@ -8,6 +8,7 @@ import (
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/shared/staticippricing"
 	"github.com/shopspring/decimal"
 )
 
@@ -50,7 +51,24 @@ func (s *Service) BindSKU(_ context.Context, input staticipcontract.BindSKUInput
 		localPrice = *input.LocalPriceAmount
 		updateSKUPrice = true
 	case input.AutoPricing && upstreamPrice.GreaterThan(decimal.Zero):
-		localPrice = CalculateLocalPrice(upstreamPrice, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
+		var base30dUpstream decimal.Decimal
+		if spec.DurationDays > 0 && spec.DurationDays != 30 {
+			for _, rp := range input.RenewPlans {
+				if rp.DurationDays == 30 && rp.UpstreamPrice != nil && rp.UpstreamPrice.GreaterThan(decimal.Zero) {
+					base30dUpstream = *rp.UpstreamPrice
+					break
+				}
+			}
+		}
+		localPrice = staticippricing.CalculateRetailPrice(staticippricing.PriceInput{
+			UpstreamPrice:        upstreamPrice,
+			Base30dUpstreamPrice: base30dUpstream,
+			ExchangeRate:         conn.ExchangeRate,
+			MarkupPercent:        conn.PriceMarkupPercent,
+			RoundingMode:         conn.PriceRoundingMode,
+			DurationDays:         spec.DurationDays,
+			Policy:               conn.PricingConfig.Policy,
+		}).FinalPrice
 		if localPrice.LessThanOrEqual(decimal.Zero) {
 			return nil, fmt.Errorf("%w: computed local_price_amount must be positive", staticipcontract.ErrInvalidInput)
 		}

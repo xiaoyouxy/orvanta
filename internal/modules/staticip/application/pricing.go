@@ -8,59 +8,29 @@ import (
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/shared/staticippricing"
 	"github.com/shopspring/decimal"
 )
 
 var (
-	hundred    = decimal.NewFromInt(100)
 	thirtyDays = decimal.NewFromInt(30)
-	pointOne   = decimal.NewFromFloat(0.1)
 	roundScale = int32(2)
 )
 
 // ConvertCostPrice 仅按汇率折算本地币种成本价（不叠加加价）。
 func ConvertCostPrice(upstreamPrice, exchangeRate decimal.Decimal) decimal.Decimal {
-	if exchangeRate.LessThanOrEqual(decimal.Zero) {
-		exchangeRate = decimal.NewFromInt(1)
-	}
-	return upstreamPrice.Mul(exchangeRate).Round(roundScale)
+	return staticippricing.ConvertCostPrice(upstreamPrice, exchangeRate)
 }
 
 // CalculateLocalPrice 先按汇率换算，再按加价百分比和取整策略计算本地售价。
 // 规则与 catalog/mapping/application/pricing.go 保持完全一致。
 func CalculateLocalPrice(upstreamPrice, exchangeRate, markupPercent decimal.Decimal, roundingMode string) decimal.Decimal {
-	if exchangeRate.LessThanOrEqual(decimal.Zero) {
-		exchangeRate = decimal.NewFromInt(1)
-	}
-	converted := upstreamPrice.Mul(exchangeRate)
-	return CalculateMarkedUpPrice(converted, markupPercent, roundingMode)
+	return staticippricing.CalculateLocalPrice(upstreamPrice, exchangeRate, markupPercent, roundingMode)
 }
 
 // CalculateMarkedUpPrice 根据加价百分比与取整模式（none / ceil_int / ceil_tenth）计算目标价格。
 func CalculateMarkedUpPrice(basePrice, markupPercent decimal.Decimal, roundingMode string) decimal.Decimal {
-	if markupPercent.IsZero() {
-		return basePrice.Round(roundScale)
-	}
-	multiplier := decimal.NewFromInt(1).Add(markupPercent.Div(hundred))
-	result := basePrice.Mul(multiplier)
-	if result.IsNegative() {
-		return decimal.Zero
-	}
-	switch strings.TrimSpace(roundingMode) {
-	case "ceil_int":
-		if result.Equal(result.Floor()) {
-			return result
-		}
-		return result.Ceil()
-	case "ceil_tenth":
-		scaled := result.Div(pointOne)
-		if scaled.Equal(scaled.Floor()) {
-			return result.Round(1)
-		}
-		return scaled.Ceil().Mul(pointOne)
-	default:
-		return result.Round(roundScale)
-	}
+	return staticippricing.CalculateLocalPrice(basePrice, decimal.NewFromInt(1), markupPercent, roundingMode)
 }
 
 func CalculateBandwidthUpgradeQuote(
@@ -98,6 +68,13 @@ func resolveRenewPlans(
 	if len(inputs) == 0 {
 		return []domain.RenewPlan{}, nil
 	}
+	var base30dUpstream decimal.Decimal
+	for _, in := range inputs {
+		if in.DurationDays == 30 && in.UpstreamPrice != nil && in.UpstreamPrice.GreaterThan(decimal.Zero) {
+			base30dUpstream = *in.UpstreamPrice
+			break
+		}
+	}
 	seen := make(map[string]struct{}, len(inputs))
 	plans := make([]domain.RenewPlan, 0, len(inputs))
 	for idx, in := range inputs {
@@ -125,11 +102,27 @@ func resolveRenewPlans(
 			if upstreamPrice.LessThanOrEqual(decimal.Zero) {
 				return nil, fmt.Errorf("%w: plan #%d auto_pricing requires positive upstream_price", staticipcontract.ErrInvalidRenewPlan, idx+1)
 			}
-			resolvedPrice = CalculateLocalPrice(upstreamPrice, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
+			resolvedPrice = staticippricing.CalculateRetailPrice(staticippricing.PriceInput{
+				UpstreamPrice:        upstreamPrice,
+				Base30dUpstreamPrice: base30dUpstream,
+				ExchangeRate:         conn.ExchangeRate,
+				MarkupPercent:        conn.PriceMarkupPercent,
+				RoundingMode:         conn.PriceRoundingMode,
+				DurationDays:         in.DurationDays,
+				Policy:               conn.PricingConfig.Policy,
+			}).FinalPrice
 		case in.PriceAmount != nil:
 			resolvedPrice = *in.PriceAmount
 		case upstreamPrice.GreaterThan(decimal.Zero):
-			resolvedPrice = CalculateLocalPrice(upstreamPrice, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
+			resolvedPrice = staticippricing.CalculateRetailPrice(staticippricing.PriceInput{
+				UpstreamPrice:        upstreamPrice,
+				Base30dUpstreamPrice: base30dUpstream,
+				ExchangeRate:         conn.ExchangeRate,
+				MarkupPercent:        conn.PriceMarkupPercent,
+				RoundingMode:         conn.PriceRoundingMode,
+				DurationDays:         in.DurationDays,
+				Policy:               conn.PricingConfig.Policy,
+			}).FinalPrice
 		default:
 			return nil, fmt.Errorf("%w: plan #%d requires price_amount or upstream_price", staticipcontract.ErrInvalidRenewPlan, idx+1)
 		}

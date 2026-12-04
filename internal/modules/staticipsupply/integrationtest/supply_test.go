@@ -1282,3 +1282,149 @@ func TestPublicCatalogNon81CityAndCountryFallbackNames(t *testing.T) {
 		t.Fatalf("legacy route fallback PT/OPO unexpected: %+v", ptCountry.Cities)
 	}
 }
+
+type percentMemberPricingLoader struct {
+	factor decimal.Decimal
+}
+
+type percentMemberPriceResolver struct {
+	factor decimal.Decimal
+}
+
+func (l percentMemberPricingLoader) LoadBatch(_ uint, _ uint, _ []uint) (staticipsupplycontract.MemberPriceResolver, error) {
+	return percentMemberPriceResolver{factor: l.factor}, nil
+}
+
+func (r percentMemberPriceResolver) Resolve(_ uint, _ uint, basePrice decimal.Decimal) (decimal.Decimal, bool) {
+	return basePrice.Mul(r.factor).Round(2), true
+}
+
+func TestStaticIPSupplyPublicCatalogDurationDiscounts(t *testing.T) {
+	f := newSupplyFixture(t)
+	settingRepo := settingsstore.New(f.db)
+	svcWithMember := staticipsupplyapp.NewService(staticipsupplyapp.Options{
+		Repository:       f.store,
+		Settings:         settingRepo,
+		CurrencyProvider: settingsapp.NewService(settingRepo),
+		ProviderGateway:  f.gateway,
+		MemberPricing:    percentMemberPricingLoader{factor: decimal.RequireFromString("0.9")},
+		Now:              func() time.Time { return f.now },
+	})
+
+	connID := f.seedConnection(t, "CatalogDiscountConn", constants.ConnectionProtocolIPDeep, 7.0, 50, true)
+	line, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_pub_disc",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "时长折扣展示线", "en-US": "Duration Discount Line"},
+	})
+	if err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	type skuSeed struct {
+		bw    int
+		days  int
+		price string
+	}
+	seeds := []skuSeed{
+		{bw: 10, days: 30, price: "41.00"},
+		{bw: 10, days: 60, price: "77.90"},
+		{bw: 10, days: 90, price: "122.50"},
+		{bw: 10, days: 180, price: "221.40"},
+		{bw: 10, days: 360, price: "418.20"},
+		{bw: 20, days: 30, price: "60.00"},
+		{bw: 20, days: 60, price: "120.00"},
+	}
+	for _, s := range seeds {
+		sku := &productdomain.ProductSKU{
+			ProductID: line.LocalProductID,
+			SKUCode:   staticipsupplydomain.BuildSKUCode("US", "LAX", s.bw, s.days),
+			SpecValuesJSON: jsonmap.JSON{
+				"country_code":   "US",
+				"city_code":      "LAX",
+				"bandwidth_mbps": s.bw,
+				"duration_days":  s.days,
+				"renew_spec_key": staticipsupplydomain.BuildRenewSpecKey(line.Code, "US", "LAX", s.bw),
+			},
+			PriceAmount:      money.FromDecimal(decimal.RequireFromString(s.price)),
+			CostPriceAmount:  money.FromDecimal(decimal.RequireFromString("10.00")),
+			ManualStockTotal: constants.ManualStockUnlimited,
+			IsActive:         true,
+		}
+		if err := f.db.Create(sku).Error; err != nil {
+			t.Fatalf("create sku %s: %v", sku.SKUCode, err)
+		}
+		if err := f.db.Create(&staticipsupplydomain.SKURoute{
+			LocalSKUID:       sku.ID,
+			ConnectionID:     connID,
+			ProviderOfferKey: fmt.Sprintf("disc:%d:%d", s.bw, s.days),
+			RenewSpecKey:     staticipsupplydomain.BuildRenewSpecKey(line.Code, "US", "LAX", s.bw),
+			ProviderSpecJSON: jsonmap.JSON{"setmeal_id": fmt.Sprintf("%d", s.days)},
+			UpstreamPrice:    money.FromDecimal(decimal.RequireFromString("3.00")),
+			UpstreamCurrency: "USD",
+			StockStatus:      staticipsupplydomain.StockStatusInStock,
+			Priority:         10,
+			RouteStatus:      staticipsupplydomain.RouteStatusActive,
+		}).Error; err != nil {
+			t.Fatalf("create route for %s: %v", sku.SKUCode, err)
+		}
+	}
+
+	indexSKUs := func(cat *staticipsupplycontract.PublicCatalog) map[string]staticipsupplycontract.PublicSKUOption {
+		out := make(map[string]staticipsupplycontract.PublicSKUOption)
+		for _, sku := range cat.ProductLines[0].Countries[0].Cities[0].SKUs {
+			out[sku.SKUCode] = sku
+		}
+		return out
+	}
+
+	anonCat, err := svcWithMember.GetPublicCatalog(context.Background(), staticipsupplycontract.CatalogQueryOptions{Now: f.now})
+	if err != nil {
+		t.Fatalf("anonymous GetPublicCatalog: %v", err)
+	}
+	anonSKUs := indexSKUs(anonCat)
+
+	if anonSKUs["US-LAX-10M-30D"].DurationReferencePrice != nil || anonSKUs["US-LAX-10M-30D"].DurationDiscountRate != nil {
+		t.Fatalf("30d SKU must omit duration discount fields, got %+v", anonSKUs["US-LAX-10M-30D"])
+	}
+	if anonSKUs["US-LAX-10M-90D"].DurationReferencePrice != nil || anonSKUs["US-LAX-10M-90D"].DurationDiscountRate != nil {
+		t.Fatalf("<1%% savings 90d SKU must omit duration discount fields, got %+v", anonSKUs["US-LAX-10M-90D"])
+	}
+	if anonSKUs["US-LAX-20M-60D"].DurationReferencePrice != nil || anonSKUs["US-LAX-20M-60D"].DurationDiscountRate != nil {
+		t.Fatalf("zero-discount 20M 60d SKU must omit duration discount fields, got %+v", anonSKUs["US-LAX-20M-60D"])
+	}
+
+	for code, want := range map[string]struct {
+		ref  string
+		rate string
+	}{
+		"US-LAX-10M-60D":  {ref: "82.00", rate: "95"},
+		"US-LAX-10M-180D": {ref: "246.00", rate: "90"},
+		"US-LAX-10M-360D": {ref: "492.00", rate: "85"},
+	} {
+		opt := anonSKUs[code]
+		if opt.DurationReferencePrice == nil || opt.DurationDiscountRate == nil {
+			t.Fatalf("anonymous %s missing duration discount metadata: %+v", code, opt)
+		}
+		if opt.DurationReferencePrice.String() != want.ref || !opt.DurationDiscountRate.Equal(decimal.RequireFromString(want.rate)) {
+			t.Fatalf("anonymous %s got ref=%s rate=%s, want ref=%s rate=%s", code, opt.DurationReferencePrice.String(), opt.DurationDiscountRate.String(), want.ref, want.rate)
+		}
+	}
+
+	memberCat, err := svcWithMember.GetPublicCatalog(context.Background(), staticipsupplycontract.CatalogQueryOptions{
+		UserID:        99,
+		MemberLevelID: 2,
+		Now:           f.now,
+	})
+	if err != nil {
+		t.Fatalf("member GetPublicCatalog: %v", err)
+	}
+	memberSKUs := indexSKUs(memberCat)
+	opt360 := memberSKUs["US-LAX-10M-360D"]
+	if opt360.UnitPrice.String() != "376.38" || opt360.DurationReferencePrice == nil || opt360.DurationDiscountRate == nil {
+		t.Fatalf("member 360d SKU missing expected member/duration pricing: %+v", opt360)
+	}
+	if opt360.DurationReferencePrice.String() != "442.80" || !opt360.DurationDiscountRate.Equal(decimal.RequireFromString("85")) {
+		t.Fatalf("member 360d got ref=%s rate=%s, want ref=442.80 rate=85", opt360.DurationReferencePrice.String(), opt360.DurationDiscountRate.String())
+	}
+}

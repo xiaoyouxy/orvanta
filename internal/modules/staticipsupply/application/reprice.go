@@ -11,8 +11,8 @@ import (
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
-	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/shared/staticippricing"
 	"github.com/shopspring/decimal"
 )
 
@@ -59,6 +59,8 @@ type RepricePrimaryItem struct {
 	PriceChanged     bool                   `json:"price_changed"`
 	MarginAmount     money.Amount           `json:"margin_amount"`
 	MarginPercent    decimal.Decimal        `json:"margin_percent"`
+	ProfitPer30d     money.Amount           `json:"profit_per_30d"`
+	DiscountRate     decimal.Decimal        `json:"discount_rate"`
 	MarginWarning    bool                   `json:"margin_warning"`
 	RenewPlans       []RepriceRenewPlanItem `json:"renew_plans"`
 }
@@ -85,6 +87,7 @@ type RepriceBackupMarginItem struct {
 	LocalRetailPrice money.Amount    `json:"local_retail_price"`
 	MarginAmount     money.Amount    `json:"margin_amount"`
 	MarginPercent    decimal.Decimal `json:"margin_percent"`
+	ProfitPer30d     money.Amount    `json:"profit_per_30d"`
 	MarginWarning    bool            `json:"margin_warning"`
 	NegativeMargin   bool            `json:"negative_margin"`
 	WillPause        bool            `json:"will_pause"`
@@ -111,6 +114,8 @@ type RepricePreviewResult struct {
 	PriceMarkupPercent decimal.Decimal           `json:"price_markup_percent"`
 	PriceRoundingMode  string                    `json:"price_rounding_mode"`
 	MinMarginPercent   decimal.Decimal           `json:"min_margin_percent"`
+	MinProfitPer30d    decimal.Decimal           `json:"min_profit_per_30d"`
+	DurationDiscounts  map[int]decimal.Decimal   `json:"duration_discounts,omitempty"`
 	Summary            RepriceSummary            `json:"summary"`
 	PrimaryItems       []RepricePrimaryItem      `json:"primary_items"`
 	BackupMarginItems  []RepriceBackupMarginItem `json:"backup_margin_items"`
@@ -165,14 +170,6 @@ type RepriceRepository interface {
 	BatchUpdateSKUPrices(updates []SKUPriceUpdate, now time.Time) error
 	BatchUpdateRenewPlanPrices(updates []RenewPlanPriceUpdate, now time.Time) error
 	BatchPauseRoutes(routeIDs []uint, now time.Time) error
-}
-
-type staticIPPricingConfig struct {
-	DurationMultipliers        map[int]decimal.Decimal
-	BaseBandwidthMbps          int
-	BandwidthStepMbps          int
-	BandwidthStepUpstreamPrice decimal.Decimal
-	MinMarginPercent           decimal.Decimal
 }
 
 type computedRepricePlan struct {
@@ -266,18 +263,18 @@ func (s *Service) ApplyReprice(input RepriceInput) (*RepriceApplyResult, error) 
 	}, nil
 }
 
-func (s *Service) loadRepriceConnectionConfig(input RepriceInput) (*contract.ConnectionSummary, staticIPPricingConfig, error) {
+func (s *Service) loadRepriceConnectionConfig(input RepriceInput) (*contract.ConnectionSummary, staticippricing.Policy, error) {
 	if input.ConnectionID == 0 || s.providers == nil {
-		return nil, staticIPPricingConfig{}, contract.ErrInvalidInput
+		return nil, staticippricing.Policy{}, contract.ErrInvalidInput
 	}
 	conn, err := s.providers.GetConnectionSummary(input.ConnectionID)
 	if err != nil {
-		return nil, staticIPPricingConfig{}, err
+		return nil, staticippricing.Policy{}, err
 	}
 	if conn == nil {
-		return nil, staticIPPricingConfig{}, contract.ErrConnectionNotFound
+		return nil, staticippricing.Policy{}, contract.ErrConnectionNotFound
 	}
-	return conn, parseStaticIPPricingConfig(conn.ExtraConfig), nil
+	return conn, staticippricing.ParseExtraConfig(conn.ExtraConfig), nil
 }
 
 func loadAndBuildRepricePlan(
@@ -285,7 +282,7 @@ func loadAndBuildRepricePlan(
 	repriceRepo RepriceRepository,
 	geo *domain.GeoCatalog,
 	conn *contract.ConnectionSummary,
-	pricingCfg staticIPPricingConfig,
+	pricingCfg staticippricing.Policy,
 	productLineID uint,
 ) (*computedRepricePlan, error) {
 	if productLineID > 0 {
@@ -337,7 +334,14 @@ func loadAndBuildRepricePlan(
 	return buildRepricePlan(geo, conn, pricingCfg, lines, connRoutes, skus, allSiblingRoutes, renewPlans), nil
 }
 
-func emptyRepricePreview(conn *contract.ConnectionSummary, cfg staticIPPricingConfig) *RepricePreviewResult {
+func emptyRepricePreview(conn *contract.ConnectionSummary, cfg staticippricing.Policy) *RepricePreviewResult {
+	var discounts map[int]decimal.Decimal
+	if len(cfg.DurationDiscounts) > 0 {
+		discounts = make(map[int]decimal.Decimal, len(cfg.DurationDiscounts))
+		for days, rate := range cfg.DurationDiscounts {
+			discounts[days] = rate
+		}
+	}
 	return &RepricePreviewResult{
 		ConnectionID:       conn.ID,
 		ConnectionName:     conn.Name,
@@ -345,6 +349,8 @@ func emptyRepricePreview(conn *contract.ConnectionSummary, cfg staticIPPricingCo
 		PriceMarkupPercent: conn.PriceMarkupPercent,
 		PriceRoundingMode:  conn.PriceRoundingMode,
 		MinMarginPercent:   cfg.MinMarginPercent,
+		MinProfitPer30d:    cfg.MinProfitPer30d,
+		DurationDiscounts:  discounts,
 		PrimaryItems:       []RepricePrimaryItem{},
 		BackupMarginItems:  []RepriceBackupMarginItem{},
 	}
@@ -353,7 +359,7 @@ func emptyRepricePreview(conn *contract.ConnectionSummary, cfg staticIPPricingCo
 func buildRepricePlan(
 	geo *domain.GeoCatalog,
 	conn *contract.ConnectionSummary,
-	cfg staticIPPricingConfig,
+	cfg staticippricing.Policy,
 	lines []domain.ProductLine,
 	connRoutes []domain.SKURoute,
 	skus []productdomain.ProductSKU,
@@ -391,15 +397,31 @@ func buildRepricePlan(
 		return connRoutes[i].ID < connRoutes[j].ID
 	})
 
+	base30dByRenewSpecKey := indexBase30dByRenewSpecKey(connRoutes, skuByID, cfg)
+	base30dRenewPlanBySpecKey := make(map[string]decimal.Decimal)
+	for _, plan := range renewPlans {
+		if !plan.IsActive || plan.DurationDays != 30 || !plan.UpstreamPrice.Decimal.GreaterThan(decimal.Zero) {
+			continue
+		}
+		planSpec := strings.TrimSpace(plan.SpecKey)
+		if planSpec == "" {
+			continue
+		}
+		if _, exists := base30dRenewPlanBySpecKey[planSpec]; !exists {
+			base30dRenewPlanBySpecKey[planSpec] = plan.UpstreamPrice.Decimal.Round(roundScale)
+		}
+	}
+
 	preview := emptyRepricePreview(conn, cfg)
 	skuUpdates := make([]SKUPriceUpdate, 0, len(connRoutes))
 	pauseRouteIDs := make([]uint, 0)
 
 	type primaryLookupEntry struct {
-		itemIdx       int
-		route         domain.SKURoute
-		sku           productdomain.ProductSKU
-		upstreamPrice decimal.Decimal
+		itemIdx         int
+		route           domain.SKURoute
+		sku             productdomain.ProductSKU
+		upstreamPrice   decimal.Decimal
+		base30dUpstream decimal.Decimal
 	}
 	primaryEntries := make([]primaryLookupEntry, 0, len(connRoutes))
 	bySpecAndDuration := make(map[string]int, len(connRoutes))
@@ -420,23 +442,48 @@ func buildRepricePlan(
 		}
 		skuCopy := sku
 		specDisplay, durationDays := buildSpecDisplay(geo, linePtr, &skuCopy, r.ProviderSpecJSON, r.RenewSpecKey)
+		effectiveDays := durationDays
+		if effectiveDays <= 0 {
+			effectiveDays = resolveRouteDurationDays(r, sku)
+		}
 		pricingMode := resolveSKUPricingMode(sku)
 		primary, hasPrimary := primaryRouteBySKU[r.LocalSKUID]
 		effectiveUpstream := computeEffectiveUpstreamPrice(r, sku, cfg)
 		localCost := ConvertCostPrice(effectiveUpstream, conn.ExchangeRate)
 
+		var routeBase30d decimal.Decimal
+		if monthly, hasMonthly := computeMonthlyBaseUpstreamPrice(r, sku, cfg); hasMonthly && monthly.GreaterThan(decimal.Zero) {
+			routeBase30d = monthly
+		} else if effectiveDays == 30 && effectiveUpstream.GreaterThan(decimal.Zero) {
+			routeBase30d = effectiveUpstream
+		} else if specKey := strings.TrimSpace(r.RenewSpecKey); specKey != "" {
+			routeBase30d = base30dByRenewSpecKey[specKey]
+		}
+
 		preview.Summary.TotalRoutes++
 
 		isPrimaryAnchor := hasPrimary && primary.ID == r.ID && pricingMode == domain.PricingModeAuto
 		if isPrimaryAnchor {
-			newRetail := CalculateLocalPrice(effectiveUpstream, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
+			priced := staticippricing.CalculateRetailPrice(staticippricing.PriceInput{
+				UpstreamPrice:        effectiveUpstream,
+				Base30dUpstreamPrice: routeBase30d,
+				ExchangeRate:         conn.ExchangeRate,
+				MarkupPercent:        conn.PriceMarkupPercent,
+				RoundingMode:         conn.PriceRoundingMode,
+				DurationDays:         effectiveDays,
+				Policy:               cfg,
+			})
+			newRetail := priced.FinalPrice
+			discountRate := priced.DiscountRate
 			if newRetail.LessThanOrEqual(decimal.Zero) {
 				newRetail = sku.PriceAmount.Decimal
+			} else {
+				localCost = priced.LocalCost
 			}
 			oldRetail := sku.PriceAmount.Decimal
 			priceChanged := !newRetail.Equal(oldRetail)
 			costChanged := !localCost.Equal(sku.CostPriceAmount.Decimal)
-			marginAmount, marginPercent, negMargin, marginWarn := computeMargin(newRetail, localCost, cfg.MinMarginPercent)
+			marginAmount, marginPercent, profitPer30d, negMargin, marginWarn := computeMargin(newRetail, localCost, effectiveDays, cfg.MinMarginPercent, cfg.MinProfitPer30d)
 
 			item := RepricePrimaryItem{
 				SpecDisplay:      specDisplay,
@@ -457,6 +504,8 @@ func buildRepricePlan(
 				PriceChanged:     priceChanged,
 				MarginAmount:     money.FromDecimal(marginAmount),
 				MarginPercent:    marginPercent,
+				ProfitPer30d:     money.FromDecimal(profitPer30d),
+				DiscountRate:     discountRate,
 				MarginWarning:    marginWarn,
 				RenewPlans:       []RepriceRenewPlanItem{},
 			}
@@ -481,10 +530,11 @@ func buildRepricePlan(
 			}
 
 			primaryEntries = append(primaryEntries, primaryLookupEntry{
-				itemIdx:       idx,
-				route:         r,
-				sku:           sku,
-				upstreamPrice: effectiveUpstream,
+				itemIdx:         idx,
+				route:           r,
+				sku:             sku,
+				upstreamPrice:   effectiveUpstream,
+				base30dUpstream: routeBase30d,
 			})
 			byLocalSKUID[sku.ID] = idx
 			specKey := strings.TrimSpace(r.RenewSpecKey)
@@ -512,7 +562,7 @@ func buildRepricePlan(
 			primaryConnID = primary.ConnectionID
 		}
 		retail := sku.PriceAmount.Decimal
-		marginAmount, marginPercent, negMargin, marginWarn := computeMargin(retail, localCost, cfg.MinMarginPercent)
+		marginAmount, marginPercent, profitPer30d, negMargin, marginWarn := computeMargin(retail, localCost, effectiveDays, cfg.MinMarginPercent, cfg.MinProfitPer30d)
 		willPause := negMargin && r.RouteStatus != domain.RouteStatusPaused
 
 		preview.BackupMarginItems = append(preview.BackupMarginItems, RepriceBackupMarginItem{
@@ -536,6 +586,7 @@ func buildRepricePlan(
 			LocalRetailPrice: sku.PriceAmount,
 			MarginAmount:     money.FromDecimal(marginAmount),
 			MarginPercent:    marginPercent,
+			ProfitPer30d:     money.FromDecimal(profitPer30d),
 			MarginWarning:    marginWarn,
 			NegativeMargin:   negMargin,
 			WillPause:        willPause,
@@ -584,7 +635,25 @@ func buildRepricePlan(
 		if planUpstream.LessThanOrEqual(decimal.Zero) {
 			continue
 		}
-		newPlanPrice := CalculateLocalPrice(planUpstream, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
+		var planBase30d decimal.Decimal
+		if plan.DurationDays == 30 {
+			planBase30d = planUpstream
+		} else if planSpec != "" && base30dByRenewSpecKey[planSpec].GreaterThan(decimal.Zero) {
+			planBase30d = base30dByRenewSpecKey[planSpec]
+		} else if entry.base30dUpstream.GreaterThan(decimal.Zero) {
+			planBase30d = entry.base30dUpstream
+		} else if planSpec != "" && base30dRenewPlanBySpecKey[planSpec].GreaterThan(decimal.Zero) {
+			planBase30d = base30dRenewPlanBySpecKey[planSpec]
+		}
+		newPlanPrice := staticippricing.CalculateRetailPrice(staticippricing.PriceInput{
+			UpstreamPrice:        planUpstream,
+			Base30dUpstreamPrice: planBase30d,
+			ExchangeRate:         conn.ExchangeRate,
+			MarkupPercent:        conn.PriceMarkupPercent,
+			RoundingMode:         conn.PriceRoundingMode,
+			DurationDays:         plan.DurationDays,
+			Policy:               cfg,
+		}).FinalPrice
 		if newPlanPrice.LessThanOrEqual(decimal.Zero) {
 			continue
 		}
@@ -626,88 +695,100 @@ func resolveSKUPricingMode(sku productdomain.ProductSKU) string {
 	return domain.PricingModeAuto
 }
 
-func parseStaticIPPricingConfig(extraConfig jsonmap.JSON) staticIPPricingConfig {
-	cfg := staticIPPricingConfig{
-		DurationMultipliers: make(map[int]decimal.Decimal),
-		BaseBandwidthMbps:   10,
+func resolveRouteDurationDays(route domain.SKURoute, sku productdomain.ProductSKU) int {
+	days, hasDays := readJSONInt(sku.SpecValuesJSON, "duration_days")
+	if !hasDays || days <= 0 {
+		days, _ = readJSONInt(route.ProviderSpecJSON, "duration_days")
 	}
-	pricingMap := readNestedMap(extraConfig, "static_ip_pricing")
-	if len(pricingMap) == 0 {
-		return cfg
+	if days <= 0 {
+		return 30
 	}
-	if mults := readNestedMap(pricingMap, "duration_multipliers"); len(mults) > 0 {
-		for k, v := range mults {
-			days, err := strconv.Atoi(strings.TrimSpace(k))
-			if err != nil || days <= 0 {
-				continue
-			}
-			if parsed, ok := parseDecimalAny(v); ok && parsed.GreaterThan(decimal.Zero) {
-				cfg.DurationMultipliers[days] = parsed
-			}
-		}
-	}
-	if baseBW, ok := readJSONInt(pricingMap, "base_bandwidth_mbps"); ok && baseBW > 0 {
-		cfg.BaseBandwidthMbps = baseBW
-	}
-	if stepBW, ok := readJSONInt(pricingMap, "bandwidth_step_mbps"); ok && stepBW > 0 {
-		cfg.BandwidthStepMbps = stepBW
-	}
-	if stepPrice, ok := parseDecimalAny(pricingMap["bandwidth_step_upstream_price"]); ok && stepPrice.GreaterThan(decimal.Zero) {
-		cfg.BandwidthStepUpstreamPrice = stepPrice
-	}
-	if minMargin, ok := parseDecimalAny(pricingMap["min_margin_percent"]); ok && minMargin.GreaterThan(decimal.Zero) {
-		cfg.MinMarginPercent = minMargin.Round(roundScale)
-	}
-	return cfg
+	return days
 }
 
-func readNestedMap(src map[string]any, key string) map[string]any {
-	if len(src) == 0 {
-		return nil
+func indexBase30dByRenewSpecKey(
+	connRoutes []domain.SKURoute,
+	skuByID map[uint]productdomain.ProductSKU,
+	cfg staticippricing.Policy,
+) map[string]decimal.Decimal {
+	type base30dCandidate struct {
+		price    decimal.Decimal
+		isActive bool
+		priority int
+		routeID  uint
 	}
-	raw, ok := src[key]
-	if !ok || raw == nil {
-		return nil
+	best := make(map[string]base30dCandidate)
+	for _, r := range connRoutes {
+		sku, ok := skuByID[r.LocalSKUID]
+		if !ok {
+			continue
+		}
+		specKey := strings.TrimSpace(r.RenewSpecKey)
+		if specKey == "" {
+			continue
+		}
+		var candidatePrice decimal.Decimal
+		if monthly, hasMonthly := computeMonthlyBaseUpstreamPrice(r, sku, cfg); hasMonthly && monthly.GreaterThan(decimal.Zero) {
+			candidatePrice = monthly
+		} else if resolveRouteDurationDays(r, sku) == 30 {
+			candidatePrice = computeEffectiveUpstreamPrice(r, sku, cfg)
+		}
+		if !candidatePrice.GreaterThan(decimal.Zero) {
+			continue
+		}
+		cand := base30dCandidate{
+			price:    candidatePrice,
+			isActive: r.RouteStatus == domain.RouteStatusActive,
+			priority: r.Priority,
+			routeID:  r.ID,
+		}
+		existing, exists := best[specKey]
+		if !exists ||
+			(cand.isActive && !existing.isActive) ||
+			(cand.isActive == existing.isActive && (cand.priority < existing.priority || (cand.priority == existing.priority && cand.routeID < existing.routeID))) {
+			best[specKey] = cand
+		}
 	}
-	switch m := raw.(type) {
-	case map[string]any:
-		return m
-	case jsonmap.JSON:
-		return map[string]any(m)
-	default:
-		return nil
+	out := make(map[string]decimal.Decimal, len(best))
+	for specKey, cand := range best {
+		out[specKey] = cand.price
 	}
+	return out
 }
 
-func computeEffectiveUpstreamPrice(route domain.SKURoute, sku productdomain.ProductSKU, cfg staticIPPricingConfig) decimal.Decimal {
-	if baseRaw, exists := route.ProviderSpecJSON["base_upstream_price"]; exists {
-		if baseMonthly, ok := parseDecimalAny(baseRaw); ok && baseMonthly.GreaterThan(decimal.Zero) {
-			monthly := baseMonthly
-			if cfg.BandwidthStepMbps > 0 && cfg.BandwidthStepUpstreamPrice.GreaterThan(decimal.Zero) {
-				bw, hasBW := readJSONInt(sku.SpecValuesJSON, "bandwidth_mbps")
-				if !hasBW {
-					bw, _ = readJSONInt(route.ProviderSpecJSON, "mbps", "bandwidth_mbps")
-				}
-				if bw > cfg.BaseBandwidthMbps {
-					steps := decimal.NewFromInt(int64(bw - cfg.BaseBandwidthMbps)).Div(decimal.NewFromInt(int64(cfg.BandwidthStepMbps)))
-					monthly = monthly.Add(steps.Mul(cfg.BandwidthStepUpstreamPrice))
-				}
-			}
-			days, hasDays := readJSONInt(sku.SpecValuesJSON, "duration_days")
-			if !hasDays || days <= 0 {
-				days, _ = readJSONInt(route.ProviderSpecJSON, "duration_days")
-			}
-			if days <= 0 {
-				days = 30
-			}
-			if mult, ok := cfg.DurationMultipliers[days]; ok && mult.GreaterThan(decimal.Zero) {
-				return monthly.Mul(mult).Round(roundScale)
-			}
-			if days != 30 {
-				return monthly.Mul(decimal.NewFromInt(int64(days)).Div(decimal.NewFromInt(30))).Round(roundScale)
-			}
-			return monthly.Round(roundScale)
+func computeMonthlyBaseUpstreamPrice(route domain.SKURoute, sku productdomain.ProductSKU, cfg staticippricing.Policy) (decimal.Decimal, bool) {
+	baseRaw, exists := route.ProviderSpecJSON["base_upstream_price"]
+	if !exists {
+		return decimal.Zero, false
+	}
+	baseMonthly, ok := parseDecimalAny(baseRaw)
+	if !ok || !baseMonthly.GreaterThan(decimal.Zero) {
+		return decimal.Zero, false
+	}
+	monthly := baseMonthly
+	if cfg.BandwidthStepMbps > 0 && cfg.BandwidthStepUpstreamPrice.GreaterThan(decimal.Zero) {
+		bw, hasBW := readJSONInt(sku.SpecValuesJSON, "bandwidth_mbps")
+		if !hasBW {
+			bw, _ = readJSONInt(route.ProviderSpecJSON, "mbps", "bandwidth_mbps")
 		}
+		if bw > cfg.BaseBandwidthMbps {
+			steps := decimal.NewFromInt(int64(bw - cfg.BaseBandwidthMbps)).Div(decimal.NewFromInt(int64(cfg.BandwidthStepMbps)))
+			monthly = monthly.Add(steps.Mul(cfg.BandwidthStepUpstreamPrice))
+		}
+	}
+	return monthly.Round(roundScale), true
+}
+
+func computeEffectiveUpstreamPrice(route domain.SKURoute, sku productdomain.ProductSKU, cfg staticippricing.Policy) decimal.Decimal {
+	if monthly, ok := computeMonthlyBaseUpstreamPrice(route, sku, cfg); ok {
+		days := resolveRouteDurationDays(route, sku)
+		if mult, exists := cfg.DurationMultipliers[days]; exists && mult.GreaterThan(decimal.Zero) {
+			return monthly.Mul(mult).Round(roundScale)
+		}
+		if days != 30 {
+			return monthly.Mul(decimal.NewFromInt(int64(days)).Div(decimal.NewFromInt(30))).Round(roundScale)
+		}
+		return monthly.Round(roundScale)
 	}
 	return route.UpstreamPrice.Decimal.Round(roundScale)
 }
@@ -716,7 +797,7 @@ func computeRenewPlanUpstreamPrice(
 	plan RenewPlanSnapshot,
 	primarySKU productdomain.ProductSKU,
 	primaryUpstream decimal.Decimal,
-	cfg staticIPPricingConfig,
+	cfg staticippricing.Policy,
 ) decimal.Decimal {
 	if plan.UpstreamPrice.Decimal.GreaterThan(decimal.Zero) {
 		return plan.UpstreamPrice.Decimal.Round(roundScale)
@@ -740,13 +821,22 @@ func computeRenewPlanUpstreamPrice(
 }
 
 func computeMargin(
-	retailPrice, localCost, minMarginPercent decimal.Decimal,
-) (marginAmount decimal.Decimal, marginPercent decimal.Decimal, negativeMargin bool, marginWarning bool) {
+	retailPrice, localCost decimal.Decimal,
+	durationDays int,
+	minMarginPercent, minProfitPer30d decimal.Decimal,
+) (marginAmount decimal.Decimal, marginPercent decimal.Decimal, profitPer30d decimal.Decimal, negativeMargin bool, marginWarning bool) {
+	effectiveDays := durationDays
+	if effectiveDays <= 0 {
+		effectiveDays = 30
+	}
 	marginAmount = retailPrice.Sub(localCost).Round(roundScale)
 	if retailPrice.GreaterThan(decimal.Zero) {
 		marginPercent = marginAmount.Div(retailPrice).Mul(hundred).Round(roundScale)
 	}
+	profitPer30d = marginAmount.Mul(decimal.NewFromInt(30)).Div(decimal.NewFromInt(int64(effectiveDays))).Round(roundScale)
 	negativeMargin = localCost.GreaterThan(decimal.Zero) && localCost.GreaterThan(retailPrice)
-	marginWarning = negativeMargin || (minMarginPercent.GreaterThan(decimal.Zero) && marginPercent.LessThan(minMarginPercent))
-	return marginAmount, marginPercent, negativeMargin, marginWarning
+	marginWarning = negativeMargin ||
+		(minMarginPercent.GreaterThan(decimal.Zero) && marginPercent.LessThan(minMarginPercent)) ||
+		(minProfitPer30d.GreaterThan(decimal.Zero) && profitPer30d.LessThan(minProfitPer30d))
+	return marginAmount, marginPercent, profitPer30d, negativeMargin, marginWarning
 }

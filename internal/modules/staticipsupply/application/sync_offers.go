@@ -14,6 +14,7 @@ import (
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/shared/staticippricing"
 	"github.com/dujiao-next/internal/upstream"
 	"github.com/shopspring/decimal"
 )
@@ -81,12 +82,15 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 		pricingMode = domain.PricingModeAuto
 	}
 
+	policy := staticippricing.ParseExtraConfig(conn.ExtraConfig)
 	result := &contract.SyncOffersResult{
 		ConnectionID: input.ConnectionID,
 		TotalOffers:  len(rawOffers),
 	}
 	prepared := make([]preparedOfferSync, 0, len(rawOffers))
 	seen := make(map[string]struct{}, len(rawOffers))
+	explicitBase30d := make(map[string]decimal.Decimal)
+	fallbackBase30d := make(map[string]decimal.Decimal)
 	for _, offer := range rawOffers {
 		line, matched := matchOfferProductLine(lines, offer)
 		if !matched {
@@ -116,14 +120,24 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 		}
 		seen[dedupKey] = struct{}{}
 
-		upstreamPrice := resolveOfferUpstreamPrice(offer, conn.ExtraConfig)
+		upstreamPrice := resolveOfferUpstreamPrice(offer, policy)
+		if offer.Package.DurationDays == 30 && upstreamPrice.GreaterThan(decimal.Zero) {
+			if _, exists := explicitBase30d[renewSpecKey]; !exists {
+				explicitBase30d[renewSpecKey] = upstreamPrice
+			}
+		} else if !strings.EqualFold(strings.TrimSpace(offer.QuoteBasis), "package") {
+			if base, parseErr := decimal.NewFromString(strings.TrimSpace(offer.Product.Price)); parseErr == nil && base.GreaterThan(decimal.Zero) {
+				if _, exists := fallbackBase30d[renewSpecKey]; !exists {
+					fallbackBase30d[renewSpecKey] = base.Round(roundScale)
+				}
+			}
+		}
+
 		upstreamCurrency := strings.ToUpper(strings.TrimSpace(offer.Product.Currency))
 		if upstreamCurrency == "" {
 			upstreamCurrency = "USD"
 		}
 		stockMode, stockStatus, stockQty := extractOfferStock(offer.Product.ProviderMeta)
-		localCost := ConvertCostPrice(upstreamPrice, conn.ExchangeRate)
-		localRetail := CalculateLocalPrice(upstreamPrice, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
 
 		prepared = append(prepared, preparedOfferSync{
 			line:             line,
@@ -143,9 +157,24 @@ func (s *Service) SyncOffers(ctx context.Context, input contract.SyncOffersInput
 			stockMode:        stockMode,
 			stockStatus:      stockStatus,
 			stockQuantity:    stockQty,
-			localCost:        localCost,
-			localRetail:      localRetail,
 		})
+	}
+	for i := range prepared {
+		base30d := explicitBase30d[prepared[i].renewSpecKey]
+		if !base30d.GreaterThan(decimal.Zero) {
+			base30d = fallbackBase30d[prepared[i].renewSpecKey]
+		}
+		priced := staticippricing.CalculateRetailPrice(staticippricing.PriceInput{
+			UpstreamPrice:        prepared[i].upstreamPrice,
+			Base30dUpstreamPrice: base30d,
+			ExchangeRate:         conn.ExchangeRate,
+			MarkupPercent:        conn.PriceMarkupPercent,
+			RoundingMode:         conn.PriceRoundingMode,
+			DurationDays:         prepared[i].durationDays,
+			Policy:               policy,
+		})
+		prepared[i].localCost = priced.LocalCost
+		prepared[i].localRetail = priced.FinalPrice
 	}
 	result.MatchedOffers = len(prepared)
 	if len(prepared) == 0 {
@@ -573,7 +602,7 @@ func buildProviderSpec(offer upstream.StaticProxyOffer, countryCode, cityCode st
 	return spec
 }
 
-func resolveOfferUpstreamPrice(offer upstream.StaticProxyOffer, extraConfig jsonmap.JSON) decimal.Decimal {
+func resolveOfferUpstreamPrice(offer upstream.StaticProxyOffer, policy staticippricing.Policy) decimal.Decimal {
 	base, err := decimal.NewFromString(strings.TrimSpace(offer.Product.Price))
 	if err != nil || base.LessThanOrEqual(decimal.Zero) {
 		return decimal.Zero
@@ -585,14 +614,8 @@ func resolveOfferUpstreamPrice(offer upstream.StaticProxyOffer, extraConfig json
 		return base.Round(roundScale)
 	}
 	multiplier := decimal.NewFromInt(int64(offer.Package.DurationDays)).Div(decimal.NewFromInt(30))
-	if pricingCfg, ok := extraConfig["static_ip_pricing"].(map[string]any); ok {
-		if mults, ok := pricingCfg["duration_multipliers"].(map[string]any); ok {
-			if rawVal, exists := mults[strconv.Itoa(offer.Package.DurationDays)]; exists {
-				if parsed, ok := parseDecimalAny(rawVal); ok && parsed.GreaterThan(decimal.Zero) {
-					multiplier = parsed
-				}
-			}
-		}
+	if mult, exists := policy.DurationMultipliers[offer.Package.DurationDays]; exists && mult.GreaterThan(decimal.Zero) {
+		multiplier = mult
 	}
 	return base.Mul(multiplier).Round(roundScale)
 }

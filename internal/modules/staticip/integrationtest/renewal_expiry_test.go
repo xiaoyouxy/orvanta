@@ -3012,9 +3012,15 @@ func TestBuildMigratedSpecKeyAndDualProducerPricingConfig(t *testing.T) {
 				"bandwidth_step_mbps":           5,
 				"bandwidth_step_upstream_price": 2.5,
 				"min_margin_percent":            15.5,
+				"min_profit_per_30d":            20,
 				"duration_multipliers": map[string]any{
 					"30": 1.0,
 					"90": 2.7,
+				},
+				"duration_discounts": map[string]any{
+					"60":  95,
+					"180": 90,
+					"360": 85,
 				},
 			},
 		},
@@ -3057,9 +3063,17 @@ func TestBuildMigratedSpecKeyAndDualProducerPricingConfig(t *testing.T) {
 		if !cfg.MinMarginPercent.Equal(decimal.RequireFromString("15.5")) {
 			t.Fatalf("%s MinMarginPercent = %s, want 15.5", label, cfg.MinMarginPercent)
 		}
+		if !cfg.MinProfitPer30d.Equal(decimal.RequireFromString("20")) {
+			t.Fatalf("%s MinProfitPer30d = %s, want 20", label, cfg.MinProfitPer30d)
+		}
 		if !cfg.DurationMultipliers[30].Equal(decimal.RequireFromString("1")) ||
 			!cfg.DurationMultipliers[90].Equal(decimal.RequireFromString("2.7")) {
 			t.Fatalf("%s DurationMultipliers = %+v, want {30:1, 90:2.7}", label, cfg.DurationMultipliers)
+		}
+		if !cfg.DurationDiscounts[60].Equal(decimal.RequireFromString("95")) ||
+			!cfg.DurationDiscounts[180].Equal(decimal.RequireFromString("90")) ||
+			!cfg.DurationDiscounts[360].Equal(decimal.RequireFromString("85")) {
+			t.Fatalf("%s DurationDiscounts = %+v, want {60:95, 180:90, 360:85}", label, cfg.DurationDiscounts)
 		}
 	}
 

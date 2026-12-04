@@ -330,18 +330,20 @@ type PublicCity struct {
 
 // PublicSKUOption is a storefront-safe buyable leaf SKU; it never exposes provider identity or cost.
 type PublicSKUOption struct {
-	LocalProductID  uint                `json:"local_product_id"`
-	LocalSKUID      uint                `json:"local_sku_id"`
-	SKUCode         string              `json:"sku_code"`
-	BandwidthMbps   int                 `json:"bandwidth_mbps"`
-	DurationDays    int                 `json:"duration_days"`
-	UnitPrice       money.Amount        `json:"unit_price"`
-	OriginalPrice   *money.Amount       `json:"original_price,omitempty"`
-	MemberPrice     *money.Amount       `json:"member_price,omitempty"`
-	MonthlyAvgPrice money.Amount        `json:"monthly_avg_price"`
-	Available       bool                `json:"available"`
-	StockStatus     string              `json:"stock_status"`
-	WholesaleTiers  []WholesaleTierView `json:"wholesale_tiers,omitempty"`
+	LocalProductID         uint                `json:"local_product_id"`
+	LocalSKUID             uint                `json:"local_sku_id"`
+	SKUCode                string              `json:"sku_code"`
+	BandwidthMbps          int                 `json:"bandwidth_mbps"`
+	DurationDays           int                 `json:"duration_days"`
+	UnitPrice              money.Amount        `json:"unit_price"`
+	OriginalPrice          *money.Amount       `json:"original_price,omitempty"`
+	MemberPrice            *money.Amount       `json:"member_price,omitempty"`
+	MonthlyAvgPrice        money.Amount        `json:"monthly_avg_price"`
+	DurationReferencePrice *money.Amount       `json:"duration_reference_price,omitempty"`
+	DurationDiscountRate   *decimal.Decimal    `json:"duration_discount_rate,omitempty"`
+	Available              bool                `json:"available"`
+	StockStatus            string              `json:"stock_status"`
+	WholesaleTiers         []WholesaleTierView `json:"wholesale_tiers,omitempty"`
 }
 
 // WholesaleTierView describes a single wholesale quantity price break for a SKU.

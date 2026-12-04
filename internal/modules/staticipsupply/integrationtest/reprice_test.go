@@ -1092,3 +1092,433 @@ func BenchmarkStaticIPSupplyReprice560SKUs(b *testing.B) {
 		}
 	}
 }
+
+func TestStaticIPSupplySyncOffersScheme1BAndRenewPlanPricing(t *testing.T) {
+	f := newRepriceFixture(t)
+	policyExtra := jsonmap.JSON{
+		"static_ip_pricing": map[string]any{
+			"min_profit_per_30d": 20,
+			"duration_discounts": map[string]any{
+				"60":  95,
+				"180": 90,
+				"360": 85,
+			},
+		},
+	}
+
+	connCatalog := f.seedConnection(t, "CatalogScheme1B", constants.ConnectionProtocolIPDeep, 7.0, 50, true)
+	f.updateConnPricing(connCatalog, 7.0, 50, "none", policyExtra)
+
+	connPackage := f.seedConnection(t, "PackageScheme1B", constants.ConnectionProtocolIPDeep, 7.0, 50, true)
+	f.updateConnPricing(connPackage, 7.0, 50, "none", policyExtra)
+
+	lineCatalog, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_1b_cat",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "目录定价线", "en-US": "Catalog 1B"},
+	})
+	if err != nil {
+		t.Fatalf("create catalog line: %v", err)
+	}
+	linePackage, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "dc_1b_pkg",
+		ProxyCategory: "datacenter",
+		Name:          jsonmap.JSON{"zh-CN": "套餐定价线", "en-US": "Package 1B"},
+	})
+	if err != nil {
+		t.Fatalf("create package line: %v", err)
+	}
+
+	f.gateway.offers[connCatalog] = []upstream.StaticProxyOffer{
+		{
+			Product:    upstream.StaticProxyProduct{ID: "c30", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LAX", Price: "3.00", Currency: "USD"},
+			Package:    upstream.StaticProxyPackage{ID: "p30", Name: "30d", Type: "staticResidential", DurationDays: 30},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+		{
+			Product:    upstream.StaticProxyProduct{ID: "c60", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LAX", Price: "3.00", Currency: "USD"},
+			Package:    upstream.StaticProxyPackage{ID: "p60", Name: "60d", Type: "staticResidential", DurationDays: 60},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+		{
+			Product:    upstream.StaticProxyProduct{ID: "c180", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LAX", Price: "3.00", Currency: "USD"},
+			Package:    upstream.StaticProxyPackage{ID: "p180", Name: "180d", Type: "staticResidential", DurationDays: 180},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+		{
+			Product:    upstream.StaticProxyProduct{ID: "c360", ProxyType: "staticResidential", AreaCode: "NA", CountryCode: "US", CityCode: "LAX", Price: "3.00", Currency: "USD"},
+			Package:    upstream.StaticProxyPackage{ID: "p360", Name: "360d", Type: "staticResidential", DurationDays: 360},
+			Mbps:       10,
+			QuoteBasis: "catalog",
+		},
+	}
+
+	f.gateway.offers[connPackage] = []upstream.StaticProxyOffer{
+		{
+			Product:    upstream.StaticProxyProduct{ID: "k30", ProxyType: "staticDatacenter", AreaCode: "NA", CountryCode: "US", CityCode: "NYC", Price: "3.00", Currency: "USD"},
+			Package:    upstream.StaticProxyPackage{ID: "k30", Name: "30d", Type: "staticDatacenter", DurationDays: 30},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+		{
+			Product:    upstream.StaticProxyProduct{ID: "k60", ProxyType: "staticDatacenter", AreaCode: "NA", CountryCode: "US", CityCode: "NYC", Price: "5.70", Currency: "USD"},
+			Package:    upstream.StaticProxyPackage{ID: "k60", Name: "60d", Type: "staticDatacenter", DurationDays: 60},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+		{
+			Product:    upstream.StaticProxyProduct{ID: "k180", ProxyType: "staticDatacenter", AreaCode: "NA", CountryCode: "US", CityCode: "NYC", Price: "16.20", Currency: "USD"},
+			Package:    upstream.StaticProxyPackage{ID: "k180", Name: "180d", Type: "staticDatacenter", DurationDays: 180},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+		{
+			Product:    upstream.StaticProxyProduct{ID: "k360", ProxyType: "staticDatacenter", AreaCode: "NA", CountryCode: "US", CityCode: "NYC", Price: "29.88", Currency: "USD"},
+			Package:    upstream.StaticProxyPackage{ID: "k360", Name: "360d", Type: "staticDatacenter", DurationDays: 360},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+	}
+
+	if _, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{
+		ConnectionID:  connCatalog,
+		ProductLineID: lineCatalog.ID,
+	}); err != nil {
+		t.Fatalf("sync catalog offers: %v", err)
+	}
+	if _, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{
+		ConnectionID:  connPackage,
+		ProductLineID: linePackage.ID,
+	}); err != nil {
+		t.Fatalf("sync package offers: %v", err)
+	}
+
+	wantRetailByDays := map[int]string{
+		30:  "41.00",
+		60:  "77.90",
+		180: "221.40",
+		360: "418.20",
+	}
+	wantCatalogCostByDays := map[int]string{
+		30:  "21.00",
+		60:  "42.00",
+		180: "126.00",
+		360: "252.00",
+	}
+	wantPackageCostByDays := map[int]string{
+		30:  "21.00",
+		60:  "39.90",
+		180: "113.40",
+		360: "209.16",
+	}
+
+	assertLinePricing := func(label string, productID uint, city string, wantCosts map[int]string) {
+		t.Helper()
+		for days, wantRetail := range wantRetailByDays {
+			skuCode := staticipsupplydomain.BuildSKUCode("US", city, 10, days)
+			sku, err := f.store.GetSKUByProductAndCode(productID, skuCode)
+			if err != nil || sku == nil {
+				t.Fatalf("%s missing sku %s: err=%v", label, skuCode, err)
+			}
+			if sku.PriceAmount.String() != wantRetail {
+				t.Fatalf("%s sku %s price = %s, want %s", label, skuCode, sku.PriceAmount.String(), wantRetail)
+			}
+			if sku.CostPriceAmount.String() != wantCosts[days] {
+				t.Fatalf("%s sku %s cost = %s, want %s", label, skuCode, sku.CostPriceAmount.String(), wantCosts[days])
+			}
+		}
+	}
+
+	assertLinePricing("catalog", lineCatalog.LocalProductID, "LAX", wantCatalogCostByDays)
+	assertLinePricing("package-no-double-discount", linePackage.LocalProductID, "NYC", wantPackageCostByDays)
+
+	pkgPlans, err := f.store.ListSupplyRenewPlansByConnectionID(connPackage)
+	if err != nil || len(pkgPlans) != 4 {
+		t.Fatalf("expected 4 package renew plans, got len=%d err=%v", len(pkgPlans), err)
+	}
+	for _, p := range pkgPlans {
+		if p.PriceAmount.String() != wantRetailByDays[p.DurationDays] {
+			t.Fatalf("package renew plan %dd price = %s, want %s", p.DurationDays, p.PriceAmount.String(), wantRetailByDays[p.DurationDays])
+		}
+	}
+
+	specManual := "dc_1b_pkg:US:SJC:10m"
+	up30 := decimal.RequireFromString("3.00")
+	up360 := decimal.RequireFromString("29.88")
+	up180 := decimal.RequireFromString("16.20")
+	autoTrue := true
+	p30, err := f.svc.CreateSupplyRenewPlan(staticipsupplycontract.CreateSupplyRenewPlanInput{
+		ConnectionID:   connPackage,
+		ProductLineID:  linePackage.ID,
+		SpecKey:        specManual,
+		ProviderPlanID: "m30",
+		DurationDays:   30,
+		UpstreamPrice:  &up30,
+		AutoPricing:    &autoTrue,
+	})
+	if err != nil {
+		t.Fatalf("CreateSupplyRenewPlan 30d: %v", err)
+	}
+	if p30.PriceAmount.String() != "41.00" {
+		t.Fatalf("manual 30d renew plan price = %s, want 41.00", p30.PriceAmount.String())
+	}
+	p360, err := f.svc.CreateSupplyRenewPlan(staticipsupplycontract.CreateSupplyRenewPlanInput{
+		ConnectionID:   connPackage,
+		ProductLineID:  linePackage.ID,
+		SpecKey:        specManual,
+		ProviderPlanID: "m360",
+		DurationDays:   360,
+		UpstreamPrice:  &up360,
+		AutoPricing:    &autoTrue,
+	})
+	if err != nil {
+		t.Fatalf("CreateSupplyRenewPlan 360d: %v", err)
+	}
+	if p360.PriceAmount.String() != "418.20" {
+		t.Fatalf("manual 360d renew plan price = %s, want 418.20 (no double discount)", p360.PriceAmount.String())
+	}
+	days180 := 180
+	updatedPlan, err := f.svc.UpdateSupplyRenewPlan(staticipsupplycontract.UpdateSupplyRenewPlanInput{
+		ID:            p360.ID,
+		DurationDays:  &days180,
+		UpstreamPrice: &up180,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSupplyRenewPlan to 180d: %v", err)
+	}
+	if updatedPlan.PriceAmount.String() != "221.40" {
+		t.Fatalf("updated 180d renew plan price = %s, want 221.40", updatedPlan.PriceAmount.String())
+	}
+}
+
+func TestStaticIPRepriceScheme1BAndMinProfitPer30dWarning(t *testing.T) {
+	f := newRepriceFixture(t)
+	connA := f.seedConnection(t, "Scheme1BPrimary", constants.ConnectionProtocolIPDeep, 7.0, 50, true)
+	connB := f.seedConnection(t, "Scheme1BBackup", "mock_provider", 7.0, 50, true)
+
+	line, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_reprice_1b",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "方案1B重算线", "en-US": "Scheme 1B Reprice"},
+	})
+	if err != nil {
+		t.Fatalf("create product line: %v", err)
+	}
+
+	sku30 := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "US-LAX-10M-30D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code": "US", "city_code": "LAX", "bandwidth_mbps": 10, "duration_days": 30,
+			"renew_spec_key": "res_reprice_1b:US:LAX:10m", "pricing_mode": "auto",
+		},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("31.50")),
+		CostPriceAmount: money.FromDecimal(decimal.RequireFromString("21.00")),
+		IsActive:        true,
+	}
+	sku360 := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "US-LAX-10M-360D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code": "US", "city_code": "LAX", "bandwidth_mbps": 10, "duration_days": 360,
+			"renew_spec_key": "res_reprice_1b:US:LAX:10m", "pricing_mode": "auto",
+		},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("313.74")),
+		CostPriceAmount: money.FromDecimal(decimal.RequireFromString("209.16")),
+		IsActive:        true,
+	}
+	skuFixed := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "US-NYC-10M-30D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code": "US", "city_code": "NYC", "bandwidth_mbps": 10, "duration_days": 30,
+			"renew_spec_key": "res_reprice_1b:US:NYC:10m", "pricing_mode": "fixed",
+		},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("35.00")),
+		CostPriceAmount: money.FromDecimal(decimal.RequireFromString("21.00")),
+		IsActive:        true,
+	}
+	skuNegBackup := &productdomain.ProductSKU{
+		ProductID: line.LocalProductID,
+		SKUCode:   "US-SEA-10M-30D",
+		SpecValuesJSON: jsonmap.JSON{
+			"country_code": "US", "city_code": "SEA", "bandwidth_mbps": 10, "duration_days": 30,
+			"renew_spec_key": "res_reprice_1b:US:SEA:10m", "pricing_mode": "auto",
+		},
+		PriceAmount:     money.FromDecimal(decimal.RequireFromString("41.00")),
+		CostPriceAmount: money.FromDecimal(decimal.RequireFromString("21.00")),
+		IsActive:        true,
+	}
+	for _, s := range []*productdomain.ProductSKU{sku30, sku360, skuFixed, skuNegBackup} {
+		if err := f.db.Create(s).Error; err != nil {
+			t.Fatalf("create sku %s: %v", s.SKUCode, err)
+		}
+	}
+
+	p10, p20 := 10, 20
+	up3 := decimal.RequireFromString("3.00")
+	up2988 := decimal.RequireFromString("29.88")
+	up4 := decimal.RequireFromString("4.00")
+	up65 := decimal.RequireFromString("6.50")
+
+	mustUpsert := func(in staticipsupplycontract.UpsertRouteInput) *staticipsupplydomain.SKURoute {
+		t.Helper()
+		r, err := f.svc.UpsertRoute(in)
+		if err != nil {
+			t.Fatalf("upsert route %s: %v", in.ProviderOfferKey, err)
+		}
+		return r
+	}
+	mustUpsert(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID: sku30.ID, ConnectionID: connA, ProviderOfferKey: "a:lax:30",
+		RenewSpecKey: "res_reprice_1b:US:LAX:10m", ProviderSpec: jsonmap.JSON{"setmeal_id": "30"}, UpstreamPrice: &up3, Priority: &p10,
+	})
+	mustUpsert(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID: sku360.ID, ConnectionID: connA, ProviderOfferKey: "a:lax:360",
+		RenewSpecKey: "res_reprice_1b:US:LAX:10m", ProviderSpec: jsonmap.JSON{"setmeal_id": "360"}, UpstreamPrice: &up2988, Priority: &p10,
+	})
+	mustUpsert(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID: skuFixed.ID, ConnectionID: connA, ProviderOfferKey: "a:nyc:30",
+		RenewSpecKey: "res_reprice_1b:US:NYC:10m", ProviderSpec: jsonmap.JSON{"setmeal_id": "30"}, UpstreamPrice: &up3, Priority: &p10,
+	})
+	mustUpsert(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID: skuNegBackup.ID, ConnectionID: connA, ProviderOfferKey: "a:sea:30",
+		RenewSpecKey: "res_reprice_1b:US:SEA:10m", ProviderSpec: jsonmap.JSON{"setmeal_id": "30"}, UpstreamPrice: &up3, Priority: &p10,
+	})
+	routeBLowProfit := mustUpsert(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID: sku30.ID, ConnectionID: connB, ProviderOfferKey: "b:lax:30",
+		RenewSpecKey: "res_reprice_1b:US:LAX:10m", ProviderSpec: jsonmap.JSON{"setmeal_id": "30"}, UpstreamPrice: &up4, Priority: &p20,
+	})
+	routeBNegative := mustUpsert(staticipsupplycontract.UpsertRouteInput{
+		LocalSKUID: skuNegBackup.ID, ConnectionID: connB, ProviderOfferKey: "b:sea:30",
+		RenewSpecKey: "res_reprice_1b:US:SEA:10m", ProviderSpec: jsonmap.JSON{"setmeal_id": "30"}, UpstreamPrice: &up65, Priority: &p20,
+	})
+
+	plan30 := &staticipdomain.RenewPlan{
+		ConnectionID: connA, LocalProductID: line.LocalProductID, LocalSKUID: 0,
+		SpecKey: "res_reprice_1b:US:LAX:10m", ProviderPlanID: "30", Name: "30d", DurationDays: 30,
+		UpstreamPrice: money.FromDecimal(up3), PriceAmount: money.FromDecimal(decimal.RequireFromString("31.50")),
+		AutoPricing: true, IsActive: true,
+	}
+	plan360 := &staticipdomain.RenewPlan{
+		ConnectionID: connA, LocalProductID: line.LocalProductID, LocalSKUID: 0,
+		SpecKey: "res_reprice_1b:US:LAX:10m", ProviderPlanID: "360", Name: "360d", DurationDays: 360,
+		UpstreamPrice: money.FromDecimal(up2988), PriceAmount: money.FromDecimal(decimal.RequireFromString("313.74")),
+		AutoPricing: true, IsActive: true,
+	}
+	for _, p := range []*staticipdomain.RenewPlan{plan30, plan360} {
+		if err := f.db.Create(p).Error; err != nil {
+			t.Fatalf("create renew plan %s: %v", p.Name, err)
+		}
+	}
+
+	policyExtra := jsonmap.JSON{
+		"static_ip_pricing": map[string]any{
+			"min_profit_per_30d": 20,
+			"duration_discounts": map[string]any{
+				"60":  95,
+				"180": 90,
+				"360": 85,
+			},
+		},
+	}
+	f.updateConnPricing(connA, 7.0, 50, "none", policyExtra)
+	f.updateConnPricing(connB, 7.0, 50, "none", jsonmap.JSON{
+		"static_ip_pricing": map[string]any{
+			"min_profit_per_30d": 20,
+		},
+	})
+
+	previewA, err := f.svc.PreviewReprice(staticipsupplyapp.RepriceInput{ConnectionID: connA})
+	if err != nil {
+		t.Fatalf("preview reprice A: %v", err)
+	}
+	if !previewA.MinProfitPer30d.Equal(decimal.NewFromInt(20)) {
+		t.Fatalf("previewA.MinProfitPer30d = %s, want 20", previewA.MinProfitPer30d)
+	}
+	if len(previewA.DurationDiscounts) != 3 || !previewA.DurationDiscounts[360].Equal(decimal.NewFromInt(85)) {
+		t.Fatalf("unexpected previewA.DurationDiscounts: %+v", previewA.DurationDiscounts)
+	}
+
+	primaryBySKU := make(map[uint]staticipsupplyapp.RepricePrimaryItem, len(previewA.PrimaryItems))
+	for _, item := range previewA.PrimaryItems {
+		primaryBySKU[item.LocalSKUID] = item
+	}
+	item30 := primaryBySKU[sku30.ID]
+	if item30.NewLocalPrice.String() != "41.00" || item30.ProfitPer30d.String() != "20.00" || !item30.DiscountRate.Equal(decimal.NewFromInt(100)) || item30.MarginWarning {
+		t.Fatalf("unexpected 30d primary item: %+v", item30)
+	}
+	item360 := primaryBySKU[sku360.ID]
+	if item360.NewLocalPrice.String() != "418.20" || item360.ProfitPer30d.String() != "17.42" || !item360.DiscountRate.Equal(decimal.NewFromInt(85)) || !item360.MarginWarning {
+		t.Fatalf("unexpected 360d primary item: %+v", item360)
+	}
+	if len(item360.RenewPlans) != 1 || item360.RenewPlans[0].NewPrice.String() != "418.20" {
+		t.Fatalf("expected 360d renew plan repriced to 418.20, got %+v", item360.RenewPlans)
+	}
+
+	if len(previewA.BackupMarginItems) != 1 {
+		t.Fatalf("expected 1 fixed-price item for A, got %d", len(previewA.BackupMarginItems))
+	}
+	fixedAudit := previewA.BackupMarginItems[0]
+	if fixedAudit.ImpactType != staticipsupplyapp.RepriceImpactFixedPrice ||
+		fixedAudit.ProfitPer30d.String() != "14.00" ||
+		!fixedAudit.MarginWarning ||
+		fixedAudit.NegativeMargin ||
+		fixedAudit.WillPause {
+		t.Fatalf("unexpected fixed-price audit item: %+v", fixedAudit)
+	}
+
+	if _, err := f.svc.ApplyReprice(staticipsupplyapp.RepriceInput{ConnectionID: connA}); err != nil {
+		t.Fatalf("apply reprice A: %v", err)
+	}
+	reloaded360, _ := f.store.GetSKUByID(sku360.ID)
+	if reloaded360.PriceAmount.String() != "418.20" {
+		t.Fatalf("applied 360d SKU price = %s, want 418.20", reloaded360.PriceAmount.String())
+	}
+	var reloadedPlan360 staticipdomain.RenewPlan
+	if err := f.db.First(&reloadedPlan360, plan360.ID).Error; err != nil {
+		t.Fatalf("reload plan360: %v", err)
+	}
+	if reloadedPlan360.PriceAmount.String() != "418.20" {
+		t.Fatalf("applied 360d renew plan price = %s, want 418.20", reloadedPlan360.PriceAmount.String())
+	}
+
+	previewB, err := f.svc.PreviewReprice(staticipsupplyapp.RepriceInput{ConnectionID: connB})
+	if err != nil {
+		t.Fatalf("preview reprice B: %v", err)
+	}
+	if len(previewB.BackupMarginItems) != 2 {
+		t.Fatalf("expected 2 backup items for B, got %d", len(previewB.BackupMarginItems))
+	}
+	backupByRoute := make(map[uint]staticipsupplyapp.RepriceBackupMarginItem, 2)
+	for _, item := range previewB.BackupMarginItems {
+		backupByRoute[item.RouteID] = item
+	}
+	lowProfitItem := backupByRoute[routeBLowProfit.ID]
+	if lowProfitItem.ProfitPer30d.String() != "13.00" || !lowProfitItem.MarginWarning || lowProfitItem.NegativeMargin || lowProfitItem.WillPause {
+		t.Fatalf("low-profit backup route should warn without pausing, got %+v", lowProfitItem)
+	}
+	negItem := backupByRoute[routeBNegative.ID]
+	if negItem.ProfitPer30d.String() != "-4.50" || !negItem.MarginWarning || !negItem.NegativeMargin || !negItem.WillPause {
+		t.Fatalf("negative-margin backup route should pause, got %+v", negItem)
+	}
+
+	applyB, err := f.svc.ApplyReprice(staticipsupplyapp.RepriceInput{ConnectionID: connB})
+	if err != nil {
+		t.Fatalf("apply reprice B: %v", err)
+	}
+	if applyB.PausedRoutes != 1 || len(applyB.PausedRouteIDs) != 1 || applyB.PausedRouteIDs[0] != routeBNegative.ID {
+		t.Fatalf("expected only negative-margin route paused, got %+v", applyB)
+	}
+	reloadedLowProfit, _ := f.store.GetRouteByID(routeBLowProfit.ID)
+	reloadedNeg, _ := f.store.GetRouteByID(routeBNegative.ID)
+	if reloadedLowProfit.RouteStatus != staticipsupplydomain.RouteStatusActive {
+		t.Fatalf("low-profit route must stay active, got %s", reloadedLowProfit.RouteStatus)
+	}
+	if reloadedNeg.RouteStatus != staticipsupplydomain.RouteStatusPaused {
+		t.Fatalf("negative-margin route must be paused, got %s", reloadedNeg.RouteStatus)
+	}
+}

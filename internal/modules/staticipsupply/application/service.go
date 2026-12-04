@@ -11,12 +11,12 @@ import (
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/shared/staticippricing"
 	"github.com/shopspring/decimal"
 )
 
 var (
 	hundred    = decimal.NewFromInt(100)
-	pointOne   = decimal.NewFromFloat(0.1)
 	roundScale = int32(2)
 )
 
@@ -201,12 +201,15 @@ func (s *Service) CreateSupplyRenewPlan(input contract.CreateSupplyRenewPlanInpu
 	}
 
 	var priceAmount decimal.Decimal
+	autoComputePrice := false
 	if input.PriceAmount != nil {
 		priceAmount = input.PriceAmount.Round(roundScale)
+		if !priceAmount.GreaterThan(decimal.Zero) {
+			return nil, fmt.Errorf("%w: price_amount must be positive", contract.ErrInvalidInput)
+		}
 	} else if autoPricing && conn != nil && upstreamPrice.GreaterThan(decimal.Zero) {
-		priceAmount = CalculateLocalPrice(upstreamPrice, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
-	}
-	if !priceAmount.GreaterThan(decimal.Zero) {
+		autoComputePrice = true
+	} else {
 		return nil, fmt.Errorf("%w: price_amount must be positive", contract.ErrInvalidInput)
 	}
 
@@ -249,6 +252,26 @@ func (s *Service) CreateSupplyRenewPlan(input contract.CreateSupplyRenewPlanInpu
 		}
 		if existing != nil {
 			return fmt.Errorf("%w: renew plan already exists for (%d, %s, %d)", contract.ErrInvalidInput, input.ConnectionID, specKey, input.DurationDays)
+		}
+		if autoComputePrice {
+			policy := staticippricing.ParseExtraConfig(conn.ExtraConfig)
+			base30d, baseErr := resolveBase30dUpstreamPrice(tx, input.ConnectionID, specKey, input.DurationDays, policy)
+			if baseErr != nil {
+				return baseErr
+			}
+			priced := staticippricing.CalculateRetailPrice(staticippricing.PriceInput{
+				UpstreamPrice:        upstreamPrice,
+				Base30dUpstreamPrice: base30d,
+				ExchangeRate:         conn.ExchangeRate,
+				MarkupPercent:        conn.PriceMarkupPercent,
+				RoundingMode:         conn.PriceRoundingMode,
+				DurationDays:         input.DurationDays,
+				Policy:               policy,
+			})
+			if !priced.FinalPrice.GreaterThan(decimal.Zero) {
+				return fmt.Errorf("%w: price_amount must be positive", contract.ErrInvalidInput)
+			}
+			plan.PriceAmount = money.FromDecimal(priced.FinalPrice)
 		}
 		return tx.CreateSupplyRenewPlan(plan)
 	}); err != nil {
@@ -354,10 +377,23 @@ func (s *Service) UpdateSupplyRenewPlan(input contract.UpdateSupplyRenewPlanInpu
 		}
 		if input.PriceAmount != nil {
 			plan.PriceAmount = money.FromDecimal(input.PriceAmount.Round(roundScale))
-		} else if plan.AutoPricing && conn != nil && plan.UpstreamPrice.Decimal.GreaterThan(decimal.Zero) && (input.UpstreamPrice != nil || (input.AutoPricing != nil && *input.AutoPricing)) {
-			recomputed := CalculateLocalPrice(plan.UpstreamPrice.Decimal, conn.ExchangeRate, conn.PriceMarkupPercent, conn.PriceRoundingMode)
-			if recomputed.GreaterThan(decimal.Zero) {
-				plan.PriceAmount = money.FromDecimal(recomputed)
+		} else if plan.AutoPricing && conn != nil && plan.UpstreamPrice.Decimal.GreaterThan(decimal.Zero) && (input.UpstreamPrice != nil || input.DurationDays != nil || (input.AutoPricing != nil && *input.AutoPricing)) {
+			policy := staticippricing.ParseExtraConfig(conn.ExtraConfig)
+			base30d, baseErr := resolveBase30dUpstreamPrice(tx, plan.ConnectionID, plan.SpecKey, plan.DurationDays, policy)
+			if baseErr != nil {
+				return baseErr
+			}
+			priced := staticippricing.CalculateRetailPrice(staticippricing.PriceInput{
+				UpstreamPrice:        plan.UpstreamPrice.Decimal,
+				Base30dUpstreamPrice: base30d,
+				ExchangeRate:         conn.ExchangeRate,
+				MarkupPercent:        conn.PriceMarkupPercent,
+				RoundingMode:         conn.PriceRoundingMode,
+				DurationDays:         plan.DurationDays,
+				Policy:               policy,
+			})
+			if priced.FinalPrice.GreaterThan(decimal.Zero) {
+				plan.PriceAmount = money.FromDecimal(priced.FinalPrice)
 			}
 		}
 		if !plan.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
@@ -440,43 +476,37 @@ func (s *Service) enrichSupplyRenewPlanViews(plans []contract.SupplyRenewPlan) (
 	return views, nil
 }
 
+func resolveBase30dUpstreamPrice(
+	repo contract.Repository,
+	connectionID uint,
+	specKey string,
+	durationDays int,
+	policy staticippricing.Policy,
+) (decimal.Decimal, error) {
+	if durationDays == 30 {
+		return decimal.Zero, nil
+	}
+	if _, hasDiscount := policy.DurationDiscount(durationDays); !hasDiscount {
+		return decimal.Zero, nil
+	}
+	basePlan, err := repo.GetSupplyRenewPlanByKey(connectionID, specKey, 30)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if basePlan != nil && basePlan.UpstreamPrice.Decimal.GreaterThan(decimal.Zero) {
+		return basePlan.UpstreamPrice.Decimal, nil
+	}
+	return decimal.Zero, nil
+}
+
 // ConvertCostPrice converts upstream price into local currency cost without markup.
 func ConvertCostPrice(upstreamPrice, exchangeRate decimal.Decimal) decimal.Decimal {
-	if exchangeRate.LessThanOrEqual(decimal.Zero) {
-		exchangeRate = decimal.NewFromInt(1)
-	}
-	return upstreamPrice.Mul(exchangeRate).Round(roundScale)
+	return staticippricing.ConvertCostPrice(upstreamPrice, exchangeRate)
 }
 
 // CalculateLocalPrice converts upstream price by exchange rate, then applies markup percent and rounding mode.
 func CalculateLocalPrice(upstreamPrice, exchangeRate, markupPercent decimal.Decimal, roundingMode string) decimal.Decimal {
-	if exchangeRate.LessThanOrEqual(decimal.Zero) {
-		exchangeRate = decimal.NewFromInt(1)
-	}
-	basePrice := upstreamPrice.Mul(exchangeRate)
-	if markupPercent.IsZero() {
-		return basePrice.Round(roundScale)
-	}
-	multiplier := decimal.NewFromInt(1).Add(markupPercent.Div(hundred))
-	result := basePrice.Mul(multiplier)
-	if result.IsNegative() {
-		return decimal.Zero
-	}
-	switch strings.TrimSpace(roundingMode) {
-	case "ceil_int":
-		if result.Equal(result.Floor()) {
-			return result
-		}
-		return result.Ceil()
-	case "ceil_tenth":
-		scaled := result.Div(pointOne)
-		if scaled.Equal(scaled.Floor()) {
-			return result.Round(1)
-		}
-		return scaled.Ceil().Mul(pointOne)
-	default:
-		return result.Round(roundScale)
-	}
+	return staticippricing.CalculateLocalPrice(upstreamPrice, exchangeRate, markupPercent, roundingMode)
 }
 
 func cloneJSONMap(src jsonmap.JSON) jsonmap.JSON {

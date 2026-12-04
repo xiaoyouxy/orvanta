@@ -278,6 +278,7 @@ func TestSiteConnectionServiceValidatesStaticIPPricingExtraConfig(t *testing.T) 
 		"language": "en",
 		"static_ip_pricing": map[string]any{
 			"min_margin_percent":            15.5,
+			"min_profit_per_30d":            20.5,
 			"base_bandwidth_mbps":           10,
 			"bandwidth_step_mbps":           5,
 			"bandwidth_step_upstream_price": 2.5,
@@ -285,6 +286,13 @@ func TestSiteConnectionServiceValidatesStaticIPPricingExtraConfig(t *testing.T) 
 				"30":  1,
 				"90":  2.85,
 				"180": "5.4",
+			},
+			"duration_discounts": map[string]any{
+				"30":  100,
+				"60":  95,
+				"180": 90,
+				"360": 85,
+				"365": 85,
 			},
 		},
 	}
@@ -312,10 +320,12 @@ func TestSiteConnectionServiceValidatesStaticIPPricingExtraConfig(t *testing.T) 
 		zeroPricing := jsonmap.JSON{
 			"static_ip_pricing": map[string]any{
 				"min_margin_percent":            0,
+				"min_profit_per_30d":            0,
 				"base_bandwidth_mbps":           10,
 				"bandwidth_step_mbps":           0,
 				"bandwidth_step_upstream_price": 0,
 				"duration_multipliers":          map[string]any{},
+				"duration_discounts":            map[string]any{},
 			},
 		}
 		if _, err := svc.Create(siteconnectionapp.CreateInput{
@@ -430,6 +440,88 @@ func TestSiteConnectionServiceValidatesStaticIPPricingExtraConfig(t *testing.T) 
 			extraConfig: jsonmap.JSON{
 				"static_ip_pricing": map[string]any{
 					"duration_multipliers": map[string]any{"90": -2.5},
+				},
+			},
+		},
+		{
+			name: "negative min_profit_per_30d",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"min_profit_per_30d": -1},
+			},
+		},
+		{
+			name: "non-numeric min_profit_per_30d",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"min_profit_per_30d": "invalid"},
+			},
+		},
+		{
+			name: "duration_discounts not an object",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{"duration_discounts": []int{95, 90}},
+			},
+		},
+		{
+			name: "duration_discounts zero value",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_discounts": map[string]any{"60": 0},
+				},
+			},
+		},
+		{
+			name: "duration_discounts negative value",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_discounts": map[string]any{"60": -5},
+				},
+			},
+		},
+		{
+			name: "duration_discounts above 100",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_discounts": map[string]any{"60": 100.01},
+				},
+			},
+		},
+		{
+			name: "duration_discounts non-numeric value",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_discounts": map[string]any{"60": "bad"},
+				},
+			},
+		},
+		{
+			name: "duration_discounts non-canonical key",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_discounts": map[string]any{"060": 95},
+				},
+			},
+		},
+		{
+			name: "duration_discounts zero key",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_discounts": map[string]any{"0": 95},
+				},
+			},
+		},
+		{
+			name: "duration_discounts negative key",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_discounts": map[string]any{"-60": 95},
+				},
+			},
+		},
+		{
+			name: "duration_discounts non-integer key",
+			extraConfig: jsonmap.JSON{
+				"static_ip_pricing": map[string]any{
+					"duration_discounts": map[string]any{"abc": 95},
 				},
 			},
 		},

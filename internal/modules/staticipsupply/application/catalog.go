@@ -276,6 +276,7 @@ func (s *Service) aggregateLineCountries(
 				}
 				return cityB.skus[i].LocalSKUID < cityB.skus[j].LocalSKUID
 			})
+			applyCityDurationDiscounts(cityB.skus)
 			cityAvailable := false
 			cityStockStatus := domain.StockStatusOutOfStock
 			var cityMinAvail, cityMinAll *decimal.Decimal
@@ -339,6 +340,51 @@ func (s *Service) aggregateLineCountries(
 		return countries[i].Code < countries[j].Code
 	})
 	return countries
+}
+
+func applyCityDurationDiscounts(skus []contract.PublicSKUOption) {
+	if len(skus) == 0 {
+		return
+	}
+	base30ByBW := make(map[int]decimal.Decimal)
+	base30AvailByBW := make(map[int]bool)
+	for i := range skus {
+		sku := &skus[i]
+		if sku.DurationDays != 30 || !sku.UnitPrice.Decimal.GreaterThan(decimal.Zero) {
+			continue
+		}
+		_, exists := base30ByBW[sku.BandwidthMbps]
+		if !exists || (sku.Available && !base30AvailByBW[sku.BandwidthMbps]) {
+			base30ByBW[sku.BandwidthMbps] = sku.UnitPrice.Decimal
+			base30AvailByBW[sku.BandwidthMbps] = sku.Available
+		}
+	}
+	if len(base30ByBW) == 0 {
+		return
+	}
+	thirty := decimal.NewFromInt(30)
+	onePercent := decimal.NewFromInt(1)
+	for i := range skus {
+		sku := &skus[i]
+		if sku.DurationDays <= 30 || !sku.UnitPrice.Decimal.GreaterThan(decimal.Zero) {
+			continue
+		}
+		base30, ok := base30ByBW[sku.BandwidthMbps]
+		if !ok || !base30.GreaterThan(decimal.Zero) {
+			continue
+		}
+		refPrice := base30.Mul(decimal.NewFromInt(int64(sku.DurationDays))).Div(thirty).Round(roundScale)
+		if !refPrice.GreaterThan(sku.UnitPrice.Decimal) {
+			continue
+		}
+		ratioPct := sku.UnitPrice.Decimal.Mul(hundred).Div(refPrice).Round(1)
+		if hundred.Sub(ratioPct).GreaterThanOrEqual(onePercent) {
+			refAmt := money.FromDecimal(refPrice)
+			rateVal := ratioPct
+			sku.DurationReferencePrice = &refAmt
+			sku.DurationDiscountRate = &rateVal
+		}
+	}
 }
 
 func resolveGeoFallbackName(spec jsonmap.JSON, routes []domain.SKURoute, key string) string {
