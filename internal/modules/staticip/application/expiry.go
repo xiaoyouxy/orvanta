@@ -64,6 +64,7 @@ func (s *Service) ScanExpiringInstances(ctx context.Context, now time.Time) (*do
 
 	result := &domain.ExpiryScanResult{}
 	expiringBefore := now.Add(expiryWindowDuration)
+	manualCutoffHours := s.manualRenewCutoffHours()
 	var afterID uint
 
 	for {
@@ -93,6 +94,10 @@ func (s *Service) ScanExpiringInstances(ctx context.Context, now time.Time) (*do
 				if changed {
 					result.MarkedExpiredCount++
 				}
+				continue
+			}
+
+			if inst.Status == constants.StaticIPStatusInStock || inst.UserID == 0 {
 				continue
 			}
 
@@ -128,10 +133,24 @@ func (s *Service) ScanExpiringInstances(ctx context.Context, now time.Time) (*do
 				continue
 			}
 
-			caps := upstream.ProtocolCapabilities(inst.ProviderProtocol)
-			renewCutoffAt := inst.RenewCutoffAt
-			if renewCutoffAt == nil || renewCutoffAt.IsZero() {
-				renewCutoffAt = computeRenewCutoffAt(inst.ExpireAt, inst.ProviderProtocol)
+			var (
+				renewCutoffAt        *time.Time
+				renewCutoffMinutes   int
+				supportsExpiredRenew bool
+			)
+			if inst.IsManual() {
+				manualCaps := domain.ManualCapabilities(manualCutoffHours)
+				renewCutoffAt = computeManualRenewCutoffAt(inst.ExpireAt, manualCutoffHours)
+				renewCutoffMinutes = manualCaps.RenewCutoffMinutes
+				supportsExpiredRenew = manualCaps.SupportsExpiredRenew
+			} else {
+				caps := upstream.ProtocolCapabilities(inst.ProviderProtocol)
+				renewCutoffAt = inst.RenewCutoffAt
+				if renewCutoffAt == nil || renewCutoffAt.IsZero() {
+					renewCutoffAt = computeRenewCutoffAt(inst.ExpireAt, inst.ProviderProtocol)
+				}
+				renewCutoffMinutes = caps.RenewCutoffMinutes
+				supportsExpiredRenew = caps.SupportsExpiredRenew
 			}
 			var cutoffCopy *time.Time
 			if renewCutoffAt != nil && !renewCutoffAt.IsZero() {
@@ -152,8 +171,8 @@ func (s *Service) ScanExpiringInstances(ctx context.Context, now time.Time) (*do
 				CityCode:             inst.CityCode,
 				ExpireAt:             inst.ExpireAt.UTC(),
 				RenewCutoffAt:        cutoffCopy,
-				RenewCutoffMinutes:   caps.RenewCutoffMinutes,
-				SupportsExpiredRenew: caps.SupportsExpiredRenew,
+				RenewCutoffMinutes:   renewCutoffMinutes,
+				SupportsExpiredRenew: supportsExpiredRenew,
 				TierDays:             tierDays,
 			})
 		}

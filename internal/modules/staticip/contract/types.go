@@ -334,3 +334,144 @@ type ExpiryReminderMessage struct {
 	SupportsExpiredRenew bool
 	TierDays             int
 }
+
+// ManualCredentialKey 是自有静态 IP 非 released 状态判重的三元组键。
+type ManualCredentialKey struct {
+	Host     string
+	Port     string
+	Username string
+}
+
+// ManualTemplatePlanInput 描述自有静态 IP 续费模板中的单条周期方案输入。
+type ManualTemplatePlanInput struct {
+	ID           uint            `json:"id,omitempty"`
+	Name         string          `json:"name"`
+	DurationDays int             `json:"duration_days"`
+	PriceAmount  decimal.Decimal `json:"price_amount"`
+	IsActive     *bool           `json:"is_active,omitempty"`
+	SortOrder    int             `json:"sort_order"`
+}
+
+// SaveManualTemplateInput 是创建或更新自有静态 IP 续费模板的输入。
+type SaveManualTemplateInput struct {
+	Name      string                    `json:"name"`
+	Currency  string                    `json:"currency"`
+	IsActive  *bool                     `json:"is_active,omitempty"`
+	SortOrder int                       `json:"sort_order"`
+	Remark    string                    `json:"remark"`
+	Plans     []ManualTemplatePlanInput `json:"plans"`
+}
+
+// ManualRenewPlanOptionInput 描述自有静态 IP 单条实例覆写续费方案输入。
+type ManualRenewPlanOptionInput struct {
+	ID           uint            `json:"id,omitempty"`
+	Name         string          `json:"name"`
+	DurationDays int             `json:"duration_days"`
+	PriceAmount  decimal.Decimal `json:"price_amount"`
+	Currency     string          `json:"currency"`
+	IsActive     *bool           `json:"is_active,omitempty"`
+	SortOrder    int             `json:"sort_order"`
+}
+
+// CreateManualInstanceInput 描述后台单条录入自有静态 IP 的输入。
+type CreateManualInstanceInput struct {
+	Host             string                       `json:"host"`
+	Port             string                       `json:"port"`
+	ExitIP           string                       `json:"exit_ip"`
+	Username         string                       `json:"username"`
+	Password         string                       `json:"password"`
+	Protocol         string                       `json:"protocol"`
+	ProxyType        string                       `json:"proxy_type"`
+	AreaCode         string                       `json:"area_code"`
+	AreaName         string                       `json:"area_name"`
+	CountryCode      string                       `json:"country_code"`
+	CountryName      string                       `json:"country_name"`
+	CityCode         string                       `json:"city_code"`
+	CityName         string                       `json:"city_name"`
+	Mbps             int                          `json:"mbps"`
+	ExpireAt         time.Time                    `json:"expire_at"`
+	LocalProductID   uint                         `json:"local_product_id"`
+	LocalSKUID       uint                         `json:"local_sku_id"`
+	ManualTemplateID uint                         `json:"manual_template_id"`
+	AllowRenew       bool                         `json:"allow_renew"`
+	CustomRenewPlans []ManualRenewPlanOptionInput `json:"custom_renew_plans,omitempty"`
+	AdminNote        string                       `json:"admin_note"`
+	UserID           uint                         `json:"user_id"`
+}
+
+// UpdateManualInstanceInput 描述后台编辑自有静态 IP 的输入。
+type UpdateManualInstanceInput struct {
+	Host                    *string                      `json:"host,omitempty"`
+	Port                    *string                      `json:"port,omitempty"`
+	ExitIP                  *string                      `json:"exit_ip,omitempty"`
+	Username                *string                      `json:"username,omitempty"`
+	Password                *string                      `json:"password,omitempty"`
+	Protocol                *string                      `json:"protocol,omitempty"`
+	ProxyType               *string                      `json:"proxy_type,omitempty"`
+	AreaCode                *string                      `json:"area_code,omitempty"`
+	AreaName                *string                      `json:"area_name,omitempty"`
+	CountryCode             *string                      `json:"country_code,omitempty"`
+	CountryName             *string                      `json:"country_name,omitempty"`
+	CityCode                *string                      `json:"city_code,omitempty"`
+	CityName                *string                      `json:"city_name,omitempty"`
+	Mbps                    *int                         `json:"mbps,omitempty"`
+	ExpireAt                *time.Time                   `json:"expire_at,omitempty"`
+	LocalProductID          *uint                        `json:"local_product_id,omitempty"`
+	LocalSKUID              *uint                        `json:"local_sku_id,omitempty"`
+	ManualTemplateID        *uint                        `json:"manual_template_id,omitempty"`
+	AllowRenew              *bool                        `json:"allow_renew,omitempty"`
+	ReplaceCustomRenewPlans bool                         `json:"replace_custom_renew_plans"`
+	CustomRenewPlans        []ManualRenewPlanOptionInput `json:"custom_renew_plans,omitempty"`
+	AdminNote               *string                      `json:"admin_note,omitempty"`
+}
+
+// BatchImportManualInstancesInput 描述后台按行批量导入自有静态 IP 的输入。
+type BatchImportManualInstancesInput struct {
+	Protocol         string    `json:"protocol"`
+	ProxyType        string    `json:"proxy_type"`
+	AreaCode         string    `json:"area_code"`
+	AreaName         string    `json:"area_name"`
+	CountryCode      string    `json:"country_code"`
+	CountryName      string    `json:"country_name"`
+	CityCode         string    `json:"city_code"`
+	CityName         string    `json:"city_name"`
+	Mbps             int       `json:"mbps"`
+	ExpireAt         time.Time `json:"expire_at"`
+	LocalProductID   uint      `json:"local_product_id"`
+	LocalSKUID       uint      `json:"local_sku_id"`
+	ManualTemplateID uint      `json:"manual_template_id"`
+	AllowRenew       bool      `json:"allow_renew"`
+	AdminNote        string    `json:"admin_note"`
+	RawLines         string    `json:"raw_lines"`
+	PreviewOnly      bool      `json:"preview_only"`
+}
+
+// BatchImportManualLineResult 描述批量导入中单行凭据的解析或入库结果。
+type BatchImportManualLineResult struct {
+	LineNo     int    `json:"line_no"`
+	Raw        string `json:"raw"`
+	Host       string `json:"host,omitempty"`
+	Port       string `json:"port,omitempty"`
+	Username   string `json:"username,omitempty"`
+	Status     string `json:"status"`
+	InstanceID uint   `json:"instance_id,omitempty"`
+	ErrorKey   string `json:"-"`
+	Message    string `json:"message,omitempty"`
+}
+
+// BatchImportManualInstancesResult 描述批量导入自有静态 IP 的汇总结果。
+type BatchImportManualInstancesResult struct {
+	TotalLines     int                           `json:"total_lines"`
+	ValidCount     int                           `json:"valid_count"`
+	CreatedCount   int                           `json:"created_count"`
+	DuplicateCount int                           `json:"duplicate_count"`
+	InvalidCount   int                           `json:"invalid_count"`
+	PreviewOnly    bool                          `json:"preview_only"`
+	Items          []BatchImportManualLineResult `json:"items"`
+}
+
+// AssignManualInstancesInput 描述将一条或多条库存自有静态 IP 指派给指定会员的输入。
+type AssignManualInstancesInput struct {
+	InstanceIDs []uint `json:"instance_ids"`
+	UserID      uint   `json:"user_id"`
+}

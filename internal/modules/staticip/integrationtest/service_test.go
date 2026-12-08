@@ -206,6 +206,8 @@ func setupStaticIPTestDB(t *testing.T) (*gorm.DB, *sqlCounterLogger) {
 		&staticipdomain.Instance{},
 		&staticipdomain.RenewPlan{},
 		&staticipdomain.Operation{},
+		&staticipdomain.ManualRenewTemplate{},
+		&staticipdomain.ManualRenewTemplatePlan{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
@@ -2010,6 +2012,8 @@ func TestResetPasswordConcurrentSQLiteWriteAndLatency(t *testing.T) {
 		&staticipdomain.Instance{},
 		&staticipdomain.RenewPlan{},
 		&staticipdomain.Operation{},
+		&staticipdomain.ManualRenewTemplate{},
+		&staticipdomain.ManualRenewTemplatePlan{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
@@ -2965,5 +2969,287 @@ func TestManualRenewPlanOptionListAndCapabilities(t *testing.T) {
 	}
 	if !(staticipdomain.Instance{SourceType: constants.StaticIPSourceManual}).IsManual() {
 		t.Fatal("manual source_type must report IsManual() == true")
+	}
+}
+
+type mutableManualConfig struct {
+	hours atomic.Int32
+}
+
+func (m *mutableManualConfig) GetManualRenewCutoffHours() int {
+	return int(m.hours.Load())
+}
+
+type recordingExpiryNotifier struct {
+	messages []staticipcontract.ExpiryReminderMessage
+}
+
+func (r *recordingExpiryNotifier) NotifyExpiringBatch(_ context.Context, messages []staticipcontract.ExpiryReminderMessage) (int, error) {
+	r.messages = append(r.messages, messages...)
+	return len(messages), nil
+}
+
+func TestManualStaticIPTemplatesInventoryAssignReclaimAndDynamicCutoff(t *testing.T) {
+	db, sqlCounter := setupStaticIPTestDB(t)
+	store := staticipgormstore.New(db)
+	orderStore := ordergormstore.New(db, "test-secret-key")
+
+	member := &userdomain.User{
+		Email:       "manual-member@example.com",
+		DisplayName: "Manual Member",
+		Status:      constants.UserStatusActive,
+	}
+	if err := db.Create(member).Error; err != nil {
+		t.Fatalf("seed member: %v", err)
+	}
+
+	cfg := &mutableManualConfig{}
+	cfg.hours.Store(12)
+	notifier := &recordingExpiryNotifier{}
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       store.RenewPlans(),
+		Bindings:         store,
+		ProviderGateway:  &fakeProviderGateway{},
+		OrderReader:      staticiporderreader.New(orderStore),
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+		ManualConfig:     cfg,
+		ManualTemplates:  store,
+		ManualInstances:  store,
+		Operations:       store,
+		ExpiryNotifier:   notifier,
+	})
+
+	tpl, err := svc.CreateManualTemplate(staticipcontract.SaveManualTemplateInput{
+		Name:     "美国家宽月付模板",
+		Currency: "CNY",
+		Plans: []staticipcontract.ManualTemplatePlanInput{
+			{Name: "30天", DurationDays: 30, PriceAmount: decimal.RequireFromString("25.00"), SortOrder: 1},
+			{Name: "90天", DurationDays: 90, PriceAmount: decimal.RequireFromString("68.00"), SortOrder: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateManualTemplate: %v", err)
+	}
+	if len(tpl.Plans) != 2 || !tpl.IsActive {
+		t.Fatalf("unexpected template created: %+v", tpl)
+	}
+
+	expireFuture := time.Now().UTC().Add(30 * 24 * time.Hour)
+	created, err := svc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:             "US1.Example.COM",
+		Port:             "1080",
+		Username:         "user1",
+		Password:         "pass1",
+		Protocol:         "socks5",
+		CountryCode:      "us",
+		CountryName:      "United States",
+		ExpireAt:         expireFuture,
+		ManualTemplateID: tpl.ID,
+		AllowRenew:       true,
+		AdminNote:        "internal rack A",
+	})
+	if err != nil {
+		t.Fatalf("CreateManualInstance: %v", err)
+	}
+	if created.Status != constants.StaticIPStatusInStock || created.SourceType != constants.StaticIPSourceManual || created.Host != "us1.example.com" {
+		t.Fatalf("unexpected created manual instance: %+v", created)
+	}
+
+	if _, err := svc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:     "us1.example.com",
+		Port:     "1080",
+		Username: "user1",
+		Password: "other",
+		Protocol: "socks5",
+		ExpireAt: expireFuture,
+	}); !errors.Is(err, staticipcontract.ErrManualInstanceDuplicate) {
+		t.Fatalf("duplicate manual credential want ErrManualInstanceDuplicate, got %v", err)
+	}
+
+	if err := svc.DeleteManualTemplate(tpl.ID); !errors.Is(err, staticipcontract.ErrManualTemplateInUse) {
+		t.Fatalf("delete referenced template want ErrManualTemplateInUse, got %v", err)
+	}
+
+	rawBatch := strings.Join([]string{
+		"",
+		"10.0.0.1:1080:u1:p1",
+		"10.0.0.2:1080",
+		"10.0.0.1:1080:u1:p2",
+		"us1.example.com:1080:user1:p3",
+		"badline-no-port",
+		"10.0.0.3:99999:u:p",
+	}, "\n")
+	preview, err := svc.BatchImportManualInstances(staticipcontract.BatchImportManualInstancesInput{
+		Protocol:         "socks5",
+		ExpireAt:         expireFuture,
+		ManualTemplateID: tpl.ID,
+		AllowRenew:       true,
+		RawLines:         rawBatch,
+		PreviewOnly:      true,
+	})
+	if err != nil {
+		t.Fatalf("BatchImport preview: %v", err)
+	}
+	if preview.TotalLines != 6 || preview.ValidCount != 2 || preview.CreatedCount != 0 || preview.DuplicateCount != 2 || preview.InvalidCount != 2 {
+		t.Fatalf("unexpected preview summary: %+v", preview)
+	}
+
+	imported, err := svc.BatchImportManualInstances(staticipcontract.BatchImportManualInstancesInput{
+		Protocol:         "socks5",
+		ExpireAt:         expireFuture,
+		ManualTemplateID: tpl.ID,
+		AllowRenew:       true,
+		RawLines:         rawBatch,
+		PreviewOnly:      false,
+	})
+	if err != nil {
+		t.Fatalf("BatchImport commit: %v", err)
+	}
+	if imported.CreatedCount != 2 || imported.DuplicateCount != 2 || imported.InvalidCount != 2 {
+		t.Fatalf("unexpected commit summary: %+v", imported)
+	}
+
+	assigned, err := svc.AssignManualInstances(staticipcontract.AssignManualInstancesInput{
+		InstanceIDs: []uint{created.ID},
+		UserID:      member.ID,
+	})
+	if err != nil {
+		t.Fatalf("AssignManualInstances: %v", err)
+	}
+	if len(assigned) != 1 || assigned[0].Status != constants.StaticIPStatusActive || assigned[0].UserID != member.ID {
+		t.Fatalf("unexpected assigned view: %+v", assigned)
+	}
+
+	sqlCounter.Reset()
+	userViews, total, err := svc.ListUserInstances(member.ID, staticipcontract.InstanceListFilter{Page: 1, PageSize: 20})
+	if err != nil || total != 1 || len(userViews) != 1 {
+		t.Fatalf("ListUserInstances: total=%d len=%d err=%v", total, len(userViews), err)
+	}
+	queriesFor1 := sqlCounter.Count()
+	v := userViews[0]
+	if v.SourceType != constants.StaticIPSourceManual || !v.CanRenew || len(v.RenewPlans) != 2 {
+		t.Fatalf("unexpected user manual instance view: %+v", v)
+	}
+	if v.Capabilities.SupportsCatalogSync || v.Capabilities.SupportsChangePassword || v.Capabilities.SupportsChangeBandwidth || !v.Capabilities.SupportsRenew {
+		t.Fatalf("unexpected manual capabilities in user view: %+v", v.Capabilities)
+	}
+	if v.Capabilities.RenewCutoffMinutes != 720 || v.RenewCutoffAt == nil {
+		t.Fatalf("expected 12h cutoff in user view, got caps=%+v cutoff=%v", v.Capabilities, v.RenewCutoffAt)
+	}
+	cutoff12 := *v.RenewCutoffAt
+
+	cfg.hours.Store(6)
+	userViews6, _, err := svc.ListUserInstances(member.ID, staticipcontract.InstanceListFilter{Page: 1, PageSize: 20})
+	if err != nil || len(userViews6) != 1 {
+		t.Fatalf("ListUserInstances after cutoff update: %v", err)
+	}
+	if userViews6[0].Capabilities.RenewCutoffMinutes != 360 || userViews6[0].RenewCutoffAt == nil || !userViews6[0].RenewCutoffAt.Equal(cutoff12.Add(6*time.Hour)) {
+		t.Fatalf("dynamic cutoff did not update: got=%+v cutoff=%v want=%v", userViews6[0].Capabilities, userViews6[0].RenewCutoffAt, cutoff12.Add(6*time.Hour))
+	}
+
+	if _, err := svc.SyncUserInstance(context.Background(), member.ID, created.ID); !errors.Is(err, staticipcontract.ErrConnectionUnsupported) {
+		t.Fatalf("sync manual instance want ErrConnectionUnsupported, got %v", err)
+	}
+	if _, err := svc.ResetUserInstancePassword(context.Background(), member.ID, created.ID); !errors.Is(err, staticipcontract.ErrPasswordResetUnsupported) {
+		t.Fatalf("reset manual password want ErrPasswordResetUnsupported, got %v", err)
+	}
+
+	if err := db.Model(&staticipdomain.Instance{}).Where("id = ?", created.ID).Update("pending_operation_id", 77).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReclaimManualInstance(created.ID); !errors.Is(err, staticipcontract.ErrInstanceOperationPending) {
+		t.Fatalf("reclaim with pending op want ErrInstanceOperationPending, got %v", err)
+	}
+	if _, err := svc.AdminReleaseInstance(created.ID, "test"); !errors.Is(err, staticipcontract.ErrInstanceOperationPending) {
+		t.Fatalf("release manual with pending op want ErrInstanceOperationPending, got %v", err)
+	}
+	if err := db.Model(&staticipdomain.Instance{}).Where("id = ?", created.ID).Update("pending_operation_id", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	reclaimed, err := svc.ReclaimManualInstance(created.ID)
+	if err != nil {
+		t.Fatalf("ReclaimManualInstance: %v", err)
+	}
+	if reclaimed.Status != constants.StaticIPStatusInStock || reclaimed.UserID != 0 {
+		t.Fatalf("reclaimed instance want in_stock/user=0, got %+v", reclaimed)
+	}
+
+	now := time.Now().UTC()
+	expiredStock, err := svc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:     "expired-stock.example.com",
+		Port:     "1080",
+		Protocol: "socks5",
+		ExpireAt: now.Add(-2 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create expired stock: %v", err)
+	}
+	if err := db.Model(&staticipdomain.Instance{}).Where("id = ?", expiredStock.ID).Update("status", constants.StaticIPStatusInStock).Error; err != nil {
+		t.Fatal(err)
+	}
+	nearExpireStock, err := svc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:     "near-stock.example.com",
+		Port:     "1080",
+		Protocol: "socks5",
+		ExpireAt: now.Add(48 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create near-expire stock: %v", err)
+	}
+	nearExpireAssigned, err := svc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:             "near-assigned.example.com",
+		Port:             "1080",
+		Protocol:         "socks5",
+		ExpireAt:         now.Add(48 * time.Hour),
+		ManualTemplateID: tpl.ID,
+		AllowRenew:       true,
+		UserID:           member.ID,
+	})
+	if err != nil {
+		t.Fatalf("create near-expire assigned: %v", err)
+	}
+
+	scanRes, err := svc.ScanExpiringInstances(context.Background(), now)
+	if err != nil {
+		t.Fatalf("ScanExpiringInstances: %v", err)
+	}
+	if scanRes.MarkedExpiredCount != 1 {
+		t.Fatalf("MarkedExpiredCount want 1 got %d", scanRes.MarkedExpiredCount)
+	}
+	gotExpiredStock, _ := store.GetByID(expiredStock.ID)
+	gotNearStock, _ := store.GetByID(nearExpireStock.ID)
+	if gotExpiredStock.Status != constants.StaticIPStatusExpired {
+		t.Fatalf("expired in_stock want expired got %s", gotExpiredStock.Status)
+	}
+	if gotNearStock.Status != constants.StaticIPStatusInStock {
+		t.Fatalf("unexpired in_stock must stay in_stock, got %s", gotNearStock.Status)
+	}
+	if len(notifier.messages) != 1 || notifier.messages[0].InstanceID != nearExpireAssigned.ID || notifier.messages[0].RenewCutoffMinutes != 360 || notifier.messages[0].RenewCutoffAt == nil {
+		t.Fatalf("unexpected expiry reminder messages: %+v", notifier.messages)
+	}
+
+	for i := 0; i < 15; i++ {
+		if _, err := svc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+			Host:             fmt.Sprintf("scale-%d.example.com", i),
+			Port:             "1080",
+			Protocol:         "socks5",
+			ExpireAt:         expireFuture,
+			ManualTemplateID: tpl.ID,
+			AllowRenew:       true,
+			UserID:           member.ID,
+		}); err != nil {
+			t.Fatalf("seed scale instance %d: %v", i, err)
+		}
+	}
+	sqlCounter.Reset()
+	scaleViews, scaleTotal, err := svc.ListUserInstances(member.ID, staticipcontract.InstanceListFilter{Page: 1, PageSize: 20})
+	if err != nil || scaleTotal < 16 || len(scaleViews) < 16 {
+		t.Fatalf("scale ListUserInstances: total=%d len=%d err=%v", scaleTotal, len(scaleViews), err)
+	}
+	queriesFor16 := sqlCounter.Count()
+	if queriesFor16 > queriesFor1+2 {
+		t.Fatalf("ListUserInstances SQL query count grew with N (1 item=%d, 16 items=%d): %v", queriesFor1, queriesFor16, sqlCounter.SQLs())
 	}
 }

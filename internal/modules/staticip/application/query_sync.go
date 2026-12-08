@@ -288,6 +288,9 @@ func (s *Service) AdminReleaseInstance(id uint, reason string) (*domain.Instance
 }
 
 func (s *Service) resetInstancePassword(ctx context.Context, inst *domain.Instance, actorType string, actorID uint) (*domain.Instance, error) {
+	if inst.IsManual() {
+		return nil, staticipcontract.ErrPasswordResetUnsupported
+	}
 	now := time.Now().UTC()
 	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
 		return nil, staticipcontract.ErrPasswordResetNotAllowed
@@ -386,6 +389,9 @@ func (s *Service) acquirePasswordResetSlot(ctx context.Context, instanceID uint,
 }
 
 func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Instance) (*domain.Instance, error) {
+	if inst.IsManual() {
+		return nil, staticipcontract.ErrConnectionUnsupported
+	}
 	if inst.Status == constants.StaticIPStatusReleased {
 		return nil, staticipcontract.ErrInstanceReleased
 	}
@@ -531,10 +537,13 @@ func applyRemoteStaticIP(inst *domain.Instance, remote *upstream.StaticIPItem, n
 }
 
 type enrichmentIndex struct {
-	connections    map[uint]staticipcontract.ConnectionSummary
-	plansByConnSKU map[connSKUKey][]domain.RenewPlan
-	plansByConnKey map[connSpecKey][]domain.RenewPlan
-	specKeysByConn map[uint][]string
+	connections       map[uint]staticipcontract.ConnectionSummary
+	plansByConnSKU    map[connSKUKey][]domain.RenewPlan
+	plansByConnKey    map[connSpecKey][]domain.RenewPlan
+	specKeysByConn    map[uint][]string
+	manualTemplates   map[uint]domain.ManualRenewTemplate
+	pendingOperations map[uint]domain.Operation
+	manualCutoffHours int
 }
 
 type connSKUKey struct {
@@ -550,7 +559,29 @@ type connSpecKey struct {
 func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentIndex, error) {
 	connIDSet := make(map[uint]struct{}, len(instances))
 	connIDs := make([]uint, 0, len(instances))
+	templateIDSet := make(map[uint]struct{})
+	templateIDs := make([]uint, 0)
+	pendingOpIDSet := make(map[uint]struct{})
+	pendingOpIDs := make([]uint, 0)
+	hasManual := false
+
 	for _, inst := range instances {
+		if inst.PendingOperationID > 0 {
+			if _, exists := pendingOpIDSet[inst.PendingOperationID]; !exists {
+				pendingOpIDSet[inst.PendingOperationID] = struct{}{}
+				pendingOpIDs = append(pendingOpIDs, inst.PendingOperationID)
+			}
+		}
+		if inst.IsManual() {
+			hasManual = true
+			if inst.ManualTemplateID > 0 && len(inst.CustomRenewPlans) == 0 {
+				if _, exists := templateIDSet[inst.ManualTemplateID]; !exists {
+					templateIDSet[inst.ManualTemplateID] = struct{}{}
+					templateIDs = append(templateIDs, inst.ManualTemplateID)
+				}
+			}
+			continue
+		}
 		if inst.ConnectionID == 0 {
 			continue
 		}
@@ -560,13 +591,43 @@ func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentI
 		}
 	}
 
-	connMap, err := s.bindings.ListConnectionSummariesByIDs(connIDs)
-	if err != nil {
-		return nil, err
+	var (
+		connMap map[uint]staticipcontract.ConnectionSummary
+		plans   []domain.RenewPlan
+		err     error
+	)
+	if len(connIDs) > 0 {
+		connMap, err = s.bindings.ListConnectionSummariesByIDs(connIDs)
+		if err != nil {
+			return nil, err
+		}
+		plans, err = s.renewPlans.ListActiveByConnectionIDs(connIDs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		connMap = map[uint]staticipcontract.ConnectionSummary{}
 	}
-	plans, err := s.renewPlans.ListActiveByConnectionIDs(connIDs)
-	if err != nil {
-		return nil, err
+
+	manualTemplates := map[uint]domain.ManualRenewTemplate{}
+	if len(templateIDs) > 0 && s.manualTemplates != nil {
+		manualTemplates, err = s.manualTemplates.ListManualTemplatesByIDs(templateIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	pendingOps := map[uint]domain.Operation{}
+	if len(pendingOpIDs) > 0 && s.operations != nil {
+		pendingOps, err = s.operations.ListOperationsByIDs(pendingOpIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	cutoffHours := defaultManualRenewCutoffHours
+	if hasManual {
+		cutoffHours = s.manualRenewCutoffHours()
 	}
 
 	bySKU := make(map[connSKUKey][]domain.RenewPlan, len(plans))
@@ -591,14 +652,20 @@ func (s *Service) loadEnrichmentIndex(instances []domain.Instance) (*enrichmentI
 	}
 
 	return &enrichmentIndex{
-		connections:    connMap,
-		plansByConnSKU: bySKU,
-		plansByConnKey: bySpec,
-		specKeysByConn: specKeysByConn,
+		connections:       connMap,
+		plansByConnSKU:    bySKU,
+		plansByConnKey:    bySpec,
+		specKeysByConn:    specKeysByConn,
+		manualTemplates:   manualTemplates,
+		pendingOperations: pendingOps,
+		manualCutoffHours: cutoffHours,
 	}, nil
 }
 
 func (idx *enrichmentIndex) matchRenewPlans(inst domain.Instance) []domain.RenewPlan {
+	if inst.IsManual() {
+		return idx.matchManualRenewPlans(inst)
+	}
 	if inst.LocalSKUID > 0 {
 		if plans := idx.plansByConnSKU[connSKUKey{connectionID: inst.ConnectionID, localSKUID: inst.LocalSKUID}]; len(plans) > 0 {
 			return plans
@@ -612,6 +679,64 @@ func (idx *enrichmentIndex) matchRenewPlans(inst domain.Instance) []domain.Renew
 	return []domain.RenewPlan{}
 }
 
+func (idx *enrichmentIndex) matchManualRenewPlans(inst domain.Instance) []domain.RenewPlan {
+	if !inst.AllowRenew {
+		return []domain.RenewPlan{}
+	}
+	if len(inst.CustomRenewPlans) > 0 {
+		out := make([]domain.RenewPlan, 0, len(inst.CustomRenewPlans))
+		for _, p := range inst.CustomRenewPlans {
+			if !p.IsActive || p.DurationDays <= 0 || !p.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+				continue
+			}
+			out = append(out, domain.RenewPlan{
+				ID:             p.ID,
+				ProviderPlanID: fmt.Sprintf("custom-%d", p.ID),
+				Name:           p.Name,
+				DurationDays:   p.DurationDays,
+				PriceAmount:    p.PriceAmount,
+				Currency:       p.Currency,
+				IsActive:       true,
+				SortOrder:      p.SortOrder,
+			})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].SortOrder != out[j].SortOrder {
+				return out[i].SortOrder < out[j].SortOrder
+			}
+			if out[i].DurationDays != out[j].DurationDays {
+				return out[i].DurationDays < out[j].DurationDays
+			}
+			return out[i].ID < out[j].ID
+		})
+		return out
+	}
+	if inst.ManualTemplateID == 0 {
+		return []domain.RenewPlan{}
+	}
+	tpl, ok := idx.manualTemplates[inst.ManualTemplateID]
+	if !ok || !tpl.IsActive {
+		return []domain.RenewPlan{}
+	}
+	out := make([]domain.RenewPlan, 0, len(tpl.Plans))
+	for _, p := range tpl.Plans {
+		if !p.IsActive || p.DurationDays <= 0 || !p.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+			continue
+		}
+		out = append(out, domain.RenewPlan{
+			ID:             p.ID,
+			ProviderPlanID: fmt.Sprintf("tpl-%d-%d", tpl.ID, p.ID),
+			Name:           p.Name,
+			DurationDays:   p.DurationDays,
+			PriceAmount:    p.PriceAmount,
+			Currency:       tpl.Currency,
+			IsActive:       true,
+			SortOrder:      p.SortOrder,
+		})
+	}
+	return out
+}
+
 func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.UserInstanceView, error) {
 	idx, err := s.loadEnrichmentIndex(instances)
 	if err != nil {
@@ -621,14 +746,38 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 	now := time.Now().UTC()
 	views := make([]domain.UserInstanceView, 0, len(instances))
 	for _, inst := range instances {
-		conn := idx.connections[inst.ConnectionID]
-		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
+		var (
+			conn               staticipcontract.ConnectionSummary
+			caps               domain.Capabilities
+			renewCutoffAt      *time.Time
+			canRenew           bool
+			canChangeBandwidth bool
+			bandwidthStepMbps  int
+			bandwidthOptions   []int
+		)
 		matched := idx.matchRenewPlans(inst)
-		canRenew := canRenewInstance(caps, conn, len(matched), inst, now)
-		canChangeBandwidth, bandwidthStepMbps, bandwidthOptions := idx.resolveBandwidthOptions(inst, caps, conn, now)
+		if inst.IsManual() {
+			caps = domain.ManualCapabilities(idx.manualCutoffHours)
+			renewCutoffAt = computeManualRenewCutoffAt(inst.ExpireAt, idx.manualCutoffHours)
+			instForCheck := inst
+			instForCheck.RenewCutoffAt = renewCutoffAt
+			canRenew = canRenewManualInstance(caps, len(matched), instForCheck, now)
+		} else {
+			conn = idx.connections[inst.ConnectionID]
+			caps = toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
+			renewCutoffAt = inst.RenewCutoffAt
+			canRenew = canRenewInstance(caps, conn, len(matched), inst, now)
+			canChangeBandwidth, bandwidthStepMbps, bandwidthOptions = idx.resolveBandwidthOptions(inst, caps, conn, now)
+		}
 
 		userPlans := make([]domain.UserRenewPlanView, 0, len(matched))
-		if inst.Status != constants.StaticIPStatusReleased && conn.Status == constants.ConnectionStatusActive && conn.AllowRenew && caps.SupportsRenew {
+		showPlans := false
+		if inst.IsManual() {
+			showPlans = inst.Status != constants.StaticIPStatusReleased && inst.AllowRenew && caps.SupportsRenew
+		} else {
+			showPlans = inst.Status != constants.StaticIPStatusReleased && conn.Status == constants.ConnectionStatusActive && conn.AllowRenew && caps.SupportsRenew
+		}
+		if showPlans {
 			for _, plan := range matched {
 				userPlans = append(userPlans, domain.UserRenewPlanView{
 					ID:             plan.ID,
@@ -653,48 +802,54 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			password = ""
 		}
 
+		pendingOp := idx.pendingOperations[inst.PendingOperationID]
 		views = append(views, domain.UserInstanceView{
-			ID:                 inst.ID,
-			UserID:             inst.UserID,
-			OrderID:            inst.OrderID,
-			OrderNo:            inst.OrderNo,
-			ConnectionID:       inst.ConnectionID,
-			ProviderProtocol:   inst.ProviderProtocol,
-			LocalProductID:     inst.LocalProductID,
-			LocalSKUID:         inst.LocalSKUID,
-			SpecKey:            inst.SpecKey,
-			ExternalInstanceID: inst.ExternalInstanceID,
-			ProxyType:          inst.ProxyType,
-			AreaCode:           inst.AreaCode,
-			AreaName:           inst.AreaName,
-			CountryCode:        inst.CountryCode,
-			CountryName:        inst.CountryName,
-			CityCode:           inst.CityCode,
-			CityName:           inst.CityName,
-			Host:               host,
-			ExitIP:             inst.ExitIP,
-			Port:               port,
-			Username:           username,
-			Password:           password,
-			Protocol:           inst.Protocol,
-			Status:             inst.Status,
-			PendingOperationID: inst.PendingOperationID,
-			UserNote:           inst.UserNote,
-			NativeType:         inst.NativeType,
-			Mbps:               inst.Mbps,
-			IsSpecialOffer:     inst.IsSpecialOffer,
-			ActivatedAt:        inst.ActivatedAt,
-			ExpireAt:           inst.ExpireAt,
-			RenewCutoffAt:      inst.RenewCutoffAt,
-			LastSyncedAt:       inst.LastSyncedAt,
-			CreatedAt:          inst.CreatedAt,
-			UpdatedAt:          inst.UpdatedAt,
-			Capabilities:       caps,
-			CanRenew:           canRenew,
-			RenewPlans:         userPlans,
-			CanChangeBandwidth: canChangeBandwidth,
-			BandwidthStepMbps:  bandwidthStepMbps,
-			BandwidthOptions:   bandwidthOptions,
+			ID:                      inst.ID,
+			SourceType:              inst.EffectiveSourceType(),
+			ManualTemplateID:        inst.ManualTemplateID,
+			HasCustomRenewPlans:     len(inst.CustomRenewPlans) > 0,
+			UserID:                  inst.UserID,
+			OrderID:                 inst.OrderID,
+			OrderNo:                 inst.OrderNo,
+			ConnectionID:            inst.ConnectionID,
+			ProviderProtocol:        inst.ProviderProtocol,
+			LocalProductID:          inst.LocalProductID,
+			LocalSKUID:              inst.LocalSKUID,
+			SpecKey:                 inst.SpecKey,
+			ExternalInstanceID:      inst.ExternalInstanceID,
+			ProxyType:               inst.ProxyType,
+			AreaCode:                inst.AreaCode,
+			AreaName:                inst.AreaName,
+			CountryCode:             inst.CountryCode,
+			CountryName:             inst.CountryName,
+			CityCode:                inst.CityCode,
+			CityName:                inst.CityName,
+			Host:                    host,
+			ExitIP:                  inst.ExitIP,
+			Port:                    port,
+			Username:                username,
+			Password:                password,
+			Protocol:                inst.Protocol,
+			Status:                  inst.Status,
+			PendingOperationID:      inst.PendingOperationID,
+			PendingOperationStatus:  pendingOp.Status,
+			PendingOperationOrderNo: pendingOp.LocalOrderNo,
+			UserNote:                inst.UserNote,
+			NativeType:              inst.NativeType,
+			Mbps:                    inst.Mbps,
+			IsSpecialOffer:          inst.IsSpecialOffer,
+			ActivatedAt:             inst.ActivatedAt,
+			ExpireAt:                inst.ExpireAt,
+			RenewCutoffAt:           renewCutoffAt,
+			LastSyncedAt:            inst.LastSyncedAt,
+			CreatedAt:               inst.CreatedAt,
+			UpdatedAt:               inst.UpdatedAt,
+			Capabilities:            caps,
+			CanRenew:                canRenew,
+			RenewPlans:              userPlans,
+			CanChangeBandwidth:      canChangeBandwidth,
+			BandwidthStepMbps:       bandwidthStepMbps,
+			BandwidthOptions:        bandwidthOptions,
 		})
 	}
 	return views, nil
@@ -728,26 +883,67 @@ func (s *Service) buildAdminInstanceViews(instances []domain.Instance) ([]domain
 	now := time.Now().UTC()
 	views := make([]domain.AdminInstanceView, 0, len(instances))
 	for _, inst := range instances {
-		conn := idx.connections[inst.ConnectionID]
 		userBrief := userMap[inst.UserID]
-		caps := toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
 		matched := idx.matchRenewPlans(inst)
-		canRenew := canRenewInstance(caps, conn, len(matched), inst, now)
 		plansCopy := make([]domain.RenewPlan, len(matched))
 		copy(plansCopy, matched)
 
+		instCopy := inst
+		instCopy.SourceType = inst.EffectiveSourceType()
+
+		var (
+			connName   string
+			allowRenew bool
+			caps       domain.Capabilities
+			canRenew   bool
+		)
+		if inst.IsManual() {
+			caps = domain.ManualCapabilities(idx.manualCutoffHours)
+			liveCutoff := computeManualRenewCutoffAt(inst.ExpireAt, idx.manualCutoffHours)
+			instCopy.RenewCutoffAt = liveCutoff
+			allowRenew = inst.AllowRenew
+			canRenew = canRenewManualInstance(caps, len(matched), instCopy, now)
+		} else {
+			conn := idx.connections[inst.ConnectionID]
+			connName = conn.Name
+			allowRenew = conn.AllowRenew
+			caps = toDomainCapabilities(upstream.ProtocolCapabilities(inst.ProviderProtocol))
+			canRenew = canRenewInstance(caps, conn, len(matched), inst, now)
+		}
+
 		views = append(views, domain.AdminInstanceView{
-			Instance:        inst,
+			Instance:        instCopy,
 			UserEmail:       userBrief.Email,
 			UserDisplayName: userBrief.DisplayName,
-			ConnectionName:  conn.Name,
-			AllowRenew:      conn.AllowRenew,
+			ConnectionName:  connName,
+			AllowRenew:      allowRenew,
 			Capabilities:    caps,
 			CanRenew:        canRenew,
 			RenewPlans:      plansCopy,
 		})
 	}
 	return views, nil
+}
+
+func canRenewManualInstance(caps domain.Capabilities, planCount int, inst domain.Instance, now time.Time) bool {
+	if !caps.SupportsRenew || !inst.AllowRenew || planCount == 0 {
+		return false
+	}
+	if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
+		return false
+	}
+	if inst.ExpireAt == nil || inst.ExpireAt.IsZero() {
+		return false
+	}
+	nowUTC := now.UTC()
+	expireAt := inst.ExpireAt.UTC()
+	if !nowUTC.Before(expireAt) {
+		return false
+	}
+	if caps.RenewCutoffMinutes > 0 && !nowUTC.Add(time.Duration(caps.RenewCutoffMinutes)*time.Minute).Before(expireAt) {
+		return false
+	}
+	return true
 }
 
 func canRenewInstance(caps domain.Capabilities, conn staticipcontract.ConnectionSummary, planCount int, inst domain.Instance, now time.Time) bool {

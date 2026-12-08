@@ -35,10 +35,12 @@ type RenewPlanStore struct {
 }
 
 var (
-	_ staticipcontract.InstanceRepository  = (*Store)(nil)
-	_ staticipcontract.BindingStore        = (*Store)(nil)
-	_ staticipcontract.OperationRepository = (*Store)(nil)
-	_ staticipcontract.RenewPlanRepository = (*RenewPlanStore)(nil)
+	_ staticipcontract.InstanceRepository       = (*Store)(nil)
+	_ staticipcontract.BindingStore             = (*Store)(nil)
+	_ staticipcontract.OperationRepository      = (*Store)(nil)
+	_ staticipcontract.ManualTemplateRepository = (*Store)(nil)
+	_ staticipcontract.ManualInstanceRepository = (*Store)(nil)
+	_ staticipcontract.RenewPlanRepository      = (*RenewPlanStore)(nil)
 )
 
 // New 创建 staticip GORM 仓库。
@@ -85,7 +87,7 @@ func (s *Store) ListForExpiryScan(afterID uint, expiringBefore time.Time, limit 
 		"deleted_at IS NULL AND id > ? AND expire_at IS NOT NULL AND expire_at <= ? AND status IN ?",
 		afterID,
 		expiringBefore.UTC(),
-		[]string{constants.StaticIPStatusActive, constants.StaticIPStatusExpiringSoon},
+		[]string{constants.StaticIPStatusActive, constants.StaticIPStatusExpiringSoon, constants.StaticIPStatusInStock},
 	).Order("id ASC").Limit(limit).Find(&items).Error
 	if err != nil {
 		return nil, err
@@ -192,6 +194,9 @@ func (s *Store) ReleaseByID(id uint, reason string, now time.Time) (*domain.Inst
 			result = &cp
 			return nil
 		}
+		if inst.IsManual() && inst.PendingOperationID > 0 {
+			return staticipcontract.ErrInstanceOperationPending
+		}
 		meta := cloneJSONMap(inst.ProviderMeta)
 		meta["released_at"] = ts.Format(time.RFC3339)
 		if trimmedReason != "" {
@@ -243,6 +248,25 @@ func (s *Store) GetByConnectionAndExternalID(connectionID uint, externalInstance
 
 func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Instance, int64, error) {
 	query := s.db.Model(&domain.Instance{}).Where("deleted_at IS NULL")
+	if sourceType := strings.TrimSpace(filter.SourceType); sourceType != "" {
+		if sourceType == constants.StaticIPSourceUpstream {
+			query = query.Where("(source_type = ? OR source_type = '')", constants.StaticIPSourceUpstream)
+		} else {
+			query = query.Where("source_type = ?", sourceType)
+		}
+	}
+	if filter.ManualTemplateID > 0 {
+		query = query.Where("manual_template_id = ?", filter.ManualTemplateID)
+	}
+	if filter.LocalProductID > 0 {
+		query = query.Where("local_product_id = ?", filter.LocalProductID)
+	}
+	if protocol := strings.TrimSpace(filter.Protocol); protocol != "" {
+		query = query.Where("LOWER(protocol) = ?", strings.ToLower(protocol))
+	}
+	if filter.ExcludeExpired {
+		query = query.Where("expire_at IS NOT NULL AND expire_at > ?", time.Now().UTC())
+	}
 	if filter.UserID > 0 {
 		query = query.Where("user_id = ?", filter.UserID)
 	}
@@ -294,10 +318,17 @@ func (s *Store) List(filter staticipcontract.InstanceListFilter) ([]domain.Insta
 	}
 	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
 		pattern := "%" + strings.ToLower(keyword) + "%"
-		query = query.Where(
-			"LOWER(exit_ip) LIKE ? OR LOWER(host) LIKE ? OR LOWER(order_no) LIKE ? OR LOWER(upstream_order_no) LIKE ? OR LOWER(external_instance_id) LIKE ? OR LOWER(country_code) LIKE ? OR LOWER(country_name) LIKE ? OR LOWER(city_name) LIKE ? OR LOWER(user_note) LIKE ?",
-			pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
-		)
+		if filter.UserID > 0 {
+			query = query.Where(
+				"LOWER(exit_ip) LIKE ? OR LOWER(host) LIKE ? OR LOWER(order_no) LIKE ? OR LOWER(upstream_order_no) LIKE ? OR LOWER(external_instance_id) LIKE ? OR LOWER(country_code) LIKE ? OR LOWER(country_name) LIKE ? OR LOWER(city_name) LIKE ? OR LOWER(user_note) LIKE ?",
+				pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
+			)
+		} else {
+			query = query.Where(
+				"LOWER(exit_ip) LIKE ? OR LOWER(host) LIKE ? OR LOWER(order_no) LIKE ? OR LOWER(upstream_order_no) LIKE ? OR LOWER(external_instance_id) LIKE ? OR LOWER(country_code) LIKE ? OR LOWER(country_name) LIKE ? OR LOWER(city_name) LIKE ? OR LOWER(user_note) LIKE ? OR LOWER(admin_note) LIKE ?",
+				pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
+			)
+		}
 	}
 
 	var total int64
@@ -1834,4 +1865,595 @@ func mapConnectionSummary(conn siteconnectiondomain.Connection) staticipcontract
 		AllowRenew:         conn.AllowRenew,
 		PricingConfig:      domain.ParsePricingConfig(conn.ExtraConfig),
 	}
+}
+
+func (s *Store) ListOperationsByIDs(ids []uint) (map[uint]domain.Operation, error) {
+	uniqueIDs := dedupeUintSlice(ids)
+	result := make(map[uint]domain.Operation, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return result, nil
+	}
+	var ops []domain.Operation
+	if err := s.db.Where("deleted_at IS NULL AND id IN ?", uniqueIDs).Find(&ops).Error; err != nil {
+		return nil, err
+	}
+	for _, op := range ops {
+		result[op.ID] = op
+	}
+	return result, nil
+}
+
+func (s *Store) ListManualTemplates(activeOnly bool) ([]domain.ManualRenewTemplate, error) {
+	query := s.db.Model(&domain.ManualRenewTemplate{}).Where("deleted_at IS NULL")
+	if activeOnly {
+		query = query.Where("is_active = ?", true)
+	}
+	var templates []domain.ManualRenewTemplate
+	if err := query.Order("sort_order ASC, id ASC").Find(&templates).Error; err != nil {
+		return nil, err
+	}
+	if err := s.attachManualTemplatePlans(templates, activeOnly); err != nil {
+		return nil, err
+	}
+	return templates, nil
+}
+
+func (s *Store) GetManualTemplateByID(id uint) (*domain.ManualRenewTemplate, error) {
+	if id == 0 {
+		return nil, nil
+	}
+	var tpl domain.ManualRenewTemplate
+	if err := s.db.Where("deleted_at IS NULL AND id = ?", id).First(&tpl).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	list := []domain.ManualRenewTemplate{tpl}
+	if err := s.attachManualTemplatePlans(list, false); err != nil {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+func (s *Store) ListManualTemplatesByIDs(ids []uint) (map[uint]domain.ManualRenewTemplate, error) {
+	uniqueIDs := dedupeUintSlice(ids)
+	result := make(map[uint]domain.ManualRenewTemplate, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return result, nil
+	}
+	var templates []domain.ManualRenewTemplate
+	if err := s.db.Where("deleted_at IS NULL AND id IN ?", uniqueIDs).Find(&templates).Error; err != nil {
+		return nil, err
+	}
+	if err := s.attachManualTemplatePlans(templates, false); err != nil {
+		return nil, err
+	}
+	for _, tpl := range templates {
+		result[tpl.ID] = tpl
+	}
+	return result, nil
+}
+
+func (s *Store) attachManualTemplatePlans(templates []domain.ManualRenewTemplate, activeOnly bool) error {
+	if len(templates) == 0 {
+		return nil
+	}
+	ids := make([]uint, 0, len(templates))
+	for _, tpl := range templates {
+		ids = append(ids, tpl.ID)
+	}
+	query := s.db.Where("deleted_at IS NULL AND template_id IN ?", ids)
+	if activeOnly {
+		query = query.Where("is_active = ?", true)
+	}
+	var plans []domain.ManualRenewTemplatePlan
+	if err := query.Order("sort_order ASC, duration_days ASC, id ASC").Find(&plans).Error; err != nil {
+		return err
+	}
+	byTpl := make(map[uint][]domain.ManualRenewTemplatePlan, len(templates))
+	for _, p := range plans {
+		byTpl[p.TemplateID] = append(byTpl[p.TemplateID], p)
+	}
+	for i := range templates {
+		if list := byTpl[templates[i].ID]; list != nil {
+			templates[i].Plans = list
+		} else {
+			templates[i].Plans = []domain.ManualRenewTemplatePlan{}
+		}
+	}
+	return nil
+}
+
+func (s *Store) CreateManualTemplate(tpl *domain.ManualRenewTemplate) error {
+	if tpl == nil {
+		return staticipcontract.ErrInvalidInput
+	}
+	now := time.Now().UTC()
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		plans := tpl.Plans
+		tpl.Plans = nil
+		tpl.CreatedAt = now
+		tpl.UpdatedAt = now
+		if err := tx.Create(tpl).Error; err != nil {
+			return err
+		}
+		createdPlans := make([]domain.ManualRenewTemplatePlan, 0, len(plans))
+		for i := range plans {
+			plan := plans[i]
+			plan.ID = 0
+			plan.TemplateID = tpl.ID
+			plan.CreatedAt = now
+			plan.UpdatedAt = now
+			plan.DeletedAt = nil
+			if err := tx.Create(&plan).Error; err != nil {
+				return err
+			}
+			createdPlans = append(createdPlans, plan)
+		}
+		tpl.Plans = createdPlans
+		return nil
+	})
+}
+
+func (s *Store) UpdateManualTemplate(tpl *domain.ManualRenewTemplate) error {
+	if tpl == nil || tpl.ID == 0 {
+		return staticipcontract.ErrInvalidInput
+	}
+	now := time.Now().UTC()
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var existing domain.ManualRenewTemplate
+		if err := tx.Clauses(gormutil.LockForNoKeyUpdate()).
+			Where("deleted_at IS NULL AND id = ?", tpl.ID).
+			First(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staticipcontract.ErrManualTemplateNotFound
+			}
+			return err
+		}
+		if err := tx.Model(&domain.ManualRenewTemplate{}).
+			Where("id = ? AND deleted_at IS NULL", tpl.ID).
+			Updates(map[string]any{
+				"name":       tpl.Name,
+				"currency":   tpl.Currency,
+				"is_active":  tpl.IsActive,
+				"sort_order": tpl.SortOrder,
+				"remark":     tpl.Remark,
+				"updated_at": now,
+			}).Error; err != nil {
+			return err
+		}
+
+		var existingPlans []domain.ManualRenewTemplatePlan
+		if err := tx.Where("deleted_at IS NULL AND template_id = ?", tpl.ID).Find(&existingPlans).Error; err != nil {
+			return err
+		}
+		existingByID := make(map[uint]domain.ManualRenewTemplatePlan, len(existingPlans))
+		for _, ep := range existingPlans {
+			existingByID[ep.ID] = ep
+		}
+
+		keepIDs := make(map[uint]struct{}, len(tpl.Plans))
+		savedPlans := make([]domain.ManualRenewTemplatePlan, 0, len(tpl.Plans))
+		for i := range tpl.Plans {
+			plan := tpl.Plans[i]
+			if plan.ID > 0 {
+				if _, ok := existingByID[plan.ID]; ok {
+					keepIDs[plan.ID] = struct{}{}
+					if err := tx.Model(&domain.ManualRenewTemplatePlan{}).
+						Where("id = ? AND template_id = ? AND deleted_at IS NULL", plan.ID, tpl.ID).
+						Updates(map[string]any{
+							"name":          plan.Name,
+							"duration_days": plan.DurationDays,
+							"price_amount":  plan.PriceAmount,
+							"is_active":     plan.IsActive,
+							"sort_order":    plan.SortOrder,
+							"updated_at":    now,
+						}).Error; err != nil {
+						return err
+					}
+					plan.TemplateID = tpl.ID
+					plan.UpdatedAt = now
+					savedPlans = append(savedPlans, plan)
+					continue
+				}
+			}
+			plan.ID = 0
+			plan.TemplateID = tpl.ID
+			plan.CreatedAt = now
+			plan.UpdatedAt = now
+			plan.DeletedAt = nil
+			if err := tx.Create(&plan).Error; err != nil {
+				return err
+			}
+			keepIDs[plan.ID] = struct{}{}
+			savedPlans = append(savedPlans, plan)
+		}
+
+		var deleteIDs []uint
+		for id := range existingByID {
+			if _, keep := keepIDs[id]; !keep {
+				deleteIDs = append(deleteIDs, id)
+			}
+		}
+		if len(deleteIDs) > 0 {
+			if err := tx.Model(&domain.ManualRenewTemplatePlan{}).
+				Where("id IN ? AND template_id = ? AND deleted_at IS NULL", deleteIDs, tpl.ID).
+				Updates(map[string]any{
+					"deleted_at": now,
+					"updated_at": now,
+				}).Error; err != nil {
+				return err
+			}
+		}
+		tpl.CreatedAt = existing.CreatedAt
+		tpl.UpdatedAt = now
+		tpl.Plans = savedPlans
+		return nil
+	})
+}
+
+func (s *Store) DeleteManualTemplate(id uint, now time.Time) error {
+	if id == 0 {
+		return staticipcontract.ErrInvalidInput
+	}
+	ts := now.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var existing domain.ManualRenewTemplate
+		if err := tx.Clauses(gormutil.LockForNoKeyUpdate()).
+			Where("deleted_at IS NULL AND id = ?", id).
+			First(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staticipcontract.ErrManualTemplateNotFound
+			}
+			return err
+		}
+		var refCount int64
+		if err := tx.Model(&domain.Instance{}).
+			Where("deleted_at IS NULL AND source_type = ? AND manual_template_id = ? AND status <> ?", constants.StaticIPSourceManual, id, constants.StaticIPStatusReleased).
+			Count(&refCount).Error; err != nil {
+			return err
+		}
+		if refCount > 0 {
+			return staticipcontract.ErrManualTemplateInUse
+		}
+		if err := tx.Model(&domain.ManualRenewTemplatePlan{}).
+			Where("deleted_at IS NULL AND template_id = ?", id).
+			Updates(map[string]any{"deleted_at": ts, "updated_at": ts}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&domain.ManualRenewTemplate{}).
+			Where("deleted_at IS NULL AND id = ?", id).
+			Updates(map[string]any{"deleted_at": ts, "updated_at": ts}).Error
+	})
+}
+
+func (s *Store) FindActiveManualCredentials(creds []staticipcontract.ManualCredentialKey) (map[staticipcontract.ManualCredentialKey]uint, error) {
+	result := make(map[staticipcontract.ManualCredentialKey]uint)
+	if len(creds) == 0 {
+		return result, nil
+	}
+	wanted := make(map[staticipcontract.ManualCredentialKey]struct{}, len(creds))
+	hostSet := make(map[string]struct{}, len(creds))
+	hosts := make([]string, 0, len(creds))
+	for _, c := range creds {
+		key := staticipcontract.ManualCredentialKey{
+			Host:     strings.ToLower(strings.TrimSpace(c.Host)),
+			Port:     strings.TrimSpace(c.Port),
+			Username: strings.TrimSpace(c.Username),
+		}
+		wanted[key] = struct{}{}
+		if _, ok := hostSet[key.Host]; !ok {
+			hostSet[key.Host] = struct{}{}
+			hosts = append(hosts, key.Host)
+		}
+	}
+	for batch := range slices.Chunk(hosts, 500) {
+		var rows []struct {
+			ID       uint
+			Host     string
+			Port     string
+			Username string
+		}
+		if err := s.db.Model(&domain.Instance{}).
+			Select("id, host, port, username").
+			Where("deleted_at IS NULL AND source_type = ? AND status <> ? AND host IN ?", constants.StaticIPSourceManual, constants.StaticIPStatusReleased, batch).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			key := staticipcontract.ManualCredentialKey{
+				Host:     strings.ToLower(strings.TrimSpace(row.Host)),
+				Port:     strings.TrimSpace(row.Port),
+				Username: strings.TrimSpace(row.Username),
+			}
+			if _, ok := wanted[key]; ok {
+				result[key] = row.ID
+			}
+		}
+	}
+	return result, nil
+}
+
+func (s *Store) CreateManualInstance(inst *domain.Instance) error {
+	if inst == nil {
+		return staticipcontract.ErrInvalidInput
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var dupCount int64
+		if err := tx.Model(&domain.Instance{}).
+			Where("deleted_at IS NULL AND source_type = ? AND status <> ? AND host = ? AND port = ? AND username = ?",
+				constants.StaticIPSourceManual, constants.StaticIPStatusReleased, inst.Host, inst.Port, inst.Username).
+			Count(&dupCount).Error; err != nil {
+			return err
+		}
+		if dupCount > 0 {
+			return staticipcontract.ErrManualInstanceDuplicate
+		}
+		if err := tx.Create(inst).Error; err != nil {
+			if isUniqueConstraintErr(err) {
+				return staticipcontract.ErrManualInstanceDuplicate
+			}
+			return err
+		}
+		return nil
+	})
+}
+
+func (s *Store) CreateManualInstancesBatch(instances []*domain.Instance) error {
+	if len(instances) == 0 {
+		return nil
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.CreateInBatches(instances, 100).Error; err != nil {
+			if isUniqueConstraintErr(err) {
+				return staticipcontract.ErrManualInstanceDuplicate
+			}
+			return err
+		}
+		return nil
+	})
+}
+
+func (s *Store) UpdateManualInstance(id uint, updates map[string]any) (*domain.Instance, error) {
+	if id == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	var result *domain.Instance
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var inst domain.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND id = ?", id).
+			First(&inst).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staticipcontract.ErrNotFound
+			}
+			return err
+		}
+		if !inst.IsManual() {
+			return staticipcontract.ErrInvalidInput
+		}
+		if inst.Status == constants.StaticIPStatusReleased {
+			return staticipcontract.ErrInstanceReleased
+		}
+		nextHost := inst.Host
+		nextPort := inst.Port
+		nextUsername := inst.Username
+		if v, ok := updates["host"].(string); ok {
+			nextHost = v
+		}
+		if v, ok := updates["port"].(string); ok {
+			nextPort = v
+		}
+		if v, ok := updates["username"].(string); ok {
+			nextUsername = v
+		}
+		if nextHost != inst.Host || nextPort != inst.Port || nextUsername != inst.Username {
+			var dupCount int64
+			if err := tx.Model(&domain.Instance{}).
+				Where("deleted_at IS NULL AND id <> ? AND source_type = ? AND status <> ? AND host = ? AND port = ? AND username = ?",
+					id, constants.StaticIPSourceManual, constants.StaticIPStatusReleased, nextHost, nextPort, nextUsername).
+				Count(&dupCount).Error; err != nil {
+				return err
+			}
+			if dupCount > 0 {
+				return staticipcontract.ErrManualInstanceDuplicate
+			}
+		}
+		if err := tx.Model(&domain.Instance{}).
+			Where("id = ? AND deleted_at IS NULL", id).
+			Updates(updates).Error; err != nil {
+			if isUniqueConstraintErr(err) {
+				return staticipcontract.ErrManualInstanceDuplicate
+			}
+			return err
+		}
+		var reloaded domain.Instance
+		if err := tx.Where("deleted_at IS NULL AND id = ?", id).First(&reloaded).Error; err != nil {
+			return err
+		}
+		result = &reloaded
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (s *Store) AssignManualInstances(ids []uint, userID uint, now time.Time, cutoffHours int) ([]domain.Instance, error) {
+	uniqueIDs := dedupeUintSlice(ids)
+	if len(uniqueIDs) == 0 || userID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	slices.Sort(uniqueIDs)
+	ts := now.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	var updated []domain.Instance
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var userCount int64
+		if err := tx.Table("users").Where("id = ? AND deleted_at IS NULL", userID).Count(&userCount).Error; err != nil {
+			return err
+		}
+		if userCount == 0 {
+			return staticipcontract.ErrManualUserNotFound
+		}
+		var items []domain.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND id IN ?", uniqueIDs).
+			Order("id ASC").
+			Find(&items).Error; err != nil {
+			return err
+		}
+		if len(items) != len(uniqueIDs) {
+			return staticipcontract.ErrNotFound
+		}
+		for i := range items {
+			inst := &items[i]
+			if !inst.IsManual() {
+				return staticipcontract.ErrInvalidInput
+			}
+			if inst.Status != constants.StaticIPStatusInStock {
+				return staticipcontract.ErrManualInstanceNotInStock
+			}
+			if inst.PendingOperationID > 0 {
+				return staticipcontract.ErrInstanceOperationPending
+			}
+			if inst.ExpireAt == nil || !inst.ExpireAt.UTC().After(ts) {
+				return staticipcontract.ErrManualInstanceExpired
+			}
+		}
+		for i := range items {
+			inst := &items[i]
+			expireUTC := inst.ExpireAt.UTC()
+			status := constants.StaticIPStatusActive
+			if expireUTC.Sub(ts) <= 7*24*time.Hour {
+				status = constants.StaticIPStatusExpiringSoon
+			}
+			cutoff := expireUTC.Add(-time.Duration(max(cutoffHours, 0)) * time.Hour)
+			if err := tx.Model(&domain.Instance{}).
+				Where("id = ? AND deleted_at IS NULL", inst.ID).
+				Updates(map[string]any{
+					"user_id":            userID,
+					"status":             status,
+					"activated_at":       ts,
+					"renew_cutoff_at":    cutoff,
+					"reminded_tier_days": 0,
+					"reminded_expire_at": nil,
+					"updated_at":         ts,
+				}).Error; err != nil {
+				return err
+			}
+			inst.UserID = userID
+			inst.Status = status
+			inst.ActivatedAt = &ts
+			inst.RenewCutoffAt = &cutoff
+			inst.RemindedTierDays = 0
+			inst.RemindedExpireAt = nil
+			inst.UpdatedAt = ts
+		}
+		updated = items
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+func (s *Store) ReclaimManualInstance(id uint, now time.Time) (*domain.Instance, error) {
+	if id == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	ts := now.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	var result *domain.Instance
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var inst domain.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND id = ?", id).
+			First(&inst).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staticipcontract.ErrNotFound
+			}
+			return err
+		}
+		if !inst.IsManual() {
+			return staticipcontract.ErrInvalidInput
+		}
+		if inst.Status == constants.StaticIPStatusReleased {
+			return staticipcontract.ErrInstanceReleased
+		}
+		if inst.Status == constants.StaticIPStatusInStock {
+			cp := inst
+			result = &cp
+			return nil
+		}
+		if inst.PendingOperationID > 0 {
+			return staticipcontract.ErrInstanceOperationPending
+		}
+		nextStatus := constants.StaticIPStatusExpired
+		if inst.ExpireAt != nil && inst.ExpireAt.UTC().After(ts) {
+			nextStatus = constants.StaticIPStatusInStock
+		}
+		if err := tx.Model(&domain.Instance{}).
+			Where("id = ? AND deleted_at IS NULL", inst.ID).
+			Updates(map[string]any{
+				"user_id":            0,
+				"order_id":           0,
+				"order_no":           "",
+				"user_note":          "",
+				"activated_at":       nil,
+				"status":             nextStatus,
+				"reminded_tier_days": 0,
+				"reminded_expire_at": nil,
+				"updated_at":         ts,
+			}).Error; err != nil {
+			return err
+		}
+		inst.UserID = 0
+		inst.OrderID = 0
+		inst.OrderNo = ""
+		inst.UserNote = ""
+		inst.ActivatedAt = nil
+		inst.Status = nextStatus
+		inst.RemindedTierDays = 0
+		inst.RemindedExpireAt = nil
+		inst.UpdatedAt = ts
+		cp := inst
+		result = &cp
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (s *Store) UserExists(userID uint) (bool, error) {
+	if userID == 0 {
+		return false, nil
+	}
+	var count int64
+	if err := s.db.Table("users").Where("id = ? AND deleted_at IS NULL", userID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func isUniqueConstraintErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint") ||
+		strings.Contains(msg, "duplicate key value") ||
+		strings.Contains(msg, "sqlstate 23505")
 }

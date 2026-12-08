@@ -22,6 +22,17 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.POST("/static-ips/:id/reset-password", handler.ResetInstancePassword)
 	authorized.POST("/static-ips/:id/release", handler.ReleaseInstance)
 	authorized.POST("/static-ips/expiry-scan", handler.TriggerExpiryScan)
+	authorized.GET("/static-ips/manual/instances", handler.ListManualInstances)
+	authorized.POST("/static-ips/manual/instances", handler.CreateManualInstance)
+	authorized.POST("/static-ips/manual/instances/batch-import", handler.BatchImportManualInstances)
+	authorized.POST("/static-ips/manual/instances/batch-assign", handler.BatchAssignManualInstances)
+	authorized.PUT("/static-ips/manual/instances/:id", handler.UpdateManualInstance)
+	authorized.POST("/static-ips/manual/instances/:id/assign", handler.AssignManualInstance)
+	authorized.POST("/static-ips/manual/instances/:id/reclaim", handler.ReclaimManualInstance)
+	authorized.GET("/static-ips/manual/templates", handler.ListManualTemplates)
+	authorized.POST("/static-ips/manual/templates", handler.CreateManualTemplate)
+	authorized.PUT("/static-ips/manual/templates/:id", handler.UpdateManualTemplate)
+	authorized.DELETE("/static-ips/manual/templates/:id", handler.DeleteManualTemplate)
 }
 
 // RegisterUserRoutes 挂载前台会员“我的静态 IP”路由。

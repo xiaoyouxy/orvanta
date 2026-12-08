@@ -42,4 +42,5 @@ var (
 	ErrManualOperationNotPaid     = errors.New("manual static ip renewal operation is not awaiting confirmation")
 	ErrManualOrderNotMember       = errors.New("manual static ip pool fulfillment requires a registered member order")
 	ErrManualFulfillmentBlocked   = errors.New("order has a static ip manual renewal operation and must be confirmed via manual renewal workflow")
+	ErrManualUserNotFound         = errors.New("manual static ip target user not found")
 )

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/i18n"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
@@ -36,6 +37,15 @@ type AdminService interface {
 	ResetAdminInstancePassword(ctx context.Context, adminID, instanceID uint) (*domain.AdminInstanceView, error)
 	AdminReleaseInstance(id uint, reason string) (*domain.Instance, error)
 	ScanExpiringInstances(ctx context.Context, now time.Time) (*domain.ExpiryScanResult, error)
+	ListManualTemplates(activeOnly bool) ([]domain.ManualRenewTemplate, error)
+	CreateManualTemplate(input staticipcontract.SaveManualTemplateInput) (*domain.ManualRenewTemplate, error)
+	UpdateManualTemplate(id uint, input staticipcontract.SaveManualTemplateInput) (*domain.ManualRenewTemplate, error)
+	DeleteManualTemplate(id uint) error
+	CreateManualInstance(input staticipcontract.CreateManualInstanceInput) (*domain.AdminInstanceView, error)
+	UpdateManualInstance(id uint, input staticipcontract.UpdateManualInstanceInput) (*domain.AdminInstanceView, error)
+	BatchImportManualInstances(input staticipcontract.BatchImportManualInstancesInput) (*staticipcontract.BatchImportManualInstancesResult, error)
+	AssignManualInstances(input staticipcontract.AssignManualInstancesInput) ([]domain.AdminInstanceView, error)
+	ReclaimManualInstance(id uint) (*domain.AdminInstanceView, error)
 }
 
 // AdminHandler 处理后台静态 IP 选品、SKU 绑定、续费方案配置及实例管理请求。
@@ -253,8 +263,19 @@ func (h *AdminHandler) SaveRenewPlans(c *gin.Context) {
 
 // ListInstances 后台分页查询全部静态 IP 实例。
 func (h *AdminHandler) ListInstances(c *gin.Context) {
+	h.listInstancesWithSource(c, strings.TrimSpace(c.Query("source_type")))
+}
+
+// ListManualInstances 后台分页查询自有静态 IP 实例（含库存池筛选）。
+func (h *AdminHandler) ListManualInstances(c *gin.Context) {
+	h.listInstancesWithSource(c, constants.StaticIPSourceManual)
+}
+
+func (h *AdminHandler) listInstancesWithSource(c *gin.Context, sourceType string) {
 	page, pageSize := ginutil.ParsePagination(c)
 	filter := staticipcontract.InstanceListFilter{
+		SourceType:      sourceType,
+		Protocol:        strings.TrimSpace(c.Query("protocol")),
 		UserEmail:       strings.TrimSpace(c.Query("user_email")),
 		OrderNo:         strings.TrimSpace(c.Query("order_no")),
 		UpstreamOrderNo: strings.TrimSpace(c.Query("upstream_order_no")),
@@ -262,8 +283,25 @@ func (h *AdminHandler) ListInstances(c *gin.Context) {
 		Status:          strings.TrimSpace(c.Query("status")),
 		ExitIP:          strings.TrimSpace(c.Query("exit_ip")),
 		Keyword:         strings.TrimSpace(c.Query("keyword")),
+		ExcludeExpired:  strings.EqualFold(strings.TrimSpace(c.Query("exclude_expired")), "true") || strings.TrimSpace(c.Query("exclude_expired")) == "1",
 		Page:            page,
 		PageSize:        pageSize,
+	}
+	if raw := strings.TrimSpace(c.Query("manual_template_id")); raw != "" {
+		id, err := ginutil.ParseQueryUint(raw, true)
+		if err != nil {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+			return
+		}
+		filter.ManualTemplateID = id
+	}
+	if raw := strings.TrimSpace(c.Query("local_product_id")); raw != "" {
+		id, err := ginutil.ParseQueryUint(raw, true)
+		if err != nil {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+			return
+		}
+		filter.LocalProductID = id
 	}
 	if raw := strings.TrimSpace(c.Query("user_id")); raw != "" {
 		id, err := ginutil.ParseQueryUint(raw, true)
@@ -397,6 +435,183 @@ func (h *AdminHandler) TriggerExpiryScan(c *gin.Context) {
 	response.Success(c, result)
 }
 
+// CreateManualInstance 后台单条录入自有静态 IP 实例。
+func (h *AdminHandler) CreateManualInstance(c *gin.Context) {
+	var req staticipcontract.CreateManualInstanceInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	view, err := h.service.CreateManualInstance(req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_save_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+// UpdateManualInstance 后台编辑自有静态 IP 实例。
+func (h *AdminHandler) UpdateManualInstance(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req staticipcontract.UpdateManualInstanceInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	view, err := h.service.UpdateManualInstance(id, req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_save_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+// BatchImportManualInstances 后台按行批量导入自有静态 IP 实例（支持预览与逐行回执）。
+func (h *AdminHandler) BatchImportManualInstances(c *gin.Context) {
+	var req staticipcontract.BatchImportManualInstancesInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	res, err := h.service.BatchImportManualInstances(req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_save_failed")
+		return
+	}
+	locale := i18n.ResolveLocale(c)
+	for idx := range res.Items {
+		if res.Items[idx].ErrorKey != "" {
+			res.Items[idx].Message = i18n.T(locale, res.Items[idx].ErrorKey)
+		}
+	}
+	response.Success(c, res)
+}
+
+type assignSingleManualInstanceRequest struct {
+	UserID uint `json:"user_id" binding:"required"`
+}
+
+// AssignManualInstance 后台将单条库存自有静态 IP 指派给注册会员。
+func (h *AdminHandler) AssignManualInstance(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req assignSingleManualInstanceRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	views, err := h.service.AssignManualInstances(staticipcontract.AssignManualInstancesInput{
+		InstanceIDs: []uint{id},
+		UserID:      req.UserID,
+	})
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_assign_failed")
+		return
+	}
+	if len(views) == 0 {
+		response.Success(c, nil)
+		return
+	}
+	response.Success(c, views[0])
+}
+
+// BatchAssignManualInstances 后台批量将多条库存自有静态 IP 指派给注册会员。
+func (h *AdminHandler) BatchAssignManualInstances(c *gin.Context) {
+	var req staticipcontract.AssignManualInstancesInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	views, err := h.service.AssignManualInstances(req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_assign_failed")
+		return
+	}
+	response.Success(c, views)
+}
+
+// ReclaimManualInstance 后台将无在途续费单的自有静态 IP 回收回库存池。
+func (h *AdminHandler) ReclaimManualInstance(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	view, err := h.service.ReclaimManualInstance(id)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_reclaim_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+// ListManualTemplates 后台查询自有静态 IP 续费模板列表。
+func (h *AdminHandler) ListManualTemplates(c *gin.Context) {
+	activeOnly := strings.EqualFold(strings.TrimSpace(c.Query("active_only")), "true") || strings.TrimSpace(c.Query("active_only")) == "1"
+	items, err := h.service.ListManualTemplates(activeOnly)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_template_fetch_failed")
+		return
+	}
+	response.Success(c, items)
+}
+
+// CreateManualTemplate 后台新增自有静态 IP 续费模板。
+func (h *AdminHandler) CreateManualTemplate(c *gin.Context) {
+	var req staticipcontract.SaveManualTemplateInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	tpl, err := h.service.CreateManualTemplate(req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_template_save_failed")
+		return
+	}
+	response.Success(c, tpl)
+}
+
+// UpdateManualTemplate 后台更新自有静态 IP 续费模板。
+func (h *AdminHandler) UpdateManualTemplate(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req staticipcontract.SaveManualTemplateInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	tpl, err := h.service.UpdateManualTemplate(id, req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_template_save_failed")
+		return
+	}
+	response.Success(c, tpl)
+}
+
+// DeleteManualTemplate 后台删除未被未释放实例引用的自有静态 IP 续费模板。
+func (h *AdminHandler) DeleteManualTemplate(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	if err := h.service.DeleteManualTemplate(id); err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_template_save_failed")
+		return
+	}
+	response.Success(c, gin.H{"deleted": true})
+}
+
 func parseRequiredQueryUint(c *gin.Context, key string) (uint, bool) {
 	raw := strings.TrimSpace(c.Query(key))
 	if raw == "" {
@@ -453,6 +668,32 @@ func respondStaticIPError(c *gin.Context, err error, fallbackKey string) {
 		ginutil.RespondError(c, response.CodeTooManyRequests, "error.static_ip_password_reset_cooldown", nil)
 	case errors.Is(err, staticipcontract.ErrInstanceReleased):
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_released", nil)
+	case errors.Is(err, staticipcontract.ErrInstanceOperationPending):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_operation_pending", nil)
+	case errors.Is(err, staticipcontract.ErrManualTemplateNotFound):
+		ginutil.RespondError(c, response.CodeNotFound, "error.static_ip_manual_template_not_found", nil)
+	case errors.Is(err, staticipcontract.ErrManualTemplateInUse):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_template_in_use", nil)
+	case errors.Is(err, staticipcontract.ErrManualTemplateDisabled):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_template_disabled", nil)
+	case errors.Is(err, staticipcontract.ErrManualInstanceNotInStock):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_not_in_stock", nil)
+	case errors.Is(err, staticipcontract.ErrManualInstanceDuplicate):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_duplicate", nil)
+	case errors.Is(err, staticipcontract.ErrManualInstanceExpired):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_expired", nil)
+	case errors.Is(err, staticipcontract.ErrManualRenewBatchMismatch):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_renew_batch_mismatch", nil)
+	case errors.Is(err, staticipcontract.ErrManualRenewCutoffPassed):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_renew_cutoff_passed", nil)
+	case errors.Is(err, staticipcontract.ErrManualOperationNotPaid):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_operation_not_paid", nil)
+	case errors.Is(err, staticipcontract.ErrManualOrderNotMember):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_order_not_member", nil)
+	case errors.Is(err, staticipcontract.ErrManualFulfillmentBlocked):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_fulfillment_blocked", nil)
+	case errors.Is(err, staticipcontract.ErrManualUserNotFound):
+		ginutil.RespondError(c, response.CodeNotFound, "error.static_ip_manual_user_not_found", nil)
 	case errors.Is(err, staticipcontract.ErrQueueUnavailable):
 		ginutil.RespondError(c, response.CodeInternal, "error.queue_unavailable", nil)
 	default:

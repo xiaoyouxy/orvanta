@@ -40,6 +40,7 @@ import (
 	reconciliationprocurement "github.com/dujiao-next/internal/modules/reconciliation/infrastructure/procurementreader"
 	reconciliationqueue "github.com/dujiao-next/internal/modules/reconciliation/infrastructure/queueadapter"
 	reconciliationupstream "github.com/dujiao-next/internal/modules/reconciliation/infrastructure/upstreamreader"
+	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
 	staticipapp "github.com/dujiao-next/internal/modules/staticip/application"
 	staticipnotifier "github.com/dujiao-next/internal/modules/staticip/infrastructure/notifier"
@@ -175,6 +176,9 @@ func (c *Container) initIntegrationServices() {
 		ProviderGateway:  staticipprovider.New(c.SiteConnectionService),
 		OrderReader:      staticiporderreader.New(c.OrderStore),
 		CurrencyProvider: c.SettingService,
+		ManualConfig:     staticIPManualConfigAdapter{settings: c.SettingService},
+		ManualTemplates:  c.StaticIPRepo,
+		ManualInstances:  c.StaticIPRepo,
 		Operations:       c.StaticIPRepo,
 		OrderCreator: staticiporderadapter.New(
 			c.StaticIPRepo,
@@ -236,4 +240,19 @@ func (c *Container) initIntegrationServices() {
 		telegrambroadcast.NewDispatcher(c.QueueClient),
 		telegramNotifyService,
 	)
+}
+
+type staticIPManualConfigAdapter struct {
+	settings *settingsapp.Service
+}
+
+func (a staticIPManualConfigAdapter) GetManualRenewCutoffHours() int {
+	if a.settings == nil {
+		return 12
+	}
+	setting, err := a.settings.GetStaticIPManualSetting()
+	if err != nil {
+		return 12
+	}
+	return setting.RenewCutoffHours
 }

@@ -42,6 +42,7 @@ type RenewPlanRepository interface {
 // OperationRepository 负责静态 IP 续费等操作单与原子履约落库。
 type OperationRepository interface {
 	GetByOrderID(orderID uint) (*domain.Operation, error)
+	ListOperationsByIDs(ids []uint) (map[uint]domain.Operation, error)
 	ApplyRenewFulfillment(cmd ApplyRenewFulfillmentCommand) (*domain.Operation, error)
 	ApplyBandwidthChangeFulfillment(cmd ApplyBandwidthChangeFulfillmentCommand) (*domain.Operation, error)
 	MarkTerminatedByOrderID(localOrderID uint, status, reason string, now time.Time) error
@@ -102,4 +103,25 @@ type CurrencyProvider interface {
 // ManualConfigReader 读取自有静态 IP 托管系统配置（在开启事务前调用）。
 type ManualConfigReader interface {
 	GetManualRenewCutoffHours() int
+}
+
+// ManualTemplateRepository 负责自有静态 IP 续费模板与周期方案的持久化。
+type ManualTemplateRepository interface {
+	ListManualTemplates(activeOnly bool) ([]domain.ManualRenewTemplate, error)
+	GetManualTemplateByID(id uint) (*domain.ManualRenewTemplate, error)
+	ListManualTemplatesByIDs(ids []uint) (map[uint]domain.ManualRenewTemplate, error)
+	CreateManualTemplate(tpl *domain.ManualRenewTemplate) error
+	UpdateManualTemplate(tpl *domain.ManualRenewTemplate) error
+	DeleteManualTemplate(id uint, now time.Time) error
+}
+
+// ManualInstanceRepository 负责自有静态 IP 实例录入、批量导入、编辑、分配与回收持久化。
+type ManualInstanceRepository interface {
+	CreateManualInstance(inst *domain.Instance) error
+	CreateManualInstancesBatch(instances []*domain.Instance) error
+	FindActiveManualCredentials(creds []ManualCredentialKey) (map[ManualCredentialKey]uint, error)
+	UpdateManualInstance(id uint, updates map[string]any) (*domain.Instance, error)
+	AssignManualInstances(ids []uint, userID uint, now time.Time, cutoffHours int) ([]domain.Instance, error)
+	ReclaimManualInstance(id uint, now time.Time) (*domain.Instance, error)
+	UserExists(userID uint) (bool, error)
 }
