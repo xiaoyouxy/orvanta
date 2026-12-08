@@ -93,3 +93,26 @@ export const isAdminProductCategorySelectable = (
 ) => {
   return (childCountMap.get(category.id) || 0) === 0
 }
+
+export type AdminProductCategoryValidationResult = 'ok' | 'missing' | 'non_leaf'
+
+export const validateAdminProductCategorySelection = (
+  categoryID: number | null | undefined,
+  categoryMap: Map<number, AdminCategory>,
+  childCountMap: Map<number, number>,
+  initialCategoryID: number | null = null,
+): AdminProductCategoryValidationResult => {
+  const normalizedCategoryID = Number(categoryID)
+  if (!Number.isFinite(normalizedCategoryID) || normalizedCategoryID <= 0) {
+    return 'missing'
+  }
+  const exactCategoryID = Math.floor(normalizedCategoryID)
+  const category = categoryMap.get(exactCategoryID)
+  if (!category) {
+    return 'missing'
+  }
+  if (isAdminProductCategorySelectable(category, childCountMap) || initialCategoryID === exactCategoryID) {
+    return 'ok'
+  }
+  return 'non_leaf'
+}

@@ -16,7 +16,7 @@ import { Dialog, DialogScrollContent, DialogHeader, DialogTitle } from '@/compon
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { notifyError } from '@/utils/notify'
 import { getLocalizedText } from '@/utils/format'
-import { buildAdminCategoryPath, createAdminCategoryChildCountMap, createAdminCategoryMap, flattenAdminCategories, isAdminProductCategorySelectable } from '@/utils/category'
+import { buildAdminCategoryPath, createAdminCategoryChildCountMap, createAdminCategoryMap, flattenAdminCategories, validateAdminProductCategorySelection } from '@/utils/category'
 
 const props = defineProps<{
   modelValue: boolean
@@ -79,14 +79,12 @@ const getCategoryRequiredError = () => {
 }
 
 const isProductCategorySelectable = (categoryID: number | null | undefined) => {
-  const normalizedCategoryID = Number(categoryID)
-  if (!Number.isFinite(normalizedCategoryID) || normalizedCategoryID <= 0) return false
-
-  const exactCategoryID = Math.floor(normalizedCategoryID)
-  const category = categoryMap.value.get(exactCategoryID)
-  if (!category) return false
-
-  return isAdminProductCategorySelectable(category, categoryChildCountMap.value) || initialCategoryID.value === exactCategoryID
+  return validateAdminProductCategorySelection(
+    categoryID,
+    categoryMap.value,
+    categoryChildCountMap.value,
+    initialCategoryID.value,
+  ) === 'ok'
 }
 
 type SKUFormItem = {
@@ -623,13 +621,19 @@ const closeModal = () => {
 const handleSubmit = async () => {
   submitting.value = true
   try {
-    const normalizedCategoryID = Number(form.category_id)
-    if (!Number.isFinite(normalizedCategoryID) || normalizedCategoryID <= 0) {
+    const categoryValidation = validateAdminProductCategorySelection(
+      form.category_id,
+      categoryMap.value,
+      categoryChildCountMap.value,
+      initialCategoryID.value,
+    )
+    if (categoryValidation === 'missing') {
       throw new Error(getCategoryRequiredError())
     }
-    if (!isProductCategorySelectable(normalizedCategoryID)) {
+    if (categoryValidation === 'non_leaf') {
       throw new Error(getCategoryLeafTip())
     }
+    const normalizedCategoryID = Number(form.category_id)
 
     const normalizedSKUs = normalizeSKUsForSubmit()
     const activeSKU = normalizedSKUs.find((item) => item.is_active)
