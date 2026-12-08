@@ -9,7 +9,9 @@ import (
 	orderapp "github.com/dujiao-next/internal/modules/order/application"
 	orderrefund "github.com/dujiao-next/internal/modules/order/application/refund"
 	ordercontract "github.com/dujiao-next/internal/modules/order/contract"
+	paymentapp "github.com/dujiao-next/internal/modules/payment/application"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
+	staticipapp "github.com/dujiao-next/internal/modules/staticip/application"
 	staticipsupplycontract "github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	walletcontract "github.com/dujiao-next/internal/modules/wallet/contract"
 	"github.com/dujiao-next/internal/shared/money"
@@ -191,6 +193,52 @@ func formatManualFulfillmentSettlementMessage(prev string) string {
 	return prefix + ": " + trimmed
 }
 
+type staticIPManualPaymentHookAdapter struct {
+	staticIP *staticipapp.Service
+	refunds  *orderrefund.Service
+}
+
+func (a staticIPManualPaymentHookAdapter) InspectManualRenewalOrder(orderID uint) (paymentapp.StaticIPManualRenewalMeta, error) {
+	if a.staticIP == nil {
+		return paymentapp.StaticIPManualRenewalMeta{}, nil
+	}
+	meta, err := a.staticIP.InspectManualRenewalOrder(orderID)
+	if err != nil {
+		return paymentapp.StaticIPManualRenewalMeta{}, err
+	}
+	return paymentapp.StaticIPManualRenewalMeta{
+		IsManualRenewal:  meta.IsManualRenewal,
+		OperationID:      meta.OperationID,
+		OperationStatus:  meta.OperationStatus,
+		EarliestCutoffAt: meta.EarliestCutoffAt,
+	}, nil
+}
+
+func (a staticIPManualPaymentHookAdapter) OnManualRenewalOrderPaid(orderID uint, paidAt time.Time, outOfWindow bool) (bool, error) {
+	if a.staticIP == nil {
+		return false, nil
+	}
+	return a.staticIP.OnManualRenewalOrderPaid(orderID, paidAt, outOfWindow)
+}
+
+func (a staticIPManualPaymentHookAdapter) AutoRefundConflictedManualRenewal(orderID uint, paymentID uint, amount decimal.Decimal) error {
+	if a.refunds == nil || orderID == 0 || !amount.IsPositive() {
+		return nil
+	}
+	_, _, _, err := a.refunds.AdminRefundToWallet(orderrefund.AdminRefundToWalletInput{
+		OrderID:               orderID,
+		Amount:                money.FromDecimal(amount),
+		Remark:                "自有静态 IP 超窗迟到支付与新续费单冲突，自动退回余额",
+		Reference:             "order:" + formatUint(orderID) + ":late_conflict_refund:" + formatUint(paymentID),
+		SkipRefundWindowCheck: true,
+	})
+	return err
+}
+
+func formatUint(v uint) string {
+	return decimal.NewFromInt(int64(v)).String()
+}
+
 // wireServiceDependencies 收口构造后才能建立的双向或延迟依赖。
 func (c *Container) wireServiceDependencies() {
 	c.UserAuthService.SetMemberLevelService(c.MemberLevelService)
@@ -201,6 +249,7 @@ func (c *Container) wireServiceDependencies() {
 	}
 	if c.OrderService != nil && c.StaticIPService != nil {
 		c.OrderService.SetOrderCancelHook(c.StaticIPService)
+		c.OrderService.SetStaticIPManualRenewalChecker(c.StaticIPService)
 	}
 	if c.OrderService != nil && c.StaticIPSupplyService != nil {
 		c.OrderService.SetStaticIPRouteChecker(staticIPOrderRouteChecker{
@@ -223,7 +272,19 @@ func (c *Container) wireServiceDependencies() {
 	c.PaymentService.SetMemberLevelService(c.MemberLevelService)
 	c.PaymentService.SetProcurementService(c.ProcurementOrderService)
 	c.PaymentService.SetDownstreamCallbackService(c.DownstreamCallbackService)
+	if c.StaticIPService != nil {
+		c.PaymentService.SetStaticIPManualRenewalHook(staticIPManualPaymentHookAdapter{
+			staticIP: c.StaticIPService,
+			refunds:  c.OrderRefundService,
+		})
+		if c.ManualStaticIPFulfillService != nil {
+			c.StaticIPService.SetDeliveryNotifier(c.ManualStaticIPFulfillService)
+		}
+	}
 	c.FulfillmentService.SetDownstreamCallbackService(c.DownstreamCallbackService)
+	if c.FulfillmentService != nil && c.StaticIPService != nil {
+		c.FulfillmentService.SetStaticIPManualRenewalChecker(c.StaticIPService)
+	}
 	if c.FulfillmentService != nil && c.ProcurementOrderRepo != nil {
 		var staticIPTerminator staticIPOperationTerminator
 		if c.StaticIPService != nil {

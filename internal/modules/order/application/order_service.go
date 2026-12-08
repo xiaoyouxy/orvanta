@@ -34,26 +34,27 @@ import (
 
 // OrderService 订单服务
 type OrderService struct {
-	orderStore              ordercontract.Store
-	userRepo                usercontract.Store
-	productRepo             productcontract.Repository
-	productSKURepo          productcontract.SKURepository
-	couponRepo              couponcontract.Repository
-	couponUsageRepo         couponcontract.UsageRepository
-	promotionRepo           promotioncontract.Repository
-	queueClient             ordercontract.Queue
-	settingService          *settingsapp.Service
-	defaultEmailConfig      config.EmailConfig
-	walletService           *walletapp.Service
-	affiliateSvc            AffiliateOrderLifecycle
-	memberLevelService      OrderMemberLevelService
-	resellerPricingResolver *ResellerPricingResolver
-	resellerAccounting      resellerAccountingTransactions
-	riskControlSvc          orderriskcontract.Controller
-	productMappingService   upstreamStockEnsurer
-	staticIPRouteChecker    StaticIPRouteChecker
-	orderCancelHook         ordercontract.OrderCancelHook
-	expireMinutes           int
+	orderStore                 ordercontract.Store
+	userRepo                   usercontract.Store
+	productRepo                productcontract.Repository
+	productSKURepo             productcontract.SKURepository
+	couponRepo                 couponcontract.Repository
+	couponUsageRepo            couponcontract.UsageRepository
+	promotionRepo              promotioncontract.Repository
+	queueClient                ordercontract.Queue
+	settingService             *settingsapp.Service
+	defaultEmailConfig         config.EmailConfig
+	walletService              *walletapp.Service
+	affiliateSvc               AffiliateOrderLifecycle
+	memberLevelService         OrderMemberLevelService
+	resellerPricingResolver    *ResellerPricingResolver
+	resellerAccounting         resellerAccountingTransactions
+	riskControlSvc             orderriskcontract.Controller
+	productMappingService      upstreamStockEnsurer
+	staticIPRouteChecker       StaticIPRouteChecker
+	staticIPManualRenewalGuard StaticIPManualRenewalOrderChecker
+	orderCancelHook            ordercontract.OrderCancelHook
+	expireMinutes              int
 }
 
 type OrderMemberLevelService interface {
@@ -90,6 +91,11 @@ type StaticIPRouteChecker interface {
 	EnsurePurchaseRouteHealthy(localSKUID uint) error
 }
 
+// StaticIPManualRenewalOrderChecker 判定订单是否关联未终结的自有静态 IP 人工续费操作单。
+type StaticIPManualRenewalOrderChecker interface {
+	IsStaticIPManualRenewalOrder(orderID uint) (bool, error)
+}
+
 // OrderServiceOptions 订单服务构造参数
 type OrderServiceOptions struct {
 	OrderStore              ordercontract.Store
@@ -119,6 +125,14 @@ func (s *OrderService) SetProductMappingService(svc upstreamStockEnsurer) {
 		return
 	}
 	s.productMappingService = svc
+}
+
+// SetStaticIPManualRenewalChecker 注入自有静态 IP 人工续费互斥校验器。
+func (s *OrderService) SetStaticIPManualRenewalChecker(checker StaticIPManualRenewalOrderChecker) {
+	if s == nil {
+		return
+	}
+	s.staticIPManualRenewalGuard = checker
 }
 
 // SetStaticIPRouteChecker 注入静态 IP 路由健康校验器（用于下单前阻断无健康路由的静态 IP SKU）。

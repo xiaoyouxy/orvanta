@@ -33,6 +33,11 @@ func RegisterAdminRoutes(authorized gin.IRoutes, handler *AdminHandler) {
 	authorized.POST("/static-ips/manual/templates", handler.CreateManualTemplate)
 	authorized.PUT("/static-ips/manual/templates/:id", handler.UpdateManualTemplate)
 	authorized.DELETE("/static-ips/manual/templates/:id", handler.DeleteManualTemplate)
+	authorized.POST("/static-ips/manual/fulfill-order", handler.FulfillOrderFromManualPool)
+	authorized.GET("/static-ips/manual/renewals", handler.ListManualRenewals)
+	authorized.GET("/static-ips/manual/renewals/:id", handler.GetManualRenewal)
+	authorized.POST("/static-ips/manual/renewals/:id/confirm", handler.ConfirmManualRenewal)
+	authorized.POST("/static-ips/manual/renewals/:id/fail", handler.FailManualRenewal)
 }
 
 // RegisterUserRoutes 挂载前台会员“我的静态 IP”路由。

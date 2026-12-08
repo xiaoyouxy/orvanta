@@ -68,6 +68,7 @@ type PaymentService struct {
 	memberLevelSvc          MemberLevelProgressor
 	paymentProviderRegistry paymentcontract.GatewayRegistry
 	resellerAccounting      resellerAccountingTransactions
+	staticIPManualHook      StaticIPManualRenewalHook
 }
 
 type MemberLevelProgressor interface {

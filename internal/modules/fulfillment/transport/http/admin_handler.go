@@ -15,11 +15,12 @@ import (
 )
 
 var (
-	ErrFulfillmentExists    = errors.New("fulfillment exists")
-	ErrFulfillmentInvalid   = errors.New("fulfillment invalid")
-	ErrOrderStatusInvalid   = errors.New("order status invalid")
-	ErrOrderNotFound        = errors.New("order not found")
-	ErrProcurementNotFailed = errors.New("procurement not eligible for manual fulfillment")
+	ErrFulfillmentExists            = errors.New("fulfillment exists")
+	ErrFulfillmentInvalid           = errors.New("fulfillment invalid")
+	ErrOrderStatusInvalid           = errors.New("order status invalid")
+	ErrOrderNotFound                = errors.New("order not found")
+	ErrProcurementNotFailed         = errors.New("procurement not eligible for manual fulfillment")
+	ErrStaticIPManualRenewalBlocked = errors.New("order has static ip manual renewal operation")
 )
 
 // CreateManualInput 创建人工交付输入。
@@ -94,6 +95,8 @@ func (h *AdminHandler) AdminCreateFulfillment(c *gin.Context) {
 			ginutil.RespondError(c, response.CodeNotFound, "error.order_not_found", nil)
 		case errors.Is(err, ErrProcurementNotFailed):
 			ginutil.RespondError(c, response.CodeBadRequest, "error.fulfillment_procurement_not_failed", nil)
+		case errors.Is(err, ErrStaticIPManualRenewalBlocked):
+			ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_manual_fulfillment_blocked", nil)
 		default:
 			ginutil.RespondError(c, response.CodeInternal, "error.fulfillment_create_failed", err)
 		}

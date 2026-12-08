@@ -22,6 +22,7 @@ var (
 	ErrWalletInvalidAmount        = errors.New("wallet invalid amount")
 	ErrWalletRefundExceeded       = errors.New("wallet refund exceeded")
 	ErrWalletNotSupportedForGuest = errors.New("wallet not supported for guest")
+	ErrStaticIPOperationPending   = errors.New("static ip operation pending")
 )
 
 // AdminRefundListQuery 管理端退款列表查询。
@@ -227,6 +228,8 @@ func (h *AdminRefundHandler) AdminRefundOrderToWallet(c *gin.Context) {
 			ginutil.RespondError(c, response.CodeBadRequest, "error.order_status_invalid", nil)
 		case errors.Is(err, ErrOrderRefundExpired):
 			ginutil.RespondError(c, response.CodeBadRequest, "error.order_refund_expired", nil)
+		case errors.Is(err, ErrStaticIPOperationPending):
+			ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_operation_pending", nil)
 		case errors.Is(err, ErrWalletInvalidAmount), errors.Is(err, ErrWalletRefundExceeded), errors.Is(err, ErrWalletNotSupportedForGuest):
 			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 		default:
@@ -277,6 +280,8 @@ func (h *AdminRefundHandler) AdminManualRefundOrder(c *gin.Context) {
 			ginutil.RespondError(c, response.CodeBadRequest, "error.order_status_invalid", nil)
 		case errors.Is(err, ErrOrderRefundExpired):
 			ginutil.RespondError(c, response.CodeBadRequest, "error.order_refund_expired", nil)
+		case errors.Is(err, ErrStaticIPOperationPending):
+			ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_operation_pending", nil)
 		case errors.Is(err, ErrWalletInvalidAmount), errors.Is(err, ErrWalletRefundExceeded):
 			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 		default:

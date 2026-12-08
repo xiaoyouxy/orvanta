@@ -41,4 +41,5 @@ var (
 	ErrResellerPriceBelowBase     = resellercontract.ErrPriceBelowBase
 	ErrResellerMarkupExceeded     = resellercontract.ErrMarkupExceeded
 	ErrResellerPricingModeInvalid = resellercontract.ErrPricingModeInvalid
+	ErrStaticIPOperationPending   = errors.New("static ip instance has a pending renewal operation")
 )

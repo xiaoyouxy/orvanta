@@ -550,6 +550,7 @@ func mapOrderTransportError(err error) error {
 		{orderapp.ErrGuestOrderNotFound, ordertransport.ErrGuestOrderNotFound},
 		{orderapp.ErrOrderCancelNotAllowed, ordertransport.ErrOrderCancelNotAllowed},
 		{orderapp.ErrOrderRefundExpired, ordertransport.ErrOrderRefundExpired},
+		{orderapp.ErrStaticIPOperationPending, ordertransport.ErrStaticIPOperationPending},
 		{walletcontract.ErrInvalidAmount, ordertransport.ErrWalletInvalidAmount},
 		{walletcontract.ErrRefundExceeded, ordertransport.ErrWalletRefundExceeded},
 		{walletcontract.ErrNotSupportedForGuest, ordertransport.ErrWalletNotSupportedForGuest},

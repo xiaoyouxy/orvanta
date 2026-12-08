@@ -36,6 +36,8 @@ type Options struct {
 	ManualConfig       staticipcontract.ManualConfigReader
 	ManualTemplates    staticipcontract.ManualTemplateRepository
 	ManualInstances    staticipcontract.ManualInstanceRepository
+	ManualRenewals     staticipcontract.ManualRenewalRepository
+	DeliveryNotifier   staticipcontract.ManualRenewalDeliveryNotifier
 	Operations         staticipcontract.OperationRepository
 	OrderCreator       staticipcontract.RenewOrderCreator
 	ExpiryNotifier     staticipcontract.ExpiryNotifier
@@ -54,6 +56,8 @@ type Service struct {
 	manualConfig        staticipcontract.ManualConfigReader
 	manualTemplates     staticipcontract.ManualTemplateRepository
 	manualInstances     staticipcontract.ManualInstanceRepository
+	manualRenewals      staticipcontract.ManualRenewalRepository
+	deliveryNotifier    staticipcontract.ManualRenewalDeliveryNotifier
 	operations          staticipcontract.OperationRepository
 	orderCreator        staticipcontract.RenewOrderCreator
 	expiryNotifier      staticipcontract.ExpiryNotifier
@@ -84,6 +88,12 @@ func NewService(opts Options) *Service {
 			manualInstances = repo
 		}
 	}
+	manualRenewals := opts.ManualRenewals
+	if manualRenewals == nil {
+		if repo, ok := opts.Instances.(staticipcontract.ManualRenewalRepository); ok {
+			manualRenewals = repo
+		}
+	}
 	return &Service{
 		instances:          opts.Instances,
 		renewPlans:         opts.RenewPlans,
@@ -94,12 +104,22 @@ func NewService(opts Options) *Service {
 		manualConfig:       opts.ManualConfig,
 		manualTemplates:    manualTemplates,
 		manualInstances:    manualInstances,
+		manualRenewals:     manualRenewals,
+		deliveryNotifier:   opts.DeliveryNotifier,
 		operations:         opts.Operations,
 		orderCreator:       opts.OrderCreator,
 		expiryNotifier:     opts.ExpiryNotifier,
 		periodicLock:       opts.PeriodicLock,
 		expiryScanPageSize: opts.ExpiryScanPageSize,
 	}
+}
+
+// SetDeliveryNotifier 注入人工续费确认完成后的交付通知器（解决容器构造顺序依赖）。
+func (s *Service) SetDeliveryNotifier(notifier staticipcontract.ManualRenewalDeliveryNotifier) {
+	if s == nil {
+		return
+	}
+	s.deliveryNotifier = notifier
 }
 
 func (s *Service) resolveSiteCurrency() string {

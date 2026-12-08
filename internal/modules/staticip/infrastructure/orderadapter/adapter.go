@@ -44,6 +44,11 @@ type AffiliateSnapshotResolver interface {
 	ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey, guestEmail string) (*uint, string, error)
 }
 
+// UserLevelReader 读取用户当前会员等级 ID（事务外调用），用于限定会员等级的支付渠道校验。
+type UserLevelReader interface {
+	GetUserMemberLevelID(userID uint) (*uint, error)
+}
+
 // Adapter 将续费下单命令适配为标准本地订单 + 操作单写入与超时取消入队。
 type Adapter struct {
 	store             RenewOrderStore
@@ -51,6 +56,7 @@ type Adapter struct {
 	defaultMinutes    int
 	timeoutQueue      TimeoutCancelEnqueuer
 	affiliateResolver AffiliateSnapshotResolver
+	userLevelReader   UserLevelReader
 }
 
 var _ staticipcontract.RenewOrderCreator = (*Adapter)(nil)
@@ -66,11 +72,16 @@ func New(store RenewOrderStore, expireReader ExpireMinutesReader, defaultMinutes
 	if isNilInterface(timeoutQueue) {
 		timeoutQueue = nil
 	}
+	var levelReader UserLevelReader
+	if reader, ok := store.(UserLevelReader); ok {
+		levelReader = reader
+	}
 	return &Adapter{
-		store:          store,
-		expireReader:   expireReader,
-		defaultMinutes: defaultMinutes,
-		timeoutQueue:   timeoutQueue,
+		store:           store,
+		expireReader:    expireReader,
+		defaultMinutes:  defaultMinutes,
+		timeoutQueue:    timeoutQueue,
+		userLevelReader: levelReader,
 	}
 }
 
@@ -123,8 +134,24 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 	if a.timeoutQueue == nil {
 		return nil, staticipcontract.ErrQueueUnavailable
 	}
-	if cmd.UserID == 0 || cmd.ConnectionID == 0 || cmd.Quantity <= 0 || len(cmd.InstanceIDs) == 0 {
+	sourceType := strings.TrimSpace(cmd.SourceType)
+	if sourceType == "" {
+		sourceType = constants.StaticIPSourceUpstream
+	}
+	if cmd.UserID == 0 || cmd.Quantity <= 0 || len(cmd.InstanceIDs) == 0 {
 		return nil, staticipcontract.ErrInvalidInput
+	}
+	if sourceType != constants.StaticIPSourceManual && cmd.ConnectionID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+
+	var memberLevelID *uint
+	if a.userLevelReader != nil {
+		lvlID, lvlErr := a.userLevelReader.GetUserMemberLevelID(cmd.UserID)
+		if lvlErr != nil {
+			return nil, lvlErr
+		}
+		memberLevelID = lvlID
 	}
 
 	var (
@@ -148,6 +175,15 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 	expireMinutes := a.resolvePaymentExpireMinutes()
 	now := time.Now().UTC()
 	expiresAt := now.Add(time.Duration(expireMinutes) * time.Minute)
+	if cmd.MaxExpiresAt != nil && !cmd.MaxExpiresAt.IsZero() {
+		maxExp := cmd.MaxExpiresAt.UTC()
+		if !maxExp.After(now) {
+			return nil, staticipcontract.ErrManualRenewCutoffPassed
+		}
+		if maxExp.Before(expiresAt) {
+			expiresAt = maxExp
+		}
+	}
 	orderNo := serial.Generate("DJ")
 	clientIP := strings.TrimSpace(cmd.ClientIP)
 	riskIP := ""
@@ -158,6 +194,9 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 	order := &orderdomain.Order{
 		OrderNo:            orderNo,
 		UserID:             cmd.UserID,
+		MemberLevelID:      memberLevelID,
+		ResellerID:         cmd.ResellerID,
+		ResellerDomain:     strings.TrimSpace(cmd.ResellerDomain),
 		Status:             constants.OrderStatusPendingPayment,
 		Currency:           cmd.Currency,
 		OriginalAmount:     cmd.TotalAmount,
@@ -171,6 +210,15 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 		UpdatedAt:          now,
 	}
 
+	fulfillmentType := strings.TrimSpace(cmd.FulfillmentType)
+	if fulfillmentType == "" {
+		if sourceType == constants.StaticIPSourceManual {
+			fulfillmentType = constants.FulfillmentTypeManual
+		} else {
+			fulfillmentType = constants.FulfillmentTypeUpstream
+		}
+	}
+
 	item := &orderdomain.OrderItem{
 		ProductID:          cmd.LocalProductID,
 		SKUID:              cmd.LocalSKUID,
@@ -182,7 +230,7 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 		Quantity:           cmd.Quantity,
 		OriginalTotalPrice: cmd.TotalAmount,
 		TotalPrice:         cmd.TotalAmount,
-		FulfillmentType:    constants.FulfillmentTypeUpstream,
+		FulfillmentType:    fulfillmentType,
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}
@@ -193,6 +241,7 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 	}
 
 	op := &domain.Operation{
+		SourceType:          sourceType,
 		UserID:              cmd.UserID,
 		ConnectionID:        cmd.ConnectionID,
 		ActionType:          actionType,
@@ -219,7 +268,10 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 	}
 
 	if a.timeoutQueue != nil {
-		delay := time.Duration(expireMinutes) * time.Minute
+		delay := expiresAt.Sub(now)
+		if delay < time.Second {
+			delay = time.Second
+		}
 		if err := a.timeoutQueue.EnqueueOrderTimeoutCancel(queue.OrderTimeoutCancelPayload{OrderID: order.ID}, delay); err != nil {
 			logger.Warnw("static_ip_renew_enqueue_timeout_cancel_failed",
 				"order_id", order.ID,

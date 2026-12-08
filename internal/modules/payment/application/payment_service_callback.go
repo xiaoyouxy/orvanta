@@ -251,6 +251,8 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 	returnVal := payment
 	processedOrder := order
 	orderPaid := false
+	lateManualRecovered := false
+	manualMeta := s.inspectStaticIPManualRenewal(order.ID)
 
 	err := s.paymentRepo.WithinTransaction(func(tx paymentcontract.Transaction) error {
 		paymentRepo := tx.Payments()
@@ -308,26 +310,25 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 		}
 
 		orderOpen := lockedOrder.Status == constants.OrderStatusPendingPayment && lockedOrder.PaidAt == nil
+		lateManualCanceled := status == constants.PaymentStatusSuccess && !manualRecover &&
+			lockedOrder.Status == constants.OrderStatusCanceled && lockedOrder.PaidAt == nil &&
+			manualMeta.IsManualRenewal
 
-		// 金额守恒：一笔支付只有覆盖订单当前的在线应付额才允许履约。
-		// 混合支付切换渠道会退回余额并抬高在线应付额，而旧链接在网关侧依然可付，
-		// 缺少这道校验就能用旧链接的小额付款换到整单商品。
 		requiredOnlineAmount := normalizeOrderAmount(lockedOrder.TotalAmount.Decimal.Sub(lockedOrder.WalletPaidAmount.Decimal))
 		coveredOnlineAmount := paymentCoveredOrderAmount(lockedPayment, input.Amount.Decimal)
 		underpaid := status == constants.PaymentStatusSuccess && orderOpen &&
 			coveredOnlineAmount.LessThan(requiredOnlineAmount)
+		lateManualRecoverFull := lateManualCanceled && !coveredOnlineAmount.LessThan(requiredOnlineAmount)
+		lateManualHybridRefund := lateManualCanceled && coveredOnlineAmount.LessThan(requiredOnlineAmount)
 
 		if manualRecover && underpaid {
-			// 已取消的混合支付订单：取消时余额部分已退回，重开后应付额变成全额，必然"欠付"。
-			// 这不是渠道到账有问题，给出专门的错误，提示走退款流程。
 			if reopened {
 				return ErrPaymentCanceledOrderUnderpaid
 			}
-			// 人工确认不能把欠付的钱转进余额后让订单继续挂起，直接回滚让管理员核对金额。
 			return ErrPaymentAmountMismatch
 		}
 
-		canFulfillOrder := status == constants.PaymentStatusSuccess && orderOpen && !underpaid
+		canFulfillOrder := status == constants.PaymentStatusSuccess && ((orderOpen && !underpaid) || lateManualRecoverFull)
 		if manualRecover && !canFulfillOrder {
 			return orderapp.ErrOrderStatusInvalid
 		}
@@ -337,12 +338,11 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 			if input.PaidAt != nil {
 				paidAt = *input.PaidAt
 			}
-			// 迟到回调已记录网关侧真实支付时间，人工恢复订单时不要覆盖它。
 			if !(manualRecover && lockedPayment.PaidAt != nil) {
 				lockedPayment.PaidAt = &paidAt
 			}
 			switch {
-			case underpaid:
+			case underpaid || lateManualHybridRefund:
 				lockedPayment.ExceptionCode = constants.PaymentExceptionUnderpaidSucceeded
 			case lockedPayment.SupersededAt != nil:
 				lockedPayment.ExceptionCode = constants.PaymentExceptionSupersededSucceeded
@@ -357,8 +357,7 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 			lockedPayment.ExpiredAt = &now
 		}
 
-		if manualRecover && canFulfillOrder {
-			// 订单已被人工恢复履约，之前"迟到/关闭订单成功"的待处理异常标记随之解除。
+		if (manualRecover || lateManualRecoverFull) && canFulfillOrder {
 			lockedPayment.ExceptionCode = ""
 		}
 
@@ -381,8 +380,15 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 			}
 		}
 		if canFulfillOrder {
-			if err := s.markOrderPaid(tx, lockedOrder, now); err != nil {
-				return err
+			if lateManualRecoverFull {
+				if err := s.recoverCanceledManualRenewalOrderTx(tx, lockedOrder, coveredOnlineAmount, now); err != nil {
+					return err
+				}
+				lateManualRecovered = true
+			} else {
+				if err := s.markOrderPaid(tx, lockedOrder, now); err != nil {
+					return err
+				}
 			}
 			if s.resellerAccounting != nil {
 				if err := s.resellerAccounting.PostOrderProfit(tx.ResellerAccounting(), lockedOrder, lockedPayment); err != nil {
@@ -392,8 +398,12 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 			orderPaid = true
 		}
 		if underpaid {
-			// 订单不履约，但用户的钱不能吞：转入余额，用户可用余额补齐后重新支付。
 			if err := s.creditUnderpaidToWallet(tx, lockedOrder, lockedPayment, coveredOnlineAmount, requiredOnlineAmount); err != nil {
+				return err
+			}
+		}
+		if lateManualHybridRefund {
+			if err := s.creditLateHybridManualRenewalToWalletTx(tx, lockedOrder, lockedPayment, coveredOnlineAmount); err != nil {
 				return err
 			}
 		}
@@ -414,6 +424,15 @@ func (s *PaymentService) applyPaymentUpdate(payment *paymentdomain.Payment, orde
 	})
 	if err != nil {
 		return nil, nil, false, err
+	}
+	if orderPaid && manualMeta.IsManualRenewal {
+		paidAt := now
+		if returnVal != nil && returnVal.PaidAt != nil {
+			paidAt = *returnVal.PaidAt
+		}
+		if conflicted := s.settleManualRenewalAfterCommit(processedOrder, returnVal, manualMeta, paidAt, lateManualRecovered); conflicted {
+			orderPaid = false
+		}
 	}
 	return returnVal, processedOrder, orderPaid, nil
 }
@@ -540,6 +559,14 @@ func (s *PaymentService) markOrderPaid(tx paymentcontract.Transaction, order *or
 
 	if err := orderapp.ConsumeManualStockByItems(productRepo, productSKURepo, order.Items); err != nil {
 		return err
+	}
+	if hasManualFulfillmentItems(order) {
+		if err := orderRepo.UpdateStatus(order.ID, constants.OrderStatusFulfilling, map[string]interface{}{
+			"updated_at": now,
+		}); err != nil {
+			return orderapp.ErrOrderUpdateFailed
+		}
+		order.Status = constants.OrderStatusFulfilling
 	}
 	return nil
 }

@@ -87,6 +87,7 @@ import (
 	walletgormstore "github.com/dujiao-next/internal/modules/wallet/infrastructure/gormstore"
 	"github.com/dujiao-next/internal/queue"
 	"github.com/dujiao-next/internal/shared/mailbrand"
+	manualstaticipfulfillapp "github.com/dujiao-next/internal/workflows/manualstaticipfulfill/application"
 )
 
 // Container 声明应用运行期共享的依赖表面；具体构造过程按职责拆分在同包装配文件中。
@@ -197,6 +198,7 @@ type Container struct {
 	ProcurementOrderService       *procurementapp.Service
 	StaticIPService               *staticipapp.Service
 	StaticIPSupplyService         *staticipsupplyapp.Service
+	ManualStaticIPFulfillService  *manualstaticipfulfillapp.Service
 	DownstreamCallbackService     *downstreamcallbackapp.Service
 	ReconciliationService         *reconciliationapp.Service
 	ChannelClientService          *channelclientapp.Service

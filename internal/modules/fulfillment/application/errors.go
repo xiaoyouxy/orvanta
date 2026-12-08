@@ -8,14 +8,15 @@ import (
 )
 
 var (
-	ErrFulfillmentInvalid      = productcontract.ErrFulfillmentInvalid
-	ErrFulfillmentExists       = errors.New("fulfillment exists")
-	ErrFulfillmentCreateFailed = errors.New("fulfillment create failed")
-	ErrFulfillmentNotAuto      = errors.New("fulfillment not auto")
-	ErrProcurementNotFailed    = errors.New("procurement not eligible for manual fulfillment")
-	ErrOrderNotFound           = orderapp.ErrOrderNotFound
-	ErrOrderFetchFailed        = orderapp.ErrOrderFetchFailed
-	ErrOrderStatusInvalid      = orderapp.ErrOrderStatusInvalid
-	ErrOrderUpdateFailed       = orderapp.ErrOrderUpdateFailed
-	ErrCardSecretInsufficient  = orderapp.ErrCardSecretInsufficient
+	ErrFulfillmentInvalid           = productcontract.ErrFulfillmentInvalid
+	ErrFulfillmentExists            = errors.New("fulfillment exists")
+	ErrFulfillmentCreateFailed      = errors.New("fulfillment create failed")
+	ErrFulfillmentNotAuto           = errors.New("fulfillment not auto")
+	ErrProcurementNotFailed         = errors.New("procurement not eligible for manual fulfillment")
+	ErrStaticIPManualRenewalBlocked = errors.New("order has static ip manual renewal operation")
+	ErrOrderNotFound                = orderapp.ErrOrderNotFound
+	ErrOrderFetchFailed             = orderapp.ErrOrderFetchFailed
+	ErrOrderStatusInvalid           = orderapp.ErrOrderStatusInvalid
+	ErrOrderUpdateFailed            = orderapp.ErrOrderUpdateFailed
+	ErrCardSecretInsufficient       = orderapp.ErrCardSecretInsufficient
 )

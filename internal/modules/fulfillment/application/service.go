@@ -24,15 +24,16 @@ import (
 
 // Service 编排人工交付与自动交付。
 type Service struct {
-	orderStore            ordercontract.Store
-	fulfillmentRepo       fulfillmentcontract.Store
-	orderQueue            ordercontract.Queue
-	botNotifier           BotNotifier
-	settingService        *settingsapp.Service
-	defaultEmailConfig    config.EmailConfig
-	downstreamCallbackSvc DownstreamCallbackEnqueuer
-	userOAuthIdentityRepo externalidentitycontract.Store
-	procurementFallback   ProcurementFallback
+	orderStore                   ordercontract.Store
+	fulfillmentRepo              fulfillmentcontract.Store
+	orderQueue                   ordercontract.Queue
+	botNotifier                  BotNotifier
+	settingService               *settingsapp.Service
+	defaultEmailConfig           config.EmailConfig
+	downstreamCallbackSvc        DownstreamCallbackEnqueuer
+	userOAuthIdentityRepo        externalidentitycontract.Store
+	procurementFallback          ProcurementFallback
+	staticIPManualRenewalChecker StaticIPManualRenewalOrderChecker
 }
 
 type BotNotifier interface {
@@ -49,6 +50,11 @@ type ProcurementFallback interface {
 	SettleManualFulfillment(orderID uint, now time.Time) error
 }
 
+// StaticIPManualRenewalOrderChecker 判定订单是否关联未终结的自有静态 IP 人工续费操作单。
+type StaticIPManualRenewalOrderChecker interface {
+	IsStaticIPManualRenewalOrder(orderID uint) (bool, error)
+}
+
 // SetDownstreamCallbackService 设置下游回调服务（解决循环依赖）
 func (s *Service) SetDownstreamCallbackService(svc DownstreamCallbackEnqueuer) {
 	s.downstreamCallbackSvc = svc
@@ -57,6 +63,11 @@ func (s *Service) SetDownstreamCallbackService(svc DownstreamCallbackEnqueuer) {
 // SetProcurementFallback 设置上游采购失败后的人工兜底交付适配器。
 func (s *Service) SetProcurementFallback(fallback ProcurementFallback) {
 	s.procurementFallback = fallback
+}
+
+// SetStaticIPManualRenewalChecker 设置自有静态 IP 人工续费通用交付拦截器。
+func (s *Service) SetStaticIPManualRenewalChecker(checker StaticIPManualRenewalOrderChecker) {
+	s.staticIPManualRenewalChecker = checker
 }
 
 // Options 汇总交付用例依赖。
@@ -121,6 +132,15 @@ func (s *Service) CreateManual(input CreateManualInput) (*fulfillmentdomain.Fulf
 	}
 	if order.Status != constants.OrderStatusPaid && order.Status != constants.OrderStatusFulfilling {
 		return nil, ErrOrderStatusInvalid
+	}
+	if s.staticIPManualRenewalChecker != nil {
+		blocked, checkErr := s.staticIPManualRenewalChecker.IsStaticIPManualRenewalOrder(order.ID)
+		if checkErr != nil {
+			return nil, ErrOrderFetchFailed
+		}
+		if blocked {
+			return nil, ErrStaticIPManualRenewalBlocked
+		}
 	}
 
 	hasUpstreamItems := orderHasUpstreamItems(order)

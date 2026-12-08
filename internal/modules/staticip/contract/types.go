@@ -475,3 +475,108 @@ type AssignManualInstancesInput struct {
 	InstanceIDs []uint `json:"instance_ids"`
 	UserID      uint   `json:"user_id"`
 }
+
+// ManualRenewalListFilter 描述后台待人工续费操作单列表筛选条件。
+type ManualRenewalListFilter struct {
+	Status      string
+	OrderNo     string
+	OutOfWindow *bool
+	Keyword     string
+	Page        int
+	PageSize    int
+}
+
+// ManualRenewalInstanceItem 描述人工续费操作单中的单条目标实例及其建议新到期时间。
+type ManualRenewalInstanceItem struct {
+	InstanceID         uint       `json:"instance_id"`
+	ExternalInstanceID string     `json:"external_instance_id"`
+	Host               string     `json:"host"`
+	ExitIP             string     `json:"exit_ip"`
+	Port               string     `json:"port"`
+	Username           string     `json:"username"`
+	Password           string     `json:"password"`
+	Protocol           string     `json:"protocol"`
+	CountryCode        string     `json:"country_code"`
+	CountryName        string     `json:"country_name"`
+	CityName           string     `json:"city_name"`
+	Status             string     `json:"status"`
+	CurrentExpireAt    *time.Time `json:"current_expire_at,omitempty"`
+	SuggestedExpireAt  time.Time  `json:"suggested_expire_at"`
+}
+
+// ManualRenewalView 描述后台人工续费待办单视图。
+type ManualRenewalView struct {
+	OperationID     uint                        `json:"operation_id"`
+	OrderID         uint                        `json:"order_id"`
+	OrderNo         string                      `json:"order_no"`
+	OrderStatus     string                      `json:"order_status"`
+	UserID          uint                        `json:"user_id"`
+	UserEmail       string                      `json:"user_email"`
+	UserDisplayName string                      `json:"user_display_name"`
+	PlanName        string                      `json:"plan_name"`
+	DurationDays    int                         `json:"duration_days"`
+	Quantity        int                         `json:"quantity"`
+	UnitPrice       money.Amount                `json:"unit_price"`
+	TotalAmount     money.Amount                `json:"total_amount"`
+	Currency        string                      `json:"currency"`
+	Status          string                      `json:"status"`
+	OutOfWindow     bool                        `json:"out_of_window"`
+	FailureReason   string                      `json:"failure_reason,omitempty"`
+	PaidAt          *time.Time                  `json:"paid_at,omitempty"`
+	CompletedAt     *time.Time                  `json:"completed_at,omitempty"`
+	CreatedAt       time.Time                   `json:"created_at"`
+	UpdatedAt       time.Time                   `json:"updated_at"`
+	Instances       []ManualRenewalInstanceItem `json:"instances"`
+}
+
+// ConfirmManualRenewalItemInput 描述管理员确认人工续费时单条实例的新到期时间与可选凭据变更。
+type ConfirmManualRenewalItemInput struct {
+	InstanceID  uint       `json:"instance_id"`
+	NewExpireAt *time.Time `json:"new_expire_at,omitempty"`
+	Host        *string    `json:"host,omitempty"`
+	ExitIP      *string    `json:"exit_ip,omitempty"`
+	Port        *string    `json:"port,omitempty"`
+	Username    *string    `json:"username,omitempty"`
+	Password    *string    `json:"password,omitempty"`
+	Protocol    *string    `json:"protocol,omitempty"`
+}
+
+// ConfirmManualRenewalInput 描述管理员确认人工续费完成的输入。
+type ConfirmManualRenewalInput struct {
+	OperationID  uint                            `json:"-"`
+	AdminID      uint                            `json:"-"`
+	Items        []ConfirmManualRenewalItemInput `json:"items"`
+	DeliveryNote string                          `json:"delivery_note"`
+}
+
+// FailManualRenewalInput 描述管理员标记人工续费失败的输入。
+type FailManualRenewalInput struct {
+	OperationID uint   `json:"-"`
+	AdminID     uint   `json:"-"`
+	Reason      string `json:"reason"`
+}
+
+// OrderPaidMeta 描述后台待人工续费列表所需的订单状态与实付时间摘要。
+type OrderPaidMeta struct {
+	OrderID     uint
+	OrderStatus string
+	PaidAt      *time.Time
+}
+
+// ManualRenewalOrderMeta 描述支付回调层判别人工续费订单与实时截止时间所需的摘要。
+type ManualRenewalOrderMeta struct {
+	IsManualRenewal  bool
+	OperationID      uint
+	OperationStatus  string
+	EarliestCutoffAt *time.Time
+}
+
+// ConfirmManualRenewalCommand 描述人工续费确认的原子事务写入命令。
+type ConfirmManualRenewalCommand struct {
+	OperationID  uint
+	AdminID      uint
+	CutoffHours  int
+	Now          time.Time
+	DeliveryNote string
+	Items        []ConfirmManualRenewalItemInput
+}

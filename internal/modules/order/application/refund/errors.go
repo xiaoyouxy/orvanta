@@ -9,4 +9,5 @@ var (
 	ErrOrderStatusInvalid       = orderapp.ErrOrderStatusInvalid
 	ErrOrderUpdateFailed        = orderapp.ErrOrderUpdateFailed
 	ErrRefundRecordCreateFailed = orderapp.ErrRefundRecordCreateFailed
+	ErrStaticIPOperationPending = orderapp.ErrStaticIPOperationPending
 )

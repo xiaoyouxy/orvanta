@@ -46,11 +46,21 @@ type AdminService interface {
 	BatchImportManualInstances(input staticipcontract.BatchImportManualInstancesInput) (*staticipcontract.BatchImportManualInstancesResult, error)
 	AssignManualInstances(input staticipcontract.AssignManualInstancesInput) ([]domain.AdminInstanceView, error)
 	ReclaimManualInstance(id uint) (*domain.AdminInstanceView, error)
+	ListManualRenewals(filter staticipcontract.ManualRenewalListFilter) ([]staticipcontract.ManualRenewalView, int64, error)
+	GetManualRenewal(opID uint) (*staticipcontract.ManualRenewalView, error)
+	ConfirmManualRenewal(input staticipcontract.ConfirmManualRenewalInput) (*staticipcontract.ManualRenewalView, error)
+	FailManualRenewal(input staticipcontract.FailManualRenewalInput) (*staticipcontract.ManualRenewalView, error)
+}
+
+// PoolOrderFulfiller 抽象订单人工发货弹窗从自有静态 IP 库存池分配发货的跨模块工作流。
+type PoolOrderFulfiller interface {
+	FulfillOrderFromPool(orderID, adminID uint, instanceIDs []uint, note string) (any, error)
 }
 
 // AdminHandler 处理后台静态 IP 选品、SKU 绑定、续费方案配置及实例管理请求。
 type AdminHandler struct {
-	service AdminService
+	service       AdminService
+	poolFulfiller PoolOrderFulfiller
 }
 
 // NewAdminHandler 创建后台静态 IP 处理器。
@@ -59,6 +69,12 @@ func NewAdminHandler(service AdminService) *AdminHandler {
 		panic("staticip admin handler: service is nil")
 	}
 	return &AdminHandler{service: service}
+}
+
+// WithPoolFulfiller 绑定订单池分配发货工作流处理器。
+func (h *AdminHandler) WithPoolFulfiller(fulfiller PoolOrderFulfiller) *AdminHandler {
+	h.poolFulfiller = fulfiller
+	return h
 }
 
 // ListCatalogPackages 拉取代理供应商时长套餐列表。
@@ -610,6 +626,124 @@ func (h *AdminHandler) DeleteManualTemplate(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"deleted": true})
+}
+
+// ListManualRenewals 后台分页查询待人工续费与历史人工续费操作单列表。
+func (h *AdminHandler) ListManualRenewals(c *gin.Context) {
+	page, pageSize := ginutil.ParsePagination(c)
+	filter := staticipcontract.ManualRenewalListFilter{
+		Status:   strings.TrimSpace(c.Query("status")),
+		OrderNo:  strings.TrimSpace(c.Query("order_no")),
+		Keyword:  strings.TrimSpace(c.Query("keyword")),
+		Page:     page,
+		PageSize: pageSize,
+	}
+	if raw := strings.TrimSpace(c.Query("out_of_window")); raw != "" {
+		val := strings.EqualFold(raw, "true") || raw == "1"
+		filter.OutOfWindow = &val
+	}
+	items, total, err := h.service.ListManualRenewals(filter)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_fetch_failed")
+		return
+	}
+	response.SuccessWithPage(c, items, response.BuildPagination(page, pageSize, total))
+}
+
+// GetManualRenewal 后台查询单笔人工续费待办单详情及建议新到期时间。
+func (h *AdminHandler) GetManualRenewal(c *gin.Context) {
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	view, err := h.service.GetManualRenewal(id)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_fetch_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+// ConfirmManualRenewal 后台确认人工续费完成。
+func (h *AdminHandler) ConfirmManualRenewal(c *gin.Context) {
+	adminID, ok := ginutil.GetAdminID(c)
+	if !ok {
+		return
+	}
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req staticipcontract.ConfirmManualRenewalInput
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	req.OperationID = id
+	req.AdminID = adminID
+	view, err := h.service.ConfirmManualRenewal(req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_save_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+// FailManualRenewal 后台标记人工续费失败并释放实例占位锁。
+func (h *AdminHandler) FailManualRenewal(c *gin.Context) {
+	adminID, ok := ginutil.GetAdminID(c)
+	if !ok {
+		return
+	}
+	id, err := ginutil.ParseParamUint(c, "id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	var req staticipcontract.FailManualRenewalInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	req.OperationID = id
+	req.AdminID = adminID
+	view, err := h.service.FailManualRenewal(req)
+	if err != nil {
+		respondStaticIPError(c, err, "error.static_ip_manual_save_failed")
+		return
+	}
+	response.Success(c, view)
+}
+
+type fulfillOrderFromManualPoolRequest struct {
+	OrderID     uint   `json:"order_id" binding:"required"`
+	InstanceIDs []uint `json:"instance_ids" binding:"required,min=1"`
+	Note        string `json:"note"`
+}
+
+// FulfillOrderFromManualPool 后台在订单人工发货弹窗中从自有静态 IP 池原子分配并交付。
+func (h *AdminHandler) FulfillOrderFromManualPool(c *gin.Context) {
+	if h.poolFulfiller == nil {
+		ginutil.RespondError(c, response.CodeInternal, "error.fulfillment_create_failed", nil)
+		return
+	}
+	adminID, ok := ginutil.GetAdminID(c)
+	if !ok {
+		return
+	}
+	var req fulfillOrderFromManualPoolRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		ginutil.RespondBindError(c, err)
+		return
+	}
+	res, err := h.poolFulfiller.FulfillOrderFromPool(req.OrderID, adminID, req.InstanceIDs, req.Note)
+	if err != nil {
+		respondStaticIPError(c, err, "error.fulfillment_create_failed")
+		return
+	}
+	response.Success(c, res)
 }
 
 func parseRequiredQueryUint(c *gin.Context, key string) (uint, bool) {

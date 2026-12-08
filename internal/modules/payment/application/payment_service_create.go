@@ -287,6 +287,14 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 	}
 
 	if orderPaidByWallet {
+		manualMeta := s.inspectStaticIPManualRenewal(order.ID)
+		if manualMeta.IsManualRenewal {
+			paidAt := now
+			if payment != nil && payment.PaidAt != nil {
+				paidAt = *payment.PaidAt
+			}
+			s.settleManualRenewalAfterCommit(order, payment, manualMeta, paidAt, false)
+		}
 		log.Infow("payment_create_wallet_success",
 			"payment_id", payment.ID,
 			"provider_type", payment.ProviderType,

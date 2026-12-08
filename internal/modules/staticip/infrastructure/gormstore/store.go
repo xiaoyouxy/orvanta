@@ -40,6 +40,7 @@ var (
 	_ staticipcontract.OperationRepository      = (*Store)(nil)
 	_ staticipcontract.ManualTemplateRepository = (*Store)(nil)
 	_ staticipcontract.ManualInstanceRepository = (*Store)(nil)
+	_ staticipcontract.ManualRenewalRepository  = (*Store)(nil)
 	_ staticipcontract.RenewPlanRepository      = (*RenewPlanStore)(nil)
 )
 
@@ -139,6 +140,41 @@ func (s *Store) ReleaseByOrderID(orderID uint, reason string, now time.Time) (in
 	trimmedReason := strings.TrimSpace(reason)
 	var released int64
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var op domain.Operation
+		opErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND local_order_id = ? AND status IN ?", orderID, []string{constants.StaticIPOperationStatusPending, constants.StaticIPOperationStatusPaid}).
+			First(&op).Error
+		if opErr != nil && !errors.Is(opErr, gorm.ErrRecordNotFound) {
+			return opErr
+		}
+		if opErr == nil {
+			meta := cloneJSONMap(op.ResultMeta)
+			meta["terminated_at"] = ts.Format(time.RFC3339)
+			if trimmedReason != "" {
+				meta["termination_reason"] = trimmedReason
+			}
+			if err := tx.Model(&domain.Operation{}).
+				Where("id = ? AND deleted_at IS NULL", op.ID).
+				Updates(map[string]any{
+					"status":         constants.StaticIPOperationStatusFailed,
+					"failure_reason": trimmedReason,
+					"result_meta":    meta,
+					"updated_at":     ts,
+				}).Error; err != nil {
+				return err
+			}
+			if targetIDs := dedupeUintSlice([]uint(op.TargetInstanceIDs)); len(targetIDs) > 0 {
+				if err := tx.Model(&domain.Instance{}).
+					Where("id IN ? AND pending_operation_id = ? AND deleted_at IS NULL", targetIDs, op.ID).
+					Updates(map[string]any{
+						"pending_operation_id": 0,
+						"updated_at":           ts,
+					}).Error; err != nil {
+					return err
+				}
+			}
+		}
+
 		var items []domain.Instance
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("deleted_at IS NULL AND order_id = ? AND status <> ?", orderID, constants.StaticIPStatusReleased).
@@ -146,6 +182,34 @@ func (s *Store) ReleaseByOrderID(orderID uint, reason string, now time.Time) (in
 			return err
 		}
 		for i := range items {
+			if items[i].IsManual() {
+				if items[i].PendingOperationID > 0 {
+					continue
+				}
+				nextStatus := constants.StaticIPStatusExpired
+				if items[i].ExpireAt != nil && items[i].ExpireAt.UTC().After(ts) {
+					nextStatus = constants.StaticIPStatusInStock
+				}
+				res := tx.Model(&domain.Instance{}).
+					Where("id = ? AND deleted_at IS NULL AND pending_operation_id = 0", items[i].ID).
+					Updates(map[string]any{
+						"user_id":            0,
+						"order_id":           0,
+						"order_no":           "",
+						"user_note":          "",
+						"activated_at":       nil,
+						"status":             nextStatus,
+						"reminded_tier_days": 0,
+						"reminded_expire_at": nil,
+						"updated_at":         ts,
+					})
+				if res.Error != nil {
+					return res.Error
+				}
+				released += res.RowsAffected
+				continue
+			}
+
 			meta := cloneJSONMap(items[i].ProviderMeta)
 			meta["released_at"] = ts.Format(time.RFC3339)
 			if trimmedReason != "" {
@@ -2456,4 +2520,591 @@ func isUniqueConstraintErr(err error) bool {
 	return strings.Contains(msg, "unique constraint") ||
 		strings.Contains(msg, "duplicate key value") ||
 		strings.Contains(msg, "sqlstate 23505")
+}
+
+func (s *Store) GetUserMemberLevelID(userID uint) (*uint, error) {
+	if userID == 0 {
+		return nil, nil
+	}
+	var row struct {
+		MemberLevelID uint
+	}
+	err := s.db.Table("users").
+		Select("member_level_id").
+		Where("id = ? AND deleted_at IS NULL", userID).
+		Take(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if row.MemberLevelID == 0 {
+		return nil, nil
+	}
+	id := row.MemberLevelID
+	return &id, nil
+}
+
+func (s *Store) GetOperationByID(id uint) (*domain.Operation, error) {
+	if id == 0 {
+		return nil, nil
+	}
+	var op domain.Operation
+	if err := s.db.Where("deleted_at IS NULL AND id = ?", id).First(&op).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &op, nil
+}
+
+func (s *Store) ListManualRenewalOperations(filter staticipcontract.ManualRenewalListFilter) ([]domain.Operation, int64, error) {
+	query := s.db.Model(&domain.Operation{}).
+		Where("deleted_at IS NULL AND source_type = ?", constants.StaticIPSourceManual)
+	if status := strings.TrimSpace(filter.Status); status != "" {
+		query = query.Where("status = ?", status)
+	}
+	if orderNo := strings.TrimSpace(filter.OrderNo); orderNo != "" {
+		query = query.Where("LOWER(local_order_no) LIKE ?", "%"+strings.ToLower(orderNo)+"%")
+	}
+	if filter.OutOfWindow != nil {
+		query = query.Where("out_of_window = ?", *filter.OutOfWindow)
+	}
+	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
+		pattern := "%" + strings.ToLower(kw) + "%"
+		query = query.Where(
+			"(LOWER(local_order_no) LIKE ? OR user_id IN (SELECT users.id FROM users WHERE users.deleted_at IS NULL AND (LOWER(users.email) LIKE ? OR LOWER(users.display_name) LIKE ?)))",
+			pattern, pattern, pattern,
+		)
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	page := filter.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	var ops []domain.Operation
+	if err := query.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&ops).Error; err != nil {
+		return nil, 0, err
+	}
+	return ops, total, nil
+}
+
+func (s *Store) GetOrderPaidMetaByIDs(orderIDs []uint) (map[uint]staticipcontract.OrderPaidMeta, error) {
+	uniqueIDs := dedupeUintSlice(orderIDs)
+	result := make(map[uint]staticipcontract.OrderPaidMeta, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return result, nil
+	}
+	var rows []struct {
+		ID     uint
+		Status string
+		PaidAt *time.Time
+	}
+	if err := s.db.Model(&orderdomain.Order{}).
+		Select("id, status, paid_at").
+		Where("deleted_at IS NULL AND id IN ?", uniqueIDs).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.ID] = staticipcontract.OrderPaidMeta{
+			OrderID:     row.ID,
+			OrderStatus: row.Status,
+			PaidAt:      row.PaidAt,
+		}
+	}
+	return result, nil
+}
+
+func (s *Store) MarkManualOperationPaid(orderID uint, paidAt time.Time, outOfWindow bool) (*domain.Operation, bool, error) {
+	if orderID == 0 {
+		return nil, false, nil
+	}
+	ts := paidAt.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	var (
+		result     *domain.Operation
+		conflicted bool
+	)
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var op domain.Operation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND local_order_id = ?", orderID).
+			First(&op).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if strings.TrimSpace(op.SourceType) != constants.StaticIPSourceManual {
+			return nil
+		}
+		switch op.Status {
+		case constants.StaticIPOperationStatusPaid:
+			if outOfWindow && !op.OutOfWindow {
+				if err := tx.Model(&domain.Operation{}).
+					Where("id = ? AND deleted_at IS NULL", op.ID).
+					Updates(map[string]any{"out_of_window": true, "updated_at": ts}).Error; err != nil {
+					return err
+				}
+				op.OutOfWindow = true
+			}
+			cp := op
+			result = &cp
+			return nil
+		case constants.StaticIPOperationStatusCompleted:
+			cp := op
+			result = &cp
+			return nil
+		case constants.StaticIPOperationStatusPending:
+			if err := tx.Model(&domain.Operation{}).
+				Where("id = ? AND deleted_at IS NULL", op.ID).
+				Updates(map[string]any{
+					"status":        constants.StaticIPOperationStatusPaid,
+					"out_of_window": outOfWindow,
+					"updated_at":    ts,
+				}).Error; err != nil {
+				return err
+			}
+			op.Status = constants.StaticIPOperationStatusPaid
+			op.OutOfWindow = outOfWindow
+			op.UpdatedAt = ts
+			cp := op
+			result = &cp
+			return nil
+		case constants.StaticIPOperationStatusCanceled:
+			targetIDs := dedupeUintSlice([]uint(op.TargetInstanceIDs))
+			slices.Sort(targetIDs)
+			var instances []domain.Instance
+			if len(targetIDs) > 0 {
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+					Where("deleted_at IS NULL AND id IN ?", targetIDs).
+					Order("id ASC").
+					Find(&instances).Error; err != nil {
+					return err
+				}
+			}
+			hasConflict := len(instances) != len(targetIDs)
+			if !hasConflict {
+				for _, inst := range instances {
+					if inst.Status == constants.StaticIPStatusReleased {
+						hasConflict = true
+						break
+					}
+					if inst.PendingOperationID != 0 && inst.PendingOperationID != op.ID {
+						hasConflict = true
+						break
+					}
+				}
+			}
+			if hasConflict {
+				conflicted = true
+				reason := "late_payment_instance_conflict"
+				if err := tx.Model(&domain.Operation{}).
+					Where("id = ? AND deleted_at IS NULL", op.ID).
+					Updates(map[string]any{
+						"status":         constants.StaticIPOperationStatusFailed,
+						"out_of_window":  true,
+						"failure_reason": reason,
+						"updated_at":     ts,
+					}).Error; err != nil {
+					return err
+				}
+				op.Status = constants.StaticIPOperationStatusFailed
+				op.OutOfWindow = true
+				op.FailureReason = reason
+				op.UpdatedAt = ts
+				cp := op
+				result = &cp
+				return nil
+			}
+			if len(targetIDs) > 0 {
+				if err := tx.Model(&domain.Instance{}).
+					Where("id IN ? AND (pending_operation_id = 0 OR pending_operation_id = ?) AND deleted_at IS NULL", targetIDs, op.ID).
+					Updates(map[string]any{
+						"pending_operation_id": op.ID,
+						"updated_at":           ts,
+					}).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Model(&domain.Operation{}).
+				Where("id = ? AND deleted_at IS NULL", op.ID).
+				Updates(map[string]any{
+					"status":         constants.StaticIPOperationStatusPaid,
+					"out_of_window":  true,
+					"failure_reason": "",
+					"updated_at":     ts,
+				}).Error; err != nil {
+				return err
+			}
+			op.Status = constants.StaticIPOperationStatusPaid
+			op.OutOfWindow = true
+			op.FailureReason = ""
+			op.UpdatedAt = ts
+			cp := op
+			result = &cp
+			return nil
+		default:
+			conflicted = true
+			cp := op
+			result = &cp
+			return nil
+		}
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return result, conflicted, nil
+}
+
+func (s *Store) ConfirmManualRenewalTx(cmd staticipcontract.ConfirmManualRenewalCommand) (*domain.Operation, bool, error) {
+	if cmd.OperationID == 0 || cmd.AdminID == 0 {
+		return nil, false, staticipcontract.ErrInvalidInput
+	}
+	now := cmd.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	overrides := make(map[uint]staticipcontract.ConfirmManualRenewalItemInput, len(cmd.Items))
+	for _, item := range cmd.Items {
+		if item.InstanceID > 0 {
+			overrides[item.InstanceID] = item
+		}
+	}
+
+	var (
+		result        domain.Operation
+		justCompleted bool
+	)
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var op domain.Operation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND id = ?", cmd.OperationID).
+			First(&op).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staticipcontract.ErrNotFound
+			}
+			return err
+		}
+		if strings.TrimSpace(op.SourceType) != constants.StaticIPSourceManual {
+			return staticipcontract.ErrInvalidInput
+		}
+		if op.Status == constants.StaticIPOperationStatusCompleted {
+			result = op
+			return nil
+		}
+		if op.Status != constants.StaticIPOperationStatusPaid {
+			return staticipcontract.ErrManualOperationNotPaid
+		}
+
+		var order orderdomain.Order
+		if err := tx.Clauses(gormutil.LockForNoKeyUpdate()).
+			Where("deleted_at IS NULL AND id = ?", op.LocalOrderID).
+			First(&order).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staticipcontract.ErrNotFound
+			}
+			return err
+		}
+		if order.PaidAt == nil || order.Status == constants.OrderStatusCanceled || order.Status == constants.OrderStatusRefunded {
+			return staticipcontract.ErrManualOperationNotPaid
+		}
+
+		targetIDs := dedupeUintSlice([]uint(op.TargetInstanceIDs))
+		slices.Sort(targetIDs)
+		if len(targetIDs) == 0 {
+			return staticipcontract.ErrInvalidInput
+		}
+		var instances []domain.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND id IN ?", targetIDs).
+			Order("id ASC").
+			Find(&instances).Error; err != nil {
+			return err
+		}
+		if len(instances) != len(targetIDs) {
+			return staticipcontract.ErrNotFound
+		}
+
+		upstreamItems := make([]upstream.StaticIPItem, 0, len(instances))
+		for i := range instances {
+			inst := &instances[i]
+			ov := overrides[inst.ID]
+
+			var newExpire time.Time
+			if ov.NewExpireAt != nil && !ov.NewExpireAt.IsZero() {
+				newExpire = ov.NewExpireAt.UTC()
+			} else {
+				base := now
+				if inst.ExpireAt != nil && inst.ExpireAt.UTC().After(base) {
+					base = inst.ExpireAt.UTC()
+				}
+				newExpire = base.Add(time.Duration(max(op.DurationDays, 1)) * 24 * time.Hour)
+			}
+			if !newExpire.After(now) {
+				return staticipcontract.ErrInvalidInput
+			}
+
+			nextHost := inst.Host
+			nextExitIP := inst.ExitIP
+			nextPort := inst.Port
+			nextUsername := inst.Username
+			nextPassword := inst.Password
+			nextProtocol := inst.Protocol
+			if ov.Host != nil {
+				nextHost = strings.ToLower(strings.TrimSpace(*ov.Host))
+				if nextHost == "" {
+					return staticipcontract.ErrInvalidInput
+				}
+			}
+			if ov.ExitIP != nil {
+				nextExitIP = strings.TrimSpace(*ov.ExitIP)
+			}
+			if ov.Port != nil {
+				nextPort = strings.TrimSpace(*ov.Port)
+				if nextPort == "" {
+					return staticipcontract.ErrInvalidInput
+				}
+			}
+			if ov.Username != nil {
+				nextUsername = strings.TrimSpace(*ov.Username)
+			}
+			if ov.Password != nil {
+				nextPassword = strings.TrimSpace(*ov.Password)
+			}
+			if ov.Protocol != nil {
+				nextProtocol = strings.ToLower(strings.TrimSpace(*ov.Protocol))
+				if nextProtocol == "" {
+					return staticipcontract.ErrInvalidInput
+				}
+			}
+			if nextHost != inst.Host || nextPort != inst.Port || nextUsername != inst.Username {
+				var dupCount int64
+				if err := tx.Model(&domain.Instance{}).
+					Where("deleted_at IS NULL AND id <> ? AND source_type = ? AND status <> ? AND host = ? AND port = ? AND username = ?",
+						inst.ID, constants.StaticIPSourceManual, constants.StaticIPStatusReleased, nextHost, nextPort, nextUsername).
+					Count(&dupCount).Error; err != nil {
+					return err
+				}
+				if dupCount > 0 {
+					return staticipcontract.ErrManualInstanceDuplicate
+				}
+			}
+
+			newStatus := constants.StaticIPStatusActive
+			if newExpire.Sub(now) <= 7*24*time.Hour {
+				newStatus = constants.StaticIPStatusExpiringSoon
+			}
+			cutoff := newExpire.Add(-time.Duration(max(cmd.CutoffHours, 0)) * time.Hour)
+			if err := tx.Model(&domain.Instance{}).
+				Where("id = ? AND deleted_at IS NULL", inst.ID).
+				Updates(map[string]any{
+					"host":                 nextHost,
+					"exit_ip":              nextExitIP,
+					"port":                 nextPort,
+					"username":             nextUsername,
+					"password":             nextPassword,
+					"protocol":             nextProtocol,
+					"expire_at":            newExpire,
+					"renew_cutoff_at":      cutoff,
+					"status":               newStatus,
+					"reminded_tier_days":   0,
+					"reminded_expire_at":   nil,
+					"pending_operation_id": 0,
+					"updated_at":           now,
+				}).Error; err != nil {
+				if isUniqueConstraintErr(err) {
+					return staticipcontract.ErrManualInstanceDuplicate
+				}
+				return err
+			}
+
+			upstreamItems = append(upstreamItems, upstream.StaticIPItem{
+				ExternalInstanceID: inst.ExternalInstanceID,
+				ProxyType:          inst.ProxyType,
+				AreaCode:           inst.AreaCode,
+				AreaName:           inst.AreaName,
+				CountryCode:        inst.CountryCode,
+				CountryName:        inst.CountryName,
+				CityCode:           inst.CityCode,
+				CityName:           inst.CityName,
+				Host:               nextHost,
+				ExitIP:             nextExitIP,
+				Port:               nextPort,
+				Username:           nextUsername,
+				Password:           nextPassword,
+				Protocol:           nextProtocol,
+				Status:             newStatus,
+				Mbps:               inst.Mbps,
+				ActivatedAt:        inst.ActivatedAt,
+				ExpireAt:           &newExpire,
+			})
+		}
+
+		formatted := upstream.FormatStaticIPFulfillment(upstreamItems, &now)
+		deliveryData := formatted.DeliveryData
+		if deliveryData == nil {
+			deliveryData = jsonmap.JSON{}
+		}
+		deliveryData["action"] = constants.ProcurementActionRenew
+		deliveryData["source_type"] = constants.StaticIPSourceManual
+		if note := strings.TrimSpace(cmd.DeliveryNote); note != "" {
+			deliveryData["note"] = note
+		}
+
+		var existingFulfillment fulfillmentdomain.Fulfillment
+		fErr := tx.Where("order_id = ?", op.LocalOrderID).First(&existingFulfillment).Error
+		if errors.Is(fErr, gorm.ErrRecordNotFound) {
+			deliveredBy := cmd.AdminID
+			f := &fulfillmentdomain.Fulfillment{
+				OrderID:       op.LocalOrderID,
+				Type:          constants.FulfillmentTypeManual,
+				Status:        constants.FulfillmentStatusDelivered,
+				Payload:       formatted.Payload,
+				LogisticsJSON: deliveryData,
+				DeliveredBy:   &deliveredBy,
+				DeliveredAt:   &now,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			}
+			if err := tx.Create(f).Error; err != nil {
+				return err
+			}
+		} else if fErr != nil {
+			return fErr
+		}
+
+		if err := tx.Model(&orderdomain.Order{}).
+			Where("id = ? AND deleted_at IS NULL", op.LocalOrderID).
+			Updates(map[string]any{
+				"status":     constants.OrderStatusDelivered,
+				"updated_at": now,
+			}).Error; err != nil {
+			return err
+		}
+
+		meta := cloneJSONMap(op.ResultMeta)
+		meta["confirmed_by_admin_id"] = cmd.AdminID
+		meta["confirmed_at"] = now.Format(time.RFC3339)
+		if note := strings.TrimSpace(cmd.DeliveryNote); note != "" {
+			meta["delivery_note"] = note
+		}
+		if err := tx.Model(&domain.Operation{}).
+			Where("id = ? AND deleted_at IS NULL", op.ID).
+			Updates(map[string]any{
+				"status":       constants.StaticIPOperationStatusCompleted,
+				"result_meta":  meta,
+				"completed_at": now,
+				"updated_at":   now,
+			}).Error; err != nil {
+			return err
+		}
+		op.Status = constants.StaticIPOperationStatusCompleted
+		op.ResultMeta = meta
+		op.CompletedAt = &now
+		op.UpdatedAt = now
+		result = op
+		justCompleted = true
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &result, justCompleted, nil
+}
+
+func (s *Store) FailManualRenewalTx(opID uint, adminID uint, reason string, now time.Time) (*domain.Operation, error) {
+	if opID == 0 || adminID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	ts := now.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	trimmedReason := strings.TrimSpace(reason)
+	var result domain.Operation
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var op domain.Operation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("deleted_at IS NULL AND id = ?", opID).
+			First(&op).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staticipcontract.ErrNotFound
+			}
+			return err
+		}
+		if strings.TrimSpace(op.SourceType) != constants.StaticIPSourceManual {
+			return staticipcontract.ErrInvalidInput
+		}
+		if op.Status == constants.StaticIPOperationStatusFailed {
+			result = op
+			return nil
+		}
+		if op.Status != constants.StaticIPOperationStatusPaid {
+			return staticipcontract.ErrManualOperationNotPaid
+		}
+		meta := cloneJSONMap(op.ResultMeta)
+		meta["failed_by_admin_id"] = adminID
+		meta["failed_at"] = ts.Format(time.RFC3339)
+		if err := tx.Model(&domain.Operation{}).
+			Where("id = ? AND deleted_at IS NULL", op.ID).
+			Updates(map[string]any{
+				"status":         constants.StaticIPOperationStatusFailed,
+				"failure_reason": trimmedReason,
+				"result_meta":    meta,
+				"updated_at":     ts,
+			}).Error; err != nil {
+			return err
+		}
+		if targetIDs := dedupeUintSlice([]uint(op.TargetInstanceIDs)); len(targetIDs) > 0 {
+			if err := tx.Model(&domain.Instance{}).
+				Where("id IN ? AND pending_operation_id = ? AND deleted_at IS NULL", targetIDs, op.ID).
+				Updates(map[string]any{
+					"pending_operation_id": 0,
+					"updated_at":           ts,
+				}).Error; err != nil {
+				return err
+			}
+		}
+		op.Status = constants.StaticIPOperationStatusFailed
+		op.FailureReason = trimmedReason
+		op.ResultMeta = meta
+		op.UpdatedAt = ts
+		result = op
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func (s *Store) HasPendingManualRenewalForOrderInstances(orderID uint) (bool, error) {
+	if orderID == 0 {
+		return false, nil
+	}
+	var count int64
+	if err := s.db.Model(&domain.Instance{}).
+		Where("deleted_at IS NULL AND order_id = ? AND source_type = ? AND status <> ? AND pending_operation_id > 0",
+			orderID, constants.StaticIPSourceManual, constants.StaticIPStatusReleased).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }

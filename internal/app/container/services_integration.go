@@ -27,6 +27,7 @@ import (
 	notificationcontract "github.com/dujiao-next/internal/modules/notification/contract"
 	notificationasyncqueue "github.com/dujiao-next/internal/modules/notification/infrastructure/asyncqueue"
 	notificationfeishu "github.com/dujiao-next/internal/modules/notification/infrastructure/feishu"
+	orderqueue "github.com/dujiao-next/internal/modules/order/infrastructure/queueadapter"
 	paymentapp "github.com/dujiao-next/internal/modules/payment/application"
 	paymentqueue "github.com/dujiao-next/internal/modules/payment/infrastructure/queueadapter"
 	procurementapp "github.com/dujiao-next/internal/modules/procurement/application"
@@ -52,6 +53,8 @@ import (
 	notifybotapi "github.com/dujiao-next/internal/modules/telegram/notify/infrastructure/botapi"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	manualstaticipfulfillapp "github.com/dujiao-next/internal/workflows/manualstaticipfulfill/application"
+	manualstaticipfulfilluow "github.com/dujiao-next/internal/workflows/manualstaticipfulfill/infrastructure/gormuow"
 )
 
 type siteConnectionAlertAdapter struct {
@@ -210,6 +213,16 @@ func (c *Container) initIntegrationServices() {
 		panic(err)
 	}
 	c.StaticIPSupplyService = staticIPSupplyService
+	c.ManualStaticIPFulfillService = manualstaticipfulfillapp.New(manualstaticipfulfillapp.Options{
+		Runner:             manualstaticipfulfilluow.New(gormdb.DB),
+		OrderStore:         c.OrderStore,
+		OrderQueue:         orderqueue.New(c.QueueClient),
+		SettingService:     c.SettingService,
+		DefaultEmailConfig: c.Config.Email,
+		ManualConfig:       staticIPManualConfigAdapter{settings: c.SettingService},
+		BotNotifier:        c.FulfillmentService,
+		DownstreamCallback: c.DownstreamCallbackService,
+	})
 	c.ProcurementOrderService = procurementapp.NewService(procurementapp.Options{
 		Repository:               c.ProcurementOrderRepo,
 		Orders:                   procurementorder.New(c.OrderStore),

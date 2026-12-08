@@ -184,14 +184,28 @@ func (h *UserHandler) CreateRenewOrder(c *gin.Context) {
 		ginutil.RespondBindError(c, err)
 		return
 	}
+	tenant := reseller.TenantOrMain(c.Request.Context())
+	var (
+		resellerID     *uint
+		resellerDomain string
+	)
+	if tenant.IsReseller() {
+		resellerID = tenant.ResellerID
+		resellerDomain = tenant.Host
+		if resellerDomain == "" {
+			resellerDomain = tenant.PrimaryDomain
+		}
+	}
 	view, err := h.service.CreateRenewOrder(c.Request.Context(), staticipcontract.CreateRenewOrderInput{
 		UserID:              userID,
 		InstanceIDs:         req.InstanceIDs,
 		RenewPlanID:         req.RenewPlanID,
 		ClientIP:            c.ClientIP(),
+		ResellerID:          resellerID,
+		ResellerDomain:      resellerDomain,
 		AffiliateCode:       req.AffiliateCode,
 		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
-		SkipAffiliate:       reseller.TenantOrMain(c.Request.Context()).IsReseller(),
+		SkipAffiliate:       tenant.IsReseller(),
 	})
 	if err != nil {
 		respondUserStaticIPError(c, err, "error.static_ip_renew_order_create_failed")

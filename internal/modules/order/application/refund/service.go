@@ -71,6 +71,10 @@ type staticIPOrderRevoker interface {
 	RevokeInstancesByOrderID(orderID uint, reason string) (int64, error)
 }
 
+type staticIPRefundPreChecker interface {
+	ValidateOrderRefundAllowed(orderID uint) error
+}
+
 type affiliateRefundProcessor interface {
 	ReconcileOrderCommission(
 		store affiliatecontract.Store,
@@ -147,6 +151,37 @@ func (s *Service) SetStaticIPRevoker(revoker staticIPOrderRevoker) {
 		return
 	}
 	s.staticIPRevoker = revoker
+}
+
+func (s *Service) validateStaticIPFullRefundAllowed(order *orderdomain.Order, amount decimal.Decimal) error {
+	if s == nil || s.staticIPRevoker == nil || order == nil {
+		return nil
+	}
+	checker, ok := s.staticIPRevoker.(staticIPRefundPreChecker)
+	if !ok {
+		return nil
+	}
+	refundedAfter := order.RefundedAmount.Decimal.Round(2).Add(amount.Round(2)).Round(2)
+	if refundedAfter.LessThan(order.TotalAmount.Decimal.Round(2)) {
+		return nil
+	}
+	targetIDs := make([]uint, 0, 1+len(order.Children))
+	if order.ID > 0 {
+		targetIDs = append(targetIDs, order.ID)
+	}
+	if order.ParentID == nil {
+		for i := range order.Children {
+			if order.Children[i].ID > 0 {
+				targetIDs = append(targetIDs, order.Children[i].ID)
+			}
+		}
+	}
+	for _, targetID := range targetIDs {
+		if err := checker.ValidateOrderRefundAllowed(targetID); err != nil {
+			return ErrStaticIPOperationPending
+		}
+	}
+	return nil
 }
 
 func (s *Service) revokeStaticIPsForFullRefund(order *orderdomain.Order, reason string) {
@@ -326,6 +361,9 @@ func (s *Service) AdminManualRefund(input AdminManualRefundInput) (*orderdomain.
 	}
 	if initialOrder == nil {
 		return nil, nil, ErrOrderNotFound
+	}
+	if err := s.validateStaticIPFullRefundAllowed(initialOrder, amount); err != nil {
+		return nil, nil, err
 	}
 	feeSnapshot := paymentFeeRefundSnapshot{rootOrderID: paymentFeeRefundRootOrderID(initialOrder)}
 	if input.PaymentFeeRefunded {

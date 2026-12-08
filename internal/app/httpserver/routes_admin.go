@@ -202,7 +202,7 @@ func registerAdminRoutes(
 	procurementtransport.RegisterAdminRoutes(authorized, adminProcurementHandler)
 
 	// 静态 IP 选品、SKU 绑定与实例管理
-	staticiptransport.RegisterAdminRoutes(authorized, staticiptransport.NewAdminHandler(c.StaticIPService))
+	staticiptransport.RegisterAdminRoutes(authorized, staticiptransport.NewAdminHandler(c.StaticIPService).WithPoolFulfiller(c.ManualStaticIPFulfillService))
 	staticipsupplytransport.RegisterAdminRoutes(authorized, staticipsupplytransport.NewAdminHandler(c.StaticIPSupplyService))
 
 	// 对账管理

@@ -125,3 +125,19 @@ type ManualInstanceRepository interface {
 	ReclaimManualInstance(id uint, now time.Time) (*domain.Instance, error)
 	UserExists(userID uint) (bool, error)
 }
+
+// ManualRenewalRepository 负责自有静态 IP 人工续费待办查询、支付联动与确认/失败事务持久化。
+type ManualRenewalRepository interface {
+	GetOperationByID(id uint) (*domain.Operation, error)
+	ListManualRenewalOperations(filter ManualRenewalListFilter) ([]domain.Operation, int64, error)
+	GetOrderPaidMetaByIDs(orderIDs []uint) (map[uint]OrderPaidMeta, error)
+	MarkManualOperationPaid(orderID uint, paidAt time.Time, outOfWindow bool) (*domain.Operation, bool, error)
+	ConfirmManualRenewalTx(cmd ConfirmManualRenewalCommand) (*domain.Operation, bool, error)
+	FailManualRenewalTx(opID uint, adminID uint, reason string, now time.Time) (*domain.Operation, error)
+	HasPendingManualRenewalForOrderInstances(orderID uint) (bool, error)
+}
+
+// ManualRenewalDeliveryNotifier 在管理员确认人工续费完成后发送标准订单交付通知（邮件与 Bot）。
+type ManualRenewalDeliveryNotifier interface {
+	NotifyManualRenewalDelivered(orderID uint, userID uint)
+}

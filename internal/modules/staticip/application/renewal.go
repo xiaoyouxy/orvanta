@@ -44,24 +44,39 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 	}
 
 	ordered := make([]domain.Instance, 0, len(uniqueIDs))
-	var connID uint
+	var (
+		hasManual   bool
+		hasUpstream bool
+		connID      uint
+	)
 	for _, id := range uniqueIDs {
 		inst, exists := byID[id]
 		if !exists || inst.UserID != input.UserID {
 			return nil, staticipcontract.ErrNotFound
 		}
-		if inst.ConnectionID == 0 {
-			return nil, staticipcontract.ErrConnectionNotFound
-		}
-		if connID == 0 {
-			connID = inst.ConnectionID
-		} else if inst.ConnectionID != connID {
-			return nil, staticipcontract.ErrRenewCrossConnection
+		if inst.IsManual() {
+			hasManual = true
+		} else {
+			hasUpstream = true
+			if inst.ConnectionID == 0 {
+				return nil, staticipcontract.ErrConnectionNotFound
+			}
+			if connID == 0 {
+				connID = inst.ConnectionID
+			} else if inst.ConnectionID != connID {
+				return nil, staticipcontract.ErrRenewCrossConnection
+			}
 		}
 		if inst.Status == constants.StaticIPStatusFailed || inst.Status == constants.StaticIPStatusReleased {
 			return nil, staticipcontract.ErrInstanceNotRenewable
 		}
 		ordered = append(ordered, inst)
+	}
+	if hasManual && hasUpstream {
+		return nil, staticipcontract.ErrManualRenewBatchMismatch
+	}
+	if hasManual {
+		return s.createManualRenewOrder(input, uniqueIDs, ordered)
 	}
 
 	conn, err := s.bindings.GetConnectionSummary(connID)
@@ -151,6 +166,8 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 	}
 
 	created, err := s.orderCreator.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+		SourceType:          constants.StaticIPSourceUpstream,
+		FulfillmentType:     constants.FulfillmentTypeUpstream,
 		UserID:              input.UserID,
 		ConnectionID:        connID,
 		LocalProductID:      localProductID,
@@ -167,6 +184,8 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 		TotalAmount:         totalAmount,
 		Currency:            currency,
 		ClientIP:            strings.TrimSpace(input.ClientIP),
+		ResellerID:          input.ResellerID,
+		ResellerDomain:      strings.TrimSpace(input.ResellerDomain),
 		AffiliateCode:       strings.TrimSpace(input.AffiliateCode),
 		AffiliateVisitorKey: strings.TrimSpace(input.AffiliateVisitorKey),
 		SkipAffiliate:       input.SkipAffiliate,
@@ -414,6 +433,9 @@ func (s *Service) ResolveForOrder(orderID uint) (*procurementcontract.OperationS
 	if op == nil {
 		return nil, false, nil
 	}
+	if strings.TrimSpace(op.SourceType) == constants.StaticIPSourceManual {
+		return nil, false, nil
+	}
 
 	operationConflict := false
 	conflictReason := ""
@@ -578,4 +600,480 @@ func buildBandwidthChangeOrderTitleJSON(previousMbps, targetMbps int) jsonmap.JS
 		constants.LocaleZhTW: fmt.Sprintf("靜態 IP 升級頻寬 - %d → %d Mbps", previousMbps, targetMbps),
 		constants.LocaleEnUS: fmt.Sprintf("Static IP Bandwidth Upgrade - %d -> %d Mbps", previousMbps, targetMbps),
 	}
+}
+
+func (s *Service) createManualRenewOrder(
+	input staticipcontract.CreateRenewOrderInput,
+	uniqueIDs []uint,
+	ordered []domain.Instance,
+) (*domain.RenewOrderView, error) {
+	cutoffHours := s.manualRenewCutoffHours()
+	cutoffDuration := time.Duration(cutoffHours) * time.Hour
+	now := time.Now().UTC()
+
+	var earliestCutoff *time.Time
+	externalIDs := make([]string, 0, len(ordered))
+	for _, inst := range ordered {
+		if !inst.AllowRenew {
+			return nil, staticipcontract.ErrRenewNotAllowed
+		}
+		if inst.Status != constants.StaticIPStatusActive && inst.Status != constants.StaticIPStatusExpiringSoon {
+			if inst.Status == constants.StaticIPStatusExpired {
+				return nil, staticipcontract.ErrManualRenewCutoffPassed
+			}
+			return nil, staticipcontract.ErrInstanceNotRenewable
+		}
+		if inst.ExpireAt == nil || inst.ExpireAt.IsZero() {
+			return nil, staticipcontract.ErrInstanceNotRenewable
+		}
+		expireUTC := inst.ExpireAt.UTC()
+		if !now.Before(expireUTC) {
+			return nil, staticipcontract.ErrManualRenewCutoffPassed
+		}
+		liveCutoff := expireUTC.Add(-cutoffDuration)
+		if !now.Before(liveCutoff) {
+			return nil, staticipcontract.ErrManualRenewCutoffPassed
+		}
+		if earliestCutoff == nil || liveCutoff.Before(*earliestCutoff) {
+			c := liveCutoff
+			earliestCutoff = &c
+		}
+		extID := strings.TrimSpace(inst.ExternalInstanceID)
+		if extID == "" {
+			return nil, staticipcontract.ErrInvalidInput
+		}
+		externalIDs = append(externalIDs, extID)
+	}
+
+	var (
+		selectedPlanID       uint
+		selectedPlanName     string
+		selectedProviderPlan string
+		selectedDurationDays int
+		selectedUnitPrice    money.Amount
+		selectedCurrency     string
+		selectedTemplateID   uint
+	)
+
+	if len(ordered) == 1 && len(ordered[0].CustomRenewPlans) > 0 {
+		inst := ordered[0]
+		found := false
+		for _, p := range inst.CustomRenewPlans {
+			if p.ID == input.RenewPlanID && p.IsActive && p.DurationDays > 0 && p.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+				selectedPlanID = p.ID
+				selectedPlanName = p.Name
+				selectedProviderPlan = fmt.Sprintf("custom-%d", p.ID)
+				selectedDurationDays = p.DurationDays
+				selectedUnitPrice = p.PriceAmount
+				selectedCurrency = strings.ToUpper(strings.TrimSpace(p.Currency))
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, staticipcontract.ErrRenewPlanMismatch
+		}
+	} else {
+		templateID := ordered[0].ManualTemplateID
+		for _, inst := range ordered {
+			if len(inst.CustomRenewPlans) > 0 {
+				return nil, staticipcontract.ErrManualRenewBatchMismatch
+			}
+			if inst.ManualTemplateID == 0 || inst.ManualTemplateID != templateID {
+				if len(ordered) > 1 {
+					return nil, staticipcontract.ErrManualRenewBatchMismatch
+				}
+				return nil, staticipcontract.ErrInvalidRenewPlan
+			}
+		}
+		if s.manualTemplates == nil {
+			return nil, staticipcontract.ErrManualTemplateNotFound
+		}
+		tpl, err := s.manualTemplates.GetManualTemplateByID(templateID)
+		if err != nil {
+			return nil, err
+		}
+		if tpl == nil {
+			return nil, staticipcontract.ErrManualTemplateNotFound
+		}
+		if !tpl.IsActive {
+			return nil, staticipcontract.ErrManualTemplateDisabled
+		}
+		found := false
+		for _, p := range tpl.Plans {
+			if p.ID == input.RenewPlanID && p.IsActive && p.DurationDays > 0 && p.PriceAmount.Decimal.GreaterThan(decimal.Zero) {
+				selectedPlanID = p.ID
+				selectedPlanName = p.Name
+				selectedProviderPlan = fmt.Sprintf("tpl-%d-%d", tpl.ID, p.ID)
+				selectedDurationDays = p.DurationDays
+				selectedUnitPrice = p.PriceAmount
+				selectedCurrency = strings.ToUpper(strings.TrimSpace(tpl.Currency))
+				selectedTemplateID = tpl.ID
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, staticipcontract.ErrRenewPlanMismatch
+		}
+	}
+
+	if selectedCurrency == "" {
+		selectedCurrency = s.resolveSiteCurrency()
+	}
+
+	qty := len(ordered)
+	totalAmount := money.FromDecimal(selectedUnitPrice.Decimal.Mul(decimal.NewFromInt(int64(qty))).Round(roundScale))
+	titleJSON := buildManualRenewOrderTitleJSON(selectedPlanName, selectedDurationDays, qty)
+	skuSnapshotJSON := jsonmap.JSON{
+		"action":                constants.ProcurementActionRenew,
+		"source_type":           constants.StaticIPSourceManual,
+		"manual_template_id":    selectedTemplateID,
+		"renew_plan_id":         selectedPlanID,
+		"renew_plan_name":       selectedPlanName,
+		"provider_plan_id":      selectedProviderPlan,
+		"duration_days":         selectedDurationDays,
+		"target_instance_ids":   uniqueIDs,
+		"external_instance_ids": externalIDs,
+	}
+	resultMeta := jsonmap.JSON{
+		"plan_name":          selectedPlanName,
+		"manual_template_id": selectedTemplateID,
+	}
+
+	created, err := s.orderCreator.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+		SourceType:          constants.StaticIPSourceManual,
+		FulfillmentType:     constants.FulfillmentTypeManual,
+		UserID:              input.UserID,
+		ConnectionID:        0,
+		ActionType:          constants.ProcurementActionRenew,
+		LocalProductID:      ordered[0].LocalProductID,
+		LocalSKUID:          ordered[0].LocalSKUID,
+		RenewPlanID:         selectedPlanID,
+		RenewPlanName:       selectedPlanName,
+		ProviderPlanID:      selectedProviderPlan,
+		DurationDays:        selectedDurationDays,
+		InstanceIDs:         uniqueIDs,
+		ExternalInstanceIDs: externalIDs,
+		Quantity:            qty,
+		UnitPrice:           selectedUnitPrice,
+		UnitCost:            money.FromDecimal(decimal.Zero),
+		TotalAmount:         totalAmount,
+		Currency:            selectedCurrency,
+		ClientIP:            strings.TrimSpace(input.ClientIP),
+		ResellerID:          input.ResellerID,
+		ResellerDomain:      strings.TrimSpace(input.ResellerDomain),
+		MaxExpiresAt:        earliestCutoff,
+		AffiliateCode:       strings.TrimSpace(input.AffiliateCode),
+		AffiliateVisitorKey: strings.TrimSpace(input.AffiliateVisitorKey),
+		SkipAffiliate:       input.SkipAffiliate,
+		TitleJSON:           titleJSON,
+		SKUSnapshotJSON:     skuSnapshotJSON,
+		ResultMeta:          resultMeta,
+	})
+	if err != nil {
+		if errors.Is(err, staticipcontract.ErrInstanceOperationPending) {
+			return nil, staticipcontract.ErrInstanceOperationPending
+		}
+		return nil, err
+	}
+
+	return &domain.RenewOrderView{
+		OrderID:        created.OrderID,
+		OrderNo:        created.OrderNo,
+		OperationID:    created.OperationID,
+		ConnectionID:   0,
+		RenewPlanID:    selectedPlanID,
+		ProviderPlanID: selectedProviderPlan,
+		DurationDays:   selectedDurationDays,
+		InstanceIDs:    uniqueIDs,
+		Quantity:       qty,
+		UnitPrice:      selectedUnitPrice,
+		TotalAmount:    totalAmount,
+		Currency:       selectedCurrency,
+		Status:         created.Status,
+		ExpiresAt:      created.ExpiresAt,
+	}, nil
+}
+
+func buildManualRenewOrderTitleJSON(planName string, durationDays, quantity int) jsonmap.JSON {
+	name := strings.TrimSpace(planName)
+	if name == "" {
+		name = fmt.Sprintf("%d Days", durationDays)
+	}
+	return jsonmap.JSON{
+		constants.LocaleZhCN: fmt.Sprintf("静态 IP 人工续费 - %s × %d", name, quantity),
+		constants.LocaleZhTW: fmt.Sprintf("靜態 IP 人工續費 - %s × %d", name, quantity),
+		constants.LocaleEnUS: fmt.Sprintf("Static IP Manual Renewal - %s x %d", name, quantity),
+	}
+}
+
+// ListManualRenewals 分页查询后台待人工续费操作单列表。
+func (s *Service) ListManualRenewals(filter staticipcontract.ManualRenewalListFilter) ([]staticipcontract.ManualRenewalView, int64, error) {
+	if s.manualRenewals == nil {
+		return []staticipcontract.ManualRenewalView{}, 0, nil
+	}
+	ops, total, err := s.manualRenewals.ListManualRenewalOperations(filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(ops) == 0 {
+		return []staticipcontract.ManualRenewalView{}, total, nil
+	}
+	views, err := s.buildManualRenewalViews(ops)
+	if err != nil {
+		return nil, 0, err
+	}
+	return views, total, nil
+}
+
+// GetManualRenewal 查询单笔人工续费待办单详情（含预填建议新到期时间）。
+func (s *Service) GetManualRenewal(opID uint) (*staticipcontract.ManualRenewalView, error) {
+	if s.manualRenewals == nil || opID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	op, err := s.manualRenewals.GetOperationByID(opID)
+	if err != nil {
+		return nil, err
+	}
+	if op == nil || strings.TrimSpace(op.SourceType) != constants.StaticIPSourceManual {
+		return nil, staticipcontract.ErrNotFound
+	}
+	views, err := s.buildManualRenewalViews([]domain.Operation{*op})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// ConfirmManualRenewal 管理员确认人工续费完成，原子延长期限、写入人工交付并异步发送客户交付通知。
+func (s *Service) ConfirmManualRenewal(input staticipcontract.ConfirmManualRenewalInput) (*staticipcontract.ManualRenewalView, error) {
+	if s.manualRenewals == nil || input.OperationID == 0 || input.AdminID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	cutoffHours := s.manualRenewCutoffHours()
+	now := time.Now().UTC()
+	op, justCompleted, err := s.manualRenewals.ConfirmManualRenewalTx(staticipcontract.ConfirmManualRenewalCommand{
+		OperationID:  input.OperationID,
+		AdminID:      input.AdminID,
+		CutoffHours:  cutoffHours,
+		Now:          now,
+		DeliveryNote: strings.TrimSpace(input.DeliveryNote),
+		Items:        input.Items,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if justCompleted && s.deliveryNotifier != nil {
+		s.deliveryNotifier.NotifyManualRenewalDelivered(op.LocalOrderID, op.UserID)
+	}
+	views, err := s.buildManualRenewalViews([]domain.Operation{*op})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// FailManualRenewal 管理员标记人工续费失败并释放实例占位锁，订单保留 fulfilling 待财务退款。
+func (s *Service) FailManualRenewal(input staticipcontract.FailManualRenewalInput) (*staticipcontract.ManualRenewalView, error) {
+	if s.manualRenewals == nil || input.OperationID == 0 || input.AdminID == 0 {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" {
+		return nil, staticipcontract.ErrInvalidInput
+	}
+	op, err := s.manualRenewals.FailManualRenewalTx(input.OperationID, input.AdminID, reason, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildManualRenewalViews([]domain.Operation{*op})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// InspectManualRenewalOrder 供支付回调层在事务外查询订单是否属于自有静态 IP 人工续费及其动态截止时间。
+func (s *Service) InspectManualRenewalOrder(orderID uint) (staticipcontract.ManualRenewalOrderMeta, error) {
+	if s == nil || s.operations == nil || orderID == 0 {
+		return staticipcontract.ManualRenewalOrderMeta{}, nil
+	}
+	op, err := s.operations.GetByOrderID(orderID)
+	if err != nil || op == nil {
+		return staticipcontract.ManualRenewalOrderMeta{}, err
+	}
+	if strings.TrimSpace(op.SourceType) != constants.StaticIPSourceManual {
+		return staticipcontract.ManualRenewalOrderMeta{}, nil
+	}
+	meta := staticipcontract.ManualRenewalOrderMeta{
+		IsManualRenewal: true,
+		OperationID:     op.ID,
+		OperationStatus: op.Status,
+	}
+	if s.instances != nil && len(op.TargetInstanceIDs) > 0 {
+		instances, loadErr := s.instances.ListByIDs([]uint(op.TargetInstanceIDs))
+		if loadErr != nil {
+			return meta, loadErr
+		}
+		cutoffHours := s.manualRenewCutoffHours()
+		for _, inst := range instances {
+			cutoff := computeManualRenewCutoffAt(inst.ExpireAt, cutoffHours)
+			if cutoff == nil {
+				continue
+			}
+			if meta.EarliestCutoffAt == nil || cutoff.Before(*meta.EarliestCutoffAt) {
+				c := *cutoff
+				meta.EarliestCutoffAt = &c
+			}
+		}
+	}
+	return meta, nil
+}
+
+// OnManualRenewalOrderPaid 在支付成功或迟到回调恢复后推进人工续费操作单为 paid（或冲突时返回 conflicted=true）。
+func (s *Service) OnManualRenewalOrderPaid(orderID uint, paidAt time.Time, outOfWindow bool) (bool, error) {
+	if s == nil || s.manualRenewals == nil || orderID == 0 {
+		return false, nil
+	}
+	_, conflicted, err := s.manualRenewals.MarkManualOperationPaid(orderID, paidAt, outOfWindow)
+	return conflicted, err
+}
+
+// IsStaticIPManualRenewalOrder 判断订单是否关联未终结的自有静态 IP 人工续费操作单（用于拦截通用交付与改状态绕过）。
+func (s *Service) IsStaticIPManualRenewalOrder(orderID uint) (bool, error) {
+	if s == nil || s.operations == nil || orderID == 0 {
+		return false, nil
+	}
+	op, err := s.operations.GetByOrderID(orderID)
+	if err != nil || op == nil {
+		return false, err
+	}
+	if strings.TrimSpace(op.SourceType) != constants.StaticIPSourceManual {
+		return false, nil
+	}
+	return op.Status == constants.StaticIPOperationStatusPending || op.Status == constants.StaticIPOperationStatusPaid, nil
+}
+
+// ValidateOrderRefundAllowed 供全额退款前校验：若首购池订单关联的自有 IP 存在活跃续费单，则拒绝退款。
+func (s *Service) ValidateOrderRefundAllowed(orderID uint) error {
+	if s == nil || s.manualRenewals == nil || orderID == 0 {
+		return nil
+	}
+	hasPending, err := s.manualRenewals.HasPendingManualRenewalForOrderInstances(orderID)
+	if err != nil {
+		return err
+	}
+	if hasPending {
+		return staticipcontract.ErrInstanceOperationPending
+	}
+	return nil
+}
+
+func (s *Service) buildManualRenewalViews(ops []domain.Operation) ([]staticipcontract.ManualRenewalView, error) {
+	userIDSet := make(map[uint]struct{}, len(ops))
+	userIDs := make([]uint, 0, len(ops))
+	orderIDs := make([]uint, 0, len(ops))
+	instIDSet := make(map[uint]struct{})
+	instIDs := make([]uint, 0)
+
+	for _, op := range ops {
+		if op.UserID > 0 {
+			if _, ok := userIDSet[op.UserID]; !ok {
+				userIDSet[op.UserID] = struct{}{}
+				userIDs = append(userIDs, op.UserID)
+			}
+		}
+		if op.LocalOrderID > 0 {
+			orderIDs = append(orderIDs, op.LocalOrderID)
+		}
+		for _, id := range op.TargetInstanceIDs {
+			if id > 0 {
+				if _, ok := instIDSet[id]; !ok {
+					instIDSet[id] = struct{}{}
+					instIDs = append(instIDs, id)
+				}
+			}
+		}
+	}
+
+	userMap, err := s.instances.ListUserBriefsByIDs(userIDs)
+	if err != nil {
+		return nil, err
+	}
+	orderMetaMap, err := s.manualRenewals.GetOrderPaidMetaByIDs(orderIDs)
+	if err != nil {
+		return nil, err
+	}
+	loadedInsts, err := s.instances.ListByIDs(instIDs)
+	if err != nil {
+		return nil, err
+	}
+	instByID := make(map[uint]domain.Instance, len(loadedInsts))
+	for _, inst := range loadedInsts {
+		instByID[inst.ID] = inst
+	}
+
+	now := time.Now().UTC()
+	views := make([]staticipcontract.ManualRenewalView, 0, len(ops))
+	for _, op := range ops {
+		user := userMap[op.UserID]
+		orderMeta := orderMetaMap[op.LocalOrderID]
+		planName := readSpecString(op.ResultMeta, "plan_name")
+		if planName == "" && op.DurationDays > 0 {
+			planName = fmt.Sprintf("%d Days", op.DurationDays)
+		}
+		items := make([]staticipcontract.ManualRenewalInstanceItem, 0, len(op.TargetInstanceIDs))
+		for _, id := range op.TargetInstanceIDs {
+			inst, ok := instByID[id]
+			if !ok {
+				continue
+			}
+			base := now
+			if inst.ExpireAt != nil && inst.ExpireAt.UTC().After(base) {
+				base = inst.ExpireAt.UTC()
+			}
+			suggested := base.Add(time.Duration(max(op.DurationDays, 1)) * 24 * time.Hour)
+			items = append(items, staticipcontract.ManualRenewalInstanceItem{
+				InstanceID:         inst.ID,
+				ExternalInstanceID: inst.ExternalInstanceID,
+				Host:               inst.Host,
+				ExitIP:             inst.ExitIP,
+				Port:               inst.Port,
+				Username:           inst.Username,
+				Password:           inst.Password,
+				Protocol:           inst.Protocol,
+				CountryCode:        inst.CountryCode,
+				CountryName:        inst.CountryName,
+				CityName:           inst.CityName,
+				Status:             inst.Status,
+				CurrentExpireAt:    inst.ExpireAt,
+				SuggestedExpireAt:  suggested,
+			})
+		}
+		views = append(views, staticipcontract.ManualRenewalView{
+			OperationID:     op.ID,
+			OrderID:         op.LocalOrderID,
+			OrderNo:         op.LocalOrderNo,
+			OrderStatus:     orderMeta.OrderStatus,
+			UserID:          op.UserID,
+			UserEmail:       user.Email,
+			UserDisplayName: user.DisplayName,
+			PlanName:        planName,
+			DurationDays:    op.DurationDays,
+			Quantity:        op.Quantity,
+			UnitPrice:       op.UnitPrice,
+			TotalAmount:     op.TotalAmount,
+			Currency:        op.Currency,
+			Status:          op.Status,
+			OutOfWindow:     op.OutOfWindow,
+			FailureReason:   op.FailureReason,
+			PaidAt:          orderMeta.PaidAt,
+			CompletedAt:     op.CompletedAt,
+			CreatedAt:       op.CreatedAt,
+			UpdatedAt:       op.UpdatedAt,
+			Instances:       items,
+		})
+	}
+	return views, nil
 }

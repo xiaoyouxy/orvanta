@@ -27,6 +27,9 @@ func summarizeManualStockItems(items []orderdomain.OrderItem) manualStockSummary
 		if strings.TrimSpace(item.FulfillmentType) != constants.FulfillmentTypeManual {
 			continue
 		}
+		if isStaticIPOperationOrderItem(item) {
+			continue
+		}
 		if item.ProductID == 0 || item.Quantity <= 0 {
 			continue
 		}
@@ -38,6 +41,26 @@ func summarizeManualStockItems(items []orderdomain.OrderItem) manualStockSummary
 		result.ByLegacyProduct[item.ProductID] += item.Quantity
 	}
 	return result
+}
+
+func isStaticIPOperationOrderItem(item orderdomain.OrderItem) bool {
+	if len(item.SKUSnapshotJSON) == 0 {
+		return false
+	}
+	raw, ok := item.SKUSnapshotJSON["action"]
+	if !ok || raw == nil {
+		return false
+	}
+	action, ok := raw.(string)
+	if !ok {
+		return false
+	}
+	switch strings.TrimSpace(action) {
+	case constants.ProcurementActionRenew, constants.ProcurementActionChangeBandwidth:
+		return true
+	default:
+		return false
+	}
 }
 
 func releaseManualStockByItems(productRepo productcontract.Repository, productSKURepo productcontract.SKURepository, items []orderdomain.OrderItem) error {

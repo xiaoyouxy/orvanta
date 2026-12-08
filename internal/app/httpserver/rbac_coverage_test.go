@@ -186,13 +186,23 @@ func TestStaticIPBuiltinRoleRBACMatrix(t *testing.T) {
 		{role: "support", method: "GET", path: "/admin/static-ips/manual/instances", allow: true},
 		{role: "support", method: "POST", path: "/admin/static-ips/manual/instances", allow: false},
 		{role: "support", method: "GET", path: "/admin/static-ips/manual/templates", allow: false},
+		{role: "support", method: "POST", path: "/admin/static-ips/manual/fulfill-order", allow: true},
+		{role: "support", method: "GET", path: "/admin/static-ips/manual/renewals", allow: true},
+		{role: "support", method: "GET", path: "/admin/static-ips/manual/renewals/42", allow: true},
+		{role: "support", method: "POST", path: "/admin/static-ips/manual/renewals/42/confirm", allow: true},
+		{role: "support", method: "POST", path: "/admin/static-ips/manual/renewals/42/fail", allow: true},
+
+		{role: "operations", method: "GET", path: "/admin/static-ips/manual/renewals", allow: false},
+		{role: "operations", method: "POST", path: "/admin/static-ips/manual/fulfill-order", allow: false},
 
 		{role: "integration", method: "GET", path: "/admin/static-ips/manual/instances", allow: false},
 		{role: "integration", method: "GET", path: "/admin/static-ips/manual/templates", allow: false},
+		{role: "integration", method: "GET", path: "/admin/static-ips/manual/renewals", allow: false},
 
 		{role: "readonly_auditor", method: "GET", path: "/admin/static-ips", allow: false},
 		{role: "readonly_auditor", method: "GET", path: "/admin/static-ips/manual/instances", allow: false},
 		{role: "readonly_auditor", method: "GET", path: "/admin/static-ips/manual/templates", allow: false},
+		{role: "readonly_auditor", method: "GET", path: "/admin/static-ips/manual/renewals", allow: false},
 		{role: "readonly_auditor", method: "POST", path: "/admin/static-ips/bindings", allow: false},
 		{role: "readonly_auditor", method: "POST", path: "/admin/static-ips/1/release", allow: false},
 		{role: "readonly_auditor", method: "POST", path: "/admin/static-ips/expiry-scan", allow: false},

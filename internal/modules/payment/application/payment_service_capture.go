@@ -10,8 +10,11 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/logger"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
+	"github.com/shopspring/decimal"
 
 	orderapp "github.com/dujiao-next/internal/modules/order/application"
+	orderdomain "github.com/dujiao-next/internal/modules/order/domain"
 	paymentcontract "github.com/dujiao-next/internal/modules/payment/contract"
 	paymentdomain "github.com/dujiao-next/internal/modules/payment/domain"
 	walletcontract "github.com/dujiao-next/internal/modules/wallet/contract"
@@ -285,4 +288,165 @@ func (s *PaymentService) GetWalletRechargeRefundFeeSnapshot(id uint) (walletcont
 		return walletcontract.RechargeRefundFeeSnapshot{PaymentAmount: payment.Amount, PaymentFee: payment.FeeAmount}, nil
 	}
 	return walletcontract.RechargeRefundFeeSnapshot{}, nil
+}
+
+// StaticIPManualRenewalMeta 描述支付层判定自有静态 IP 人工续费与动态截止线所需的最小摘要。
+type StaticIPManualRenewalMeta struct {
+	IsManualRenewal  bool
+	OperationID      uint
+	OperationStatus  string
+	EarliestCutoffAt *time.Time
+}
+
+// StaticIPManualRenewalHook 是支付层与自有静态 IP 人工续费之间的窄回调端口。
+type StaticIPManualRenewalHook interface {
+	InspectManualRenewalOrder(orderID uint) (StaticIPManualRenewalMeta, error)
+	OnManualRenewalOrderPaid(orderID uint, paidAt time.Time, outOfWindow bool) (conflicted bool, err error)
+	AutoRefundConflictedManualRenewal(orderID uint, paymentID uint, amount decimal.Decimal) error
+}
+
+// SetStaticIPManualRenewalHook 注入自有静态 IP 人工续费支付联动钩子。
+func (s *PaymentService) SetStaticIPManualRenewalHook(hook StaticIPManualRenewalHook) {
+	if s == nil {
+		return
+	}
+	s.staticIPManualHook = hook
+}
+
+func (s *PaymentService) inspectStaticIPManualRenewal(orderID uint) StaticIPManualRenewalMeta {
+	if s == nil || s.staticIPManualHook == nil || orderID == 0 {
+		return StaticIPManualRenewalMeta{}
+	}
+	meta, err := s.staticIPManualHook.InspectManualRenewalOrder(orderID)
+	if err != nil {
+		paymentLogger("order_id", orderID, "error", err).Warnw("static_ip_manual_renewal_inspect_failed")
+		return StaticIPManualRenewalMeta{}
+	}
+	return meta
+}
+
+func isManualRenewalPaymentOutOfWindow(order *orderdomain.Order, meta StaticIPManualRenewalMeta, paidAt time.Time) bool {
+	if !meta.IsManualRenewal {
+		return false
+	}
+	ts := paidAt.UTC()
+	if order != nil && order.ExpiresAt != nil && !order.ExpiresAt.IsZero() && ts.After(order.ExpiresAt.UTC()) {
+		return true
+	}
+	if meta.EarliestCutoffAt != nil && !meta.EarliestCutoffAt.IsZero() && !ts.Before(meta.EarliestCutoffAt.UTC()) {
+		return true
+	}
+	return false
+}
+
+func (s *PaymentService) recoverCanceledManualRenewalOrderTx(
+	tx paymentcontract.Transaction,
+	order *orderdomain.Order,
+	coveredOnlineAmount decimal.Decimal,
+	now time.Time,
+) error {
+	if err := tx.Orders().UpdateFields(order.ID, map[string]interface{}{
+		"status":             constants.OrderStatusFulfilling,
+		"paid_at":            now,
+		"canceled_at":        nil,
+		"online_paid_amount": money.FromDecimal(coveredOnlineAmount),
+		"updated_at":         now,
+	}); err != nil {
+		return err
+	}
+	order.Status = constants.OrderStatusFulfilling
+	order.PaidAt = &now
+	order.CanceledAt = nil
+	order.OnlinePaidAmount = money.FromDecimal(coveredOnlineAmount)
+	order.UpdatedAt = now
+	return nil
+}
+
+func (s *PaymentService) creditLateHybridManualRenewalToWalletTx(
+	tx paymentcontract.Transaction,
+	order *orderdomain.Order,
+	payment *paymentdomain.Payment,
+	coveredAmount decimal.Decimal,
+) error {
+	if order == nil || payment == nil || s.walletSvc == nil || order.UserID == 0 || !coveredAmount.IsPositive() {
+		return nil
+	}
+	orderID := order.ID
+	_, _, err := s.walletSvc.CreditInTransaction(tx.Wallets(), walletcontract.CreditInput{
+		UserID:    order.UserID,
+		Amount:    money.FromDecimal(coveredAmount),
+		Currency:  order.Currency,
+		Type:      constants.WalletTxnTypeOrderUnderpaidCredit,
+		Reference: fmt.Sprintf("order:%d:late_online_refund:%d", order.ID, payment.ID),
+		Remark:    "静态 IP 续费订单超时关闭后收到迟到在线差额支付，自动退回余额",
+		OrderID:   &orderID,
+	})
+	if err != nil {
+		paymentLogger("order_id", order.ID, "payment_id", payment.ID, "error", err).Errorw("static_ip_manual_late_hybrid_refund_failed")
+		return err
+	}
+	paymentLogger("order_id", order.ID, "order_no", order.OrderNo, "payment_id", payment.ID, "amount", coveredAmount.String()).Warnw("static_ip_manual_late_hybrid_refunded_to_wallet")
+	return nil
+}
+
+func (s *PaymentService) settleManualRenewalAfterCommit(
+	order *orderdomain.Order,
+	payment *paymentdomain.Payment,
+	meta StaticIPManualRenewalMeta,
+	paidAt time.Time,
+	lateRecovered bool,
+) bool {
+	if s == nil || s.staticIPManualHook == nil || order == nil || !meta.IsManualRenewal {
+		return false
+	}
+	outOfWindow := lateRecovered || isManualRenewalPaymentOutOfWindow(order, meta, paidAt)
+	conflicted, err := s.staticIPManualHook.OnManualRenewalOrderPaid(order.ID, paidAt, outOfWindow)
+	if err != nil {
+		paymentLogger("order_id", order.ID, "order_no", order.OrderNo, "error", err).Errorw("static_ip_manual_renewal_mark_paid_failed")
+		return false
+	}
+	if !conflicted {
+		if outOfWindow {
+			appendOutOfWindowMarkerToOrderTitles(order)
+		}
+		return false
+	}
+	paymentID := uint(0)
+	if payment != nil {
+		paymentID = payment.ID
+	}
+	refundAmount := order.TotalAmount.Decimal.Round(2)
+	if refundErr := s.staticIPManualHook.AutoRefundConflictedManualRenewal(order.ID, paymentID, refundAmount); refundErr != nil {
+		paymentLogger("order_id", order.ID, "payment_id", paymentID, "error", refundErr).Errorw("static_ip_manual_renewal_conflict_refund_failed")
+	} else {
+		paymentLogger("order_id", order.ID, "payment_id", paymentID, "amount", refundAmount.String()).Warnw("static_ip_manual_renewal_conflict_refunded_to_wallet")
+	}
+	return true
+}
+
+func appendOutOfWindowMarkerToOrderTitles(order *orderdomain.Order) {
+	if order == nil {
+		return
+	}
+	for i := range order.Items {
+		if order.Items[i].TitleJSON == nil {
+			continue
+		}
+		cloned := make(map[string]interface{}, len(order.Items[i].TitleJSON))
+		for k, v := range order.Items[i].TitleJSON {
+			if s, ok := v.(string); ok {
+				switch k {
+				case constants.LocaleEnUS:
+					cloned[k] = s + " [Out-of-Window]"
+				case constants.LocaleZhTW:
+					cloned[k] = s + " [超窗支付]"
+				default:
+					cloned[k] = s + " [超窗支付]"
+				}
+			} else {
+				cloned[k] = v
+			}
+		}
+		order.Items[i].TitleJSON = cloned
+	}
 }

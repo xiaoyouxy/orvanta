@@ -68,6 +68,13 @@ func (s *Service) AdminRefundToWallet(
 		}
 		config = loaded
 	}
+	if initialOrder, fetchErr := s.orderStore.GetByID(input.OrderID); fetchErr != nil {
+		return nil, nil, nil, ErrOrderFetchFailed
+	} else if initialOrder != nil {
+		if err := s.validateStaticIPFullRefundAllowed(initialOrder, amount); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 
 	err := s.orderStore.WithinTransaction(func(tx ordercontract.Transaction) error {
 		orderRepository := tx.Orders()
