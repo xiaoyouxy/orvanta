@@ -679,12 +679,15 @@ export interface AdminStaticIPImportResult {
 }
 
 export type AdminStaticIPStatus =
+  | 'in_stock'
   | 'provisioning'
   | 'active'
   | 'expiring_soon'
   | 'expired'
   | 'failed'
   | 'released'
+
+export type AdminStaticIPSourceType = 'upstream' | 'manual'
 
 export interface AdminStaticProxyPackage {
   id: string
@@ -827,6 +830,10 @@ export interface AdminStaticIPSaveRenewPlansPayload {
 export interface AdminStaticIPListParams {
   page?: number
   page_size?: number
+  source_type?: string
+  manual_template_id?: number
+  local_product_id?: number
+  protocol?: string
   status?: string
   connection_id?: number
   user_id?: number
@@ -838,16 +845,247 @@ export interface AdminStaticIPListParams {
   country_code?: string
   exit_ip?: string
   keyword?: string
+  exclude_expired?: boolean
+}
+
+export interface AdminManualRenewPlanOption {
+  id: number
+  name: string
+  duration_days: number
+  price_amount: string | number
+  currency: string
+  is_active: boolean
+  sort_order: number
+}
+
+export interface AdminManualRenewPlanOptionInput {
+  id?: number
+  name: string
+  duration_days: number
+  price_amount: string | number
+  currency: string
+  is_active?: boolean
+  sort_order: number
+}
+
+export interface AdminManualRenewTemplatePlan {
+  id: number
+  template_id: number
+  name: string
+  duration_days: number
+  price_amount: string | number
+  is_active: boolean
+  sort_order: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface AdminManualRenewTemplate {
+  id: number
+  name: string
+  currency: string
+  is_active: boolean
+  sort_order: number
+  remark: string
+  plans?: AdminManualRenewTemplatePlan[]
+  created_at?: string
+  updated_at?: string
+}
+
+export interface AdminSaveManualTemplatePlanPayload {
+  id?: number
+  name: string
+  duration_days: number
+  price_amount: string | number
+  is_active?: boolean
+  sort_order: number
+}
+
+export interface AdminSaveManualTemplatePayload {
+  name: string
+  currency: string
+  is_active?: boolean
+  sort_order: number
+  remark: string
+  plans: AdminSaveManualTemplatePlanPayload[]
+}
+
+export interface AdminCreateManualStaticIPPayload {
+  host: string
+  port: string
+  exit_ip?: string
+  username?: string
+  password?: string
+  protocol: string
+  proxy_type?: string
+  area_code?: string
+  area_name?: string
+  country_code?: string
+  country_name?: string
+  city_code?: string
+  city_name?: string
+  mbps?: number
+  expire_at: string
+  local_product_id?: number
+  local_sku_id?: number
+  manual_template_id?: number
+  allow_renew: boolean
+  custom_renew_plans?: AdminManualRenewPlanOptionInput[]
+  admin_note?: string
+  user_id?: number
+}
+
+export interface AdminUpdateManualStaticIPPayload {
+  host?: string
+  port?: string
+  exit_ip?: string
+  username?: string
+  password?: string
+  protocol?: string
+  proxy_type?: string
+  area_code?: string
+  area_name?: string
+  country_code?: string
+  country_name?: string
+  city_code?: string
+  city_name?: string
+  mbps?: number
+  expire_at?: string
+  local_product_id?: number
+  local_sku_id?: number
+  manual_template_id?: number
+  allow_renew?: boolean
+  replace_custom_renew_plans: boolean
+  custom_renew_plans?: AdminManualRenewPlanOptionInput[]
+  admin_note?: string
+}
+
+export interface AdminBatchImportManualStaticIPPayload {
+  protocol: string
+  proxy_type?: string
+  area_code?: string
+  area_name?: string
+  country_code?: string
+  country_name?: string
+  city_code?: string
+  city_name?: string
+  mbps?: number
+  expire_at: string
+  local_product_id?: number
+  local_sku_id?: number
+  manual_template_id?: number
+  allow_renew: boolean
+  admin_note?: string
+  raw_lines: string
+  preview_only: boolean
+}
+
+export interface AdminBatchImportManualLineResult {
+  line_no: number
+  raw: string
+  host?: string
+  port?: string
+  username?: string
+  status: string
+  instance_id?: number
+  message?: string
+}
+
+export interface AdminBatchImportManualStaticIPResult {
+  total_lines: number
+  valid_count: number
+  created_count: number
+  duplicate_count: number
+  invalid_count: number
+  preview_only: boolean
+  items: AdminBatchImportManualLineResult[]
+}
+
+export interface AdminManualRenewalInstanceItem {
+  instance_id: number
+  external_instance_id: string
+  host: string
+  exit_ip: string
+  port: string
+  username: string
+  password: string
+  protocol: string
+  country_code: string
+  country_name: string
+  city_name: string
+  status: string
+  current_expire_at?: string
+  suggested_expire_at: string
+}
+
+export interface AdminManualRenewalView {
+  operation_id: number
+  order_id: number
+  order_no: string
+  order_status: string
+  user_id: number
+  user_email: string
+  user_display_name: string
+  plan_name: string
+  duration_days: number
+  quantity: number
+  unit_price: string | number
+  total_amount: string | number
+  currency: string
+  status: string
+  out_of_window: boolean
+  failure_reason?: string
+  paid_at?: string
+  completed_at?: string
+  created_at: string
+  updated_at: string
+  instances: AdminManualRenewalInstanceItem[]
+}
+
+export interface AdminManualRenewalListParams {
+  page?: number
+  page_size?: number
+  status?: string
+  order_no?: string
+  out_of_window?: boolean | string
+  keyword?: string
+}
+
+export interface AdminConfirmManualRenewalItemPayload {
+  instance_id: number
+  new_expire_at?: string
+  host?: string
+  exit_ip?: string
+  port?: string
+  username?: string
+  password?: string
+  protocol?: string
+}
+
+export interface AdminConfirmManualRenewalPayload {
+  items: AdminConfirmManualRenewalItemPayload[]
+  delivery_note?: string
+}
+
+export interface AdminFulfillOrderFromManualPoolPayload {
+  order_id: number
+  instance_ids: number[]
+  note?: string
 }
 
 export interface AdminStaticIPInstance {
   id: number
+  source_type?: AdminStaticIPSourceType | string
+  manual_template_id?: number
+  custom_renew_plans?: AdminManualRenewPlanOption[]
+  admin_note?: string
   user_id: number
   user_email?: string
   user_display_name?: string
   order_id: number
   order_no: string
   procurement_order_id: number
+  pending_operation_id?: number
   upstream_order_no?: string
   connection_id: number
   connection_name: string

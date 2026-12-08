@@ -14,15 +14,19 @@ import {
   STATIC_IP_STATUSES,
   STATIC_IP_STATUS_META,
   buildBindSKUPayload,
+  buildManualStaticIPRenewalsRouteLocation,
   buildProcurementOrdersRouteLocation,
   buildSaveRenewPlansPayload,
   buildStaticIPRenewSpecKey,
   buildStaticIPsRouteLocation,
   calculateLocalPricePreview,
+  canAssignManualStaticIP,
   canCancelProcurementOrder,
   canQueryOrderProcurement,
+  canReclaimManualStaticIP,
   extractStaticIPPricingConfig,
   flattenStaticProxyAreas,
+  formatDateTimeLocalInput,
   formatExpiryRemaining,
   formatStaticIPConnectionString,
   formatStaticIPDiscountRate,
@@ -38,9 +42,11 @@ import {
   isActiveStaticIPDiscountRate,
   isConnectionLowBalance,
   isIpdeepProtocol,
+  isManualStaticIPInstance,
   isStaticIPProcurementOrder,
   isStaticProxyProtocol,
   isValidStaticIPCountryCode,
+  parseDateTimeLocalToISO,
   parseLowBalanceThreshold,
   parseProcurementOrdersRouteQuery,
   parseStaticIPSKUCode,
@@ -990,6 +996,8 @@ describe('static IP order detection and cross-page deep-link helpers', () => {
         connection_id: '4',
       }),
     ).toEqual({
+      tab: 'instances',
+      source_type: '__all__',
       status: 'active',
       connection_id: '4',
       order_no: 'ORD-9',
@@ -1003,7 +1011,21 @@ describe('static IP order detection and cross-page deep-link helpers', () => {
       keyword: '1.2.3.4',
     })
 
+    expect(
+      parseStaticIPsRouteQuery({
+        tab: 'renewals',
+        source_type: 'manual',
+        status: 'in_stock',
+      }),
+    ).toMatchObject({
+      tab: 'renewals',
+      source_type: 'manual',
+      status: 'in_stock',
+    })
+
     expect(parseStaticIPsRouteQuery({ procurement_order_id: '-5', order_id: 'abc', user_id: '0' })).toMatchObject({
+      tab: 'instances',
+      source_type: '__all__',
       procurement_order_id: '',
       order_id: '',
       user_id: '',
@@ -1013,6 +1035,14 @@ describe('static IP order detection and cross-page deep-link helpers', () => {
   })
 
   it('builds router locations without /admin prefix', () => {
+    expect(buildManualStaticIPRenewalsRouteLocation('ORD-RENEW-1')).toEqual({
+      path: '/static-ips',
+      query: { tab: 'renewals', order_no: 'ORD-RENEW-1' },
+    })
+    expect(buildManualStaticIPRenewalsRouteLocation()).toEqual({
+      path: '/static-ips',
+      query: { tab: 'renewals' },
+    })
     expect(buildProcurementOrdersRouteLocation({ id: 99, upstream_order_no: 'UP-1', order_no: 'ORD-1' })).toEqual({
       path: '/procurement-orders',
       query: { id: '99' },
@@ -1248,5 +1278,66 @@ describe('static IP operator display and spec helpers', () => {
     expect(getConnectionProtocolLabelKey('ipdeep')).toBe('siteConnections.protocols.ipdeep')
     expect(getConnectionProtocolLabelKey('dujiao-next')).toBe('siteConnections.protocols.dujiaoNext')
     expect(getConnectionProtocolLabelKey('custom')).toBe('')
+  })
+})
+
+describe('manual static IP lifecycle and datetime helpers', () => {
+  it('distinguishes manual instances and gates assign/reclaim rules', () => {
+    const now = Date.parse('2026-06-01T00:00:00Z')
+    expect(isManualStaticIPInstance({ source_type: 'manual' })).toBe(true)
+    expect(isManualStaticIPInstance({ source_type: 'upstream' })).toBe(false)
+    expect(isManualStaticIPInstance({ source_type: undefined })).toBe(false)
+
+    expect(
+      canAssignManualStaticIP(
+        { source_type: 'manual', status: 'in_stock', expire_at: '2026-07-01T00:00:00Z', pending_operation_id: 0 },
+        now,
+      ),
+    ).toBe(true)
+    expect(
+      canAssignManualStaticIP(
+        { source_type: 'manual', status: 'in_stock', expire_at: '2026-05-01T00:00:00Z', pending_operation_id: 0 },
+        now,
+      ),
+    ).toBe(false)
+    expect(
+      canAssignManualStaticIP(
+        { source_type: 'manual', status: 'active', expire_at: '2026-07-01T00:00:00Z', pending_operation_id: 0 },
+        now,
+      ),
+    ).toBe(false)
+    expect(
+      canAssignManualStaticIP(
+        { source_type: 'upstream', status: 'in_stock', expire_at: '2026-07-01T00:00:00Z', pending_operation_id: 0 },
+        now,
+      ),
+    ).toBe(false)
+
+    expect(
+      canReclaimManualStaticIP({ source_type: 'manual', status: 'active', user_id: 5, pending_operation_id: 0 }),
+    ).toBe(true)
+    expect(
+      canReclaimManualStaticIP({ source_type: 'manual', status: 'expiring_soon', user_id: 5, pending_operation_id: 12 }),
+    ).toBe(false)
+    expect(
+      canReclaimManualStaticIP({ source_type: 'manual', status: 'in_stock', user_id: 0, pending_operation_id: 0 }),
+    ).toBe(false)
+    expect(
+      canReclaimManualStaticIP({ source_type: 'manual', status: 'released', user_id: 5, pending_operation_id: 0 }),
+    ).toBe(false)
+    expect(
+      canReclaimManualStaticIP({ source_type: 'upstream', status: 'active', user_id: 5, pending_operation_id: 0 }),
+    ).toBe(false)
+  })
+
+  it('round-trips datetime-local input strings with ISO timestamps', () => {
+    const iso = '2026-08-15T10:30:00.000Z'
+    const localInput = formatDateTimeLocalInput(iso)
+    expect(localInput).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    expect(parseDateTimeLocalToISO(localInput)).toBe(iso)
+    expect(formatDateTimeLocalInput('')).toBe('')
+    expect(formatDateTimeLocalInput('not-a-date')).toBe('')
+    expect(parseDateTimeLocalToISO('')).toBeNull()
+    expect(parseDateTimeLocalToISO('invalid')).toBeNull()
   })
 })

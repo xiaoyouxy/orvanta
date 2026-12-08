@@ -23,6 +23,11 @@ export interface StaticIPStatusMeta {
 }
 
 export const STATIC_IP_STATUS_META: Record<AdminStaticIPStatus, StaticIPStatusMeta> = {
+  in_stock: {
+    value: 'in_stock',
+    labelKey: 'staticIps.status.in_stock',
+    badgeClass: 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300',
+  },
   provisioning: {
     value: 'provisioning',
     labelKey: 'staticIps.status.provisioning',
@@ -56,6 +61,7 @@ export const STATIC_IP_STATUS_META: Record<AdminStaticIPStatus, StaticIPStatusMe
 }
 
 export const STATIC_IP_STATUSES: AdminStaticIPStatus[] = [
+  'in_stock',
   'active',
   'expiring_soon',
   'expired',
@@ -63,6 +69,49 @@ export const STATIC_IP_STATUSES: AdminStaticIPStatus[] = [
   'failed',
   'released',
 ]
+
+export const isManualStaticIPInstance = (
+  item: Pick<AdminStaticIPInstance, 'source_type'> | null | undefined,
+): boolean => String(item?.source_type || '').trim().toLowerCase() === 'manual'
+
+export const canAssignManualStaticIP = (
+  item: Pick<AdminStaticIPInstance, 'source_type' | 'status' | 'expire_at' | 'pending_operation_id'> | null | undefined,
+  nowMs: number = Date.now(),
+): boolean => {
+  if (!item || !isManualStaticIPInstance(item)) return false
+  if (item.status !== 'in_stock') return false
+  if ((item.pending_operation_id ?? 0) > 0) return false
+  if (!item.expire_at) return false
+  const expireMs = Date.parse(item.expire_at)
+  return !Number.isNaN(expireMs) && expireMs > nowMs
+}
+
+export const canReclaimManualStaticIP = (
+  item: Pick<AdminStaticIPInstance, 'source_type' | 'status' | 'user_id' | 'pending_operation_id'> | null | undefined,
+): boolean => {
+  if (!item || !isManualStaticIPInstance(item)) return false
+  if (!item.user_id || item.user_id <= 0) return false
+  if (item.status === 'in_stock' || item.status === 'released') return false
+  if ((item.pending_operation_id ?? 0) > 0) return false
+  return true
+}
+
+const padTwoDigits = (n: number): string => String(n).padStart(2, '0')
+
+export const formatDateTimeLocalInput = (iso?: string | null): string => {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  return `${date.getFullYear()}-${padTwoDigits(date.getMonth() + 1)}-${padTwoDigits(date.getDate())}T${padTwoDigits(date.getHours())}:${padTwoDigits(date.getMinutes())}`
+}
+
+export const parseDateTimeLocalToISO = (value?: string | null): string | null => {
+  const trimmed = String(value || '').trim()
+  if (!trimmed) return null
+  const date = new Date(trimmed)
+  if (Number.isNaN(date.getTime())) return null
+  return date.toISOString()
+}
 
 export const getStaticIPStatusMeta = (status?: string): StaticIPStatusMeta => {
   if (status && status in STATIC_IP_STATUS_META) {
@@ -1143,6 +1192,7 @@ export const STATIC_IP_PERMISSIONS = {
   viewConnections: 'GET:/admin/site-connections',
   viewProducts: 'GET:/admin/products',
   viewOrders: 'GET:/admin/orders',
+  viewUsersList: 'GET:/admin/users',
   viewUserDetail: 'GET:/admin/users/:id',
   viewStaticIPs: 'GET:/admin/static-ips',
   viewProcurementOrders: 'GET:/admin/procurement-orders',
@@ -1156,6 +1206,21 @@ export const STATIC_IP_PERMISSIONS = {
   resetPassword: 'POST:/admin/static-ips/:id/reset-password',
   releaseInstance: 'POST:/admin/static-ips/:id/release',
   runExpiryScan: 'POST:/admin/static-ips/expiry-scan',
+  viewManualInstances: 'GET:/admin/static-ips/manual/instances',
+  createManualInstance: 'POST:/admin/static-ips/manual/instances',
+  updateManualInstance: 'PUT:/admin/static-ips/manual/instances/:id',
+  batchImportManualInstances: 'POST:/admin/static-ips/manual/instances/batch-import',
+  assignManualInstance: 'POST:/admin/static-ips/manual/instances/:id/assign',
+  batchAssignManualInstances: 'POST:/admin/static-ips/manual/instances/batch-assign',
+  reclaimManualInstance: 'POST:/admin/static-ips/manual/instances/:id/reclaim',
+  viewManualTemplates: 'GET:/admin/static-ips/manual/templates',
+  createManualTemplate: 'POST:/admin/static-ips/manual/templates',
+  updateManualTemplate: 'PUT:/admin/static-ips/manual/templates/:id',
+  deleteManualTemplate: 'DELETE:/admin/static-ips/manual/templates/:id',
+  fulfillOrderFromManualPool: 'POST:/admin/static-ips/manual/fulfill-order',
+  viewManualRenewals: 'GET:/admin/static-ips/manual/renewals',
+  confirmManualRenewal: 'POST:/admin/static-ips/manual/renewals/:id/confirm',
+  failManualRenewal: 'POST:/admin/static-ips/manual/renewals/:id/fail',
 } as const
 
 export type PermissionChecker = (permission?: string) => boolean
@@ -1165,6 +1230,7 @@ export interface StaticIPViewPermissions {
   canViewProducts: boolean
   canViewOrders: boolean
   canViewUsers: boolean
+  canViewUsersList: boolean
   canViewProcurementOrders: boolean
   canBindSKU: boolean
   canSaveRenewPlans: boolean
@@ -1172,6 +1238,19 @@ export interface StaticIPViewPermissions {
   canResetPassword: boolean
   canReleaseInstance: boolean
   canRunExpiryScan: boolean
+  canCreateManualInstance: boolean
+  canUpdateManualInstance: boolean
+  canBatchImportManualInstances: boolean
+  canAssignManualInstance: boolean
+  canBatchAssignManualInstances: boolean
+  canReclaimManualInstance: boolean
+  canViewManualTemplates: boolean
+  canCreateManualTemplate: boolean
+  canUpdateManualTemplate: boolean
+  canDeleteManualTemplate: boolean
+  canViewManualRenewals: boolean
+  canConfirmManualRenewal: boolean
+  canFailManualRenewal: boolean
 }
 
 export const resolveStaticIPViewPermissions = (
@@ -1183,6 +1262,7 @@ export const resolveStaticIPViewPermissions = (
     canViewProducts,
     canViewOrders: hasPermission(STATIC_IP_PERMISSIONS.viewOrders),
     canViewUsers: hasPermission(STATIC_IP_PERMISSIONS.viewUserDetail),
+    canViewUsersList: hasPermission(STATIC_IP_PERMISSIONS.viewUsersList),
     canViewProcurementOrders: hasPermission(STATIC_IP_PERMISSIONS.viewProcurementOrders),
     canBindSKU: hasPermission(STATIC_IP_PERMISSIONS.bindSKU) && canViewProducts,
     canSaveRenewPlans: hasPermission(STATIC_IP_PERMISSIONS.saveRenewPlans),
@@ -1190,6 +1270,19 @@ export const resolveStaticIPViewPermissions = (
     canResetPassword: hasPermission(STATIC_IP_PERMISSIONS.resetPassword),
     canReleaseInstance: hasPermission(STATIC_IP_PERMISSIONS.releaseInstance),
     canRunExpiryScan: hasPermission(STATIC_IP_PERMISSIONS.runExpiryScan),
+    canCreateManualInstance: hasPermission(STATIC_IP_PERMISSIONS.createManualInstance),
+    canUpdateManualInstance: hasPermission(STATIC_IP_PERMISSIONS.updateManualInstance),
+    canBatchImportManualInstances: hasPermission(STATIC_IP_PERMISSIONS.batchImportManualInstances),
+    canAssignManualInstance: hasPermission(STATIC_IP_PERMISSIONS.assignManualInstance),
+    canBatchAssignManualInstances: hasPermission(STATIC_IP_PERMISSIONS.batchAssignManualInstances),
+    canReclaimManualInstance: hasPermission(STATIC_IP_PERMISSIONS.reclaimManualInstance),
+    canViewManualTemplates: hasPermission(STATIC_IP_PERMISSIONS.viewManualTemplates),
+    canCreateManualTemplate: hasPermission(STATIC_IP_PERMISSIONS.createManualTemplate),
+    canUpdateManualTemplate: hasPermission(STATIC_IP_PERMISSIONS.updateManualTemplate),
+    canDeleteManualTemplate: hasPermission(STATIC_IP_PERMISSIONS.deleteManualTemplate),
+    canViewManualRenewals: hasPermission(STATIC_IP_PERMISSIONS.viewManualRenewals),
+    canConfirmManualRenewal: hasPermission(STATIC_IP_PERMISSIONS.confirmManualRenewal),
+    canFailManualRenewal: hasPermission(STATIC_IP_PERMISSIONS.failManualRenewal),
   }
 }
 
@@ -1391,6 +1484,8 @@ export const parseProcurementOrdersRouteQuery = (
 }
 
 export interface NormalizedStaticIPsQuery {
+  tab: 'instances' | 'renewals'
+  source_type: string
   status: string
   connection_id: string
   order_no: string
@@ -1408,9 +1503,13 @@ export const parseStaticIPsRouteQuery = (
   query: RouteQueryRecord | null | undefined,
 ): NormalizedStaticIPsQuery => {
   const source = query || {}
+  const rawTab = readQueryString(source.tab).toLowerCase()
+  const rawSourceType = readQueryString(source.source_type).toLowerCase()
   const rawStatus = readQueryString(source.status).toLowerCase()
   const connectionId = readPositiveIntQueryString(source.connection_id)
   return {
+    tab: rawTab === 'renewals' ? 'renewals' : 'instances',
+    source_type: rawSourceType === 'upstream' || rawSourceType === 'manual' ? rawSourceType : '__all__',
     status: STATIC_IP_STATUS_SET.has(rawStatus) ? rawStatus : '__all__',
     connection_id: connectionId || '__all__',
     order_no: readQueryString(source.order_no),
@@ -1423,6 +1522,17 @@ export const parseStaticIPsRouteQuery = (
     exit_ip: readQueryString(source.exit_ip),
     keyword: readQueryString(source.keyword),
   }
+}
+
+export const buildManualStaticIPRenewalsRouteLocation = (
+  orderNo?: string | null,
+): { path: '/static-ips'; query: Record<string, string> } => {
+  const query: Record<string, string> = { tab: 'renewals' }
+  const normalizedOrderNo = readQueryString(orderNo)
+  if (normalizedOrderNo) {
+    query.order_no = normalizedOrderNo
+  }
+  return { path: '/static-ips', query }
 }
 
 export interface ProcurementOrderRouteTarget {

@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminFulfillment, AdminOrder, AdminOrderItem, AdminOrderProcurementSummary } from '@/api/types'
 import {
+  evaluateOrderManualStaticIPPoolEligibility,
   getFailedProcurementSummary,
   hasPendingProcurementFallback,
+  isManualStaticIPRenewalOrder,
   isOrderDirectlyFulfillable,
   procurementStatusLabel,
   resolveOrderListFulfillmentAction,
 } from './orderFulfillment'
 
-const makeItem = (fulfillmentType: string, id = 1): AdminOrderItem =>
-  ({ id, fulfillment_type: fulfillmentType }) as unknown as AdminOrderItem
+const makeItem = (
+  fulfillmentType: string,
+  id = 1,
+  extra: Partial<AdminOrderItem> = {},
+): AdminOrderItem =>
+  ({ id, fulfillment_type: fulfillmentType, quantity: 1, ...extra }) as unknown as AdminOrderItem
 
 const makeFulfillment = (orderId = 1): AdminFulfillment =>
   ({ id: 100, order_id: orderId, type: 'manual', status: 'delivered', content: 'ok' }) as unknown as AdminFulfillment
@@ -113,6 +119,90 @@ describe('isOrderDirectlyFulfillable', () => {
 
   it('rejects unrecognized item fulfillment types', () => {
     expect(isOrderDirectlyFulfillable(makeOrder({ status: 'paid', items: [makeItem('unknown')] }))).toBe(false)
+  })
+
+  it('rejects manual static IP renewal orders so generic fulfillment is never offered', () => {
+    const renewalOrder = makeOrder({
+      status: 'fulfilling',
+      user_id: 42,
+      items: [
+        makeItem('manual', 1, {
+          sku_snapshot: { source_type: 'manual', action: 'renew', duration_days: 30 },
+        }),
+      ],
+    })
+    expect(isManualStaticIPRenewalOrder(renewalOrder)).toBe(true)
+    expect(isOrderDirectlyFulfillable(renewalOrder)).toBe(false)
+    expect(resolveOrderListFulfillmentAction(renewalOrder)).toEqual({ kind: 'none' })
+
+    const normalManualOrder = makeOrder({
+      status: 'paid',
+      user_id: 42,
+      items: [makeItem('manual', 1, { sku_snapshot: { source_type: 'manual', action: 'purchase' } })],
+    })
+    expect(isManualStaticIPRenewalOrder(normalManualOrder)).toBe(false)
+    expect(isOrderDirectlyFulfillable(normalManualOrder)).toBe(true)
+  })
+})
+
+describe('evaluateOrderManualStaticIPPoolEligibility', () => {
+  it('allows registered member manual orders and sums item quantities', () => {
+    const order = makeOrder({
+      status: 'paid',
+      user_id: 99,
+      items: [makeItem('manual', 1, { quantity: 2 }), makeItem('manual', 2, { quantity: 1 })],
+    })
+    expect(evaluateOrderManualStaticIPPoolEligibility(order)).toEqual({
+      eligible: true,
+      requiredQty: 3,
+    })
+  })
+
+  it('flags guest manual orders with guest reason so UI can explain member-only rule', () => {
+    const guestOrder = makeOrder({
+      status: 'paid',
+      user_id: 0,
+      guest_email: 'guest@example.com',
+      items: [makeItem('manual', 1, { quantity: 2 })],
+    })
+    expect(evaluateOrderManualStaticIPPoolEligibility(guestOrder)).toEqual({
+      eligible: false,
+      reason: 'guest',
+      requiredQty: 2,
+    })
+  })
+
+  it('rejects manual renewal orders, procurement fallbacks, and non-manual/mixed items', () => {
+    expect(
+      evaluateOrderManualStaticIPPoolEligibility(
+        makeOrder({
+          status: 'fulfilling',
+          user_id: 10,
+          items: [makeItem('manual', 1, { sku_snapshot: { source_type: 'manual', action: 'renew' } })],
+        }),
+      ),
+    ).toEqual({ eligible: false, reason: 'manual_renewal', requiredQty: 0 })
+
+    expect(
+      evaluateOrderManualStaticIPPoolEligibility(
+        makeOrder({
+          status: 'paid',
+          user_id: 10,
+          items: [makeItem('upstream', 1)],
+          procurement: makeProcurement({ can_manual_fulfill: true }),
+        }),
+      ),
+    ).toEqual({ eligible: false, reason: 'procurement_fallback', requiredQty: 0 })
+
+    expect(
+      evaluateOrderManualStaticIPPoolEligibility(
+        makeOrder({
+          status: 'paid',
+          user_id: 10,
+          items: [makeItem('manual', 1), makeItem('auto', 2)],
+        }),
+      ),
+    ).toEqual({ eligible: false, reason: 'unsupported_items', requiredQty: 0 })
   })
 })
 

@@ -31,12 +31,14 @@ import { confirmAction } from '@/utils/confirm'
 import { buildItemRefundAllocation, calcItemProfit, toNumber } from '@/utils/orderProfit'
 import {
   hasPendingProcurementFallback,
+  isManualStaticIPRenewalOrder,
   isOrderDirectlyFulfillable,
   procurementStatusLabel,
 } from '@/utils/orderFulfillment'
 import { useAdminAuthStore } from '@/stores/auth'
 import {
   STATIC_IP_PERMISSIONS,
+  buildManualStaticIPRenewalsRouteLocation,
   buildProcurementOrdersRouteLocation,
   buildStaticIPsRouteLocation,
   canQueryOrderProcurement,
@@ -73,6 +75,15 @@ const canViewCoupons = computed(() => authStore.hasPermission('GET:/admin/coupon
 const canViewPromotions = computed(() => authStore.hasPermission('GET:/admin/promotions'))
 const canViewPayments = computed(() => authStore.hasPermission('GET:/admin/payments'))
 const canViewStaticIPs = computed(() => authStore.hasPermission(STATIC_IP_PERMISSIONS.viewStaticIPs))
+const canViewManualStaticIPRenewals = computed(() =>
+  authStore.hasPermission(STATIC_IP_PERMISSIONS.viewManualRenewals),
+)
+const isSelectedOrderManualRenewal = computed(() =>
+  Boolean(selectedOrder.value) &&
+  isManualStaticIPRenewalOrder(selectedOrder.value) &&
+  !selectedOrder.value?.fulfillment &&
+  (selectedOrder.value?.status === 'paid' || selectedOrder.value?.status === 'fulfilling'),
+)
 
 const detailLoading = ref(false)
 const detailError = ref('')
@@ -761,6 +772,25 @@ watch(
                 <div class="break-all text-sm text-foreground">{{ selectedOrder.client_ip || '-' }}</div>
               </CardContent>
             </Card>
+          </div>
+
+          <div
+            v-if="isSelectedOrderManualRenewal"
+            class="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between"
+            data-testid="order-detail-manual-renewal-callout"
+          >
+            <div class="space-y-1">
+              <div class="font-semibold">{{ t('admin.orders.manualRenewalQueueNoticeTitle') }}</div>
+              <p class="opacity-90">{{ t('admin.orders.manualRenewalQueueNoticeDesc') }}</p>
+            </div>
+            <RouterLink
+              v-if="canViewManualStaticIPRenewals"
+              :to="buildManualStaticIPRenewalsRouteLocation(selectedOrder.order_no)"
+              class="inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+              @click="handleClose"
+            >
+              {{ t('admin.orders.manualRenewalQueueAction') }}
+            </RouterLink>
           </div>
 
           <div

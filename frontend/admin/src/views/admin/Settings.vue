@@ -55,6 +55,7 @@ const registrationForm = reactive({
   allowed_email_domains_text: '',
 })
 const orderPaymentExpireMinutes = ref(15)
+const staticIPManualRenewCutoffHours = ref(12)
 type FooterLinkItem = {
   name: string
   url: string
@@ -373,9 +374,10 @@ const notifyErrorIfNeeded = (err: unknown, fallback: string) => {
 const fetchSettings = async () => {
   loading.value = true
   try {
-    const [siteRes, orderRes, smtpRes, captchaRes, telegramRes, googleRes, dashboardRes, registrationRes, orderEmailTmplRes] = await Promise.all([
+    const [siteRes, orderRes, staticIPManualRes, smtpRes, captchaRes, telegramRes, googleRes, dashboardRes, registrationRes, orderEmailTmplRes] = await Promise.all([
       adminAPI.getSettings({ key: 'site_config' }),
       adminAPI.getSettings({ key: 'order_config' }),
+      adminAPI.getSettings({ key: 'static_ip_manual_config' }),
       adminAPI.getSMTPSettings(),
       adminAPI.getCaptchaSettings(),
       adminAPI.getTelegramAuthSettings(),
@@ -471,6 +473,13 @@ const fetchSettings = async () => {
     } else {
       form.order_max_refund_days = 30
       orderPaymentExpireMinutes.value = 15
+    }
+
+    if (staticIPManualRes.data && staticIPManualRes.data.data) {
+      const manualCfg = staticIPManualRes.data.data as Record<string, unknown>
+      staticIPManualRenewCutoffHours.value = Math.trunc(clampNumber(manualCfg.renew_cutoff_hours, 0, 720, 12))
+    } else {
+      staticIPManualRenewCutoffHours.value = 12
     }
 
     if (smtpRes.data && smtpRes.data.data) {
@@ -660,6 +669,17 @@ const saveOrderSettings = async () => {
   })
 }
 
+const saveStaticIPManualSettings = async () => {
+  const normalizedCutoffHours = Math.trunc(clampNumber(staticIPManualRenewCutoffHours.value, 0, 720, 12))
+  staticIPManualRenewCutoffHours.value = normalizedCutoffHours
+  await adminAPI.updateSettings({
+    key: 'static_ip_manual_config',
+    value: {
+      renew_cutoff_hours: normalizedCutoffHours,
+    },
+  })
+}
+
 const addAboutServiceItem = () => {
   if (form.about.services.items.length >= 12) {
     notifyError(t('admin.settings.about.maxServicesHint'))
@@ -801,6 +821,7 @@ const saveSettings = async () => {
     } else {
       await saveRegistrationSettings()
       await saveOrderSettings()
+      await saveStaticIPManualSettings()
       await saveSiteSettings()
     }
     notifySuccess(t('admin.settings.alerts.saveSuccess'))
@@ -925,6 +946,25 @@ onMounted(() => {
               :placeholder="t('admin.settings.order.maxRefundDaysPlaceholder')"
             />
             <p class="text-xs text-muted-foreground">{{ t('admin.settings.order.maxRefundDaysTip') }}</p>
+          </div>
+          <div class="space-y-2 md:col-span-2">
+            <label for="static-ip-manual-renew-cutoff-hours" class="text-xs font-medium text-muted-foreground">
+              {{ t('admin.settings.order.staticIpManualRenewCutoffHours') }}
+            </label>
+            <Input
+              id="static-ip-manual-renew-cutoff-hours"
+              v-model.number="staticIPManualRenewCutoffHours"
+              type="number"
+              min="0"
+              max="720"
+              step="1"
+              aria-describedby="static-ip-manual-renew-cutoff-tip"
+              data-testid="settings-static-ip-manual-cutoff-input"
+              :placeholder="t('admin.settings.order.staticIpManualRenewCutoffHoursPlaceholder')"
+            />
+            <p id="static-ip-manual-renew-cutoff-tip" class="text-xs text-muted-foreground">
+              {{ t('admin.settings.order.staticIpManualRenewCutoffHoursTip') }}
+            </p>
           </div>
         </div>
       </div>

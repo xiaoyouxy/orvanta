@@ -12,6 +12,60 @@ const isParentWithChildren = (order: AdminOrder): boolean =>
 const isFulfillableOrderStatus = (status?: string): boolean =>
   status === 'paid' || status === 'fulfilling'
 
+export const isManualStaticIPRenewalOrder = (order: AdminOrder | null | undefined): boolean => {
+  if (!order || !Array.isArray(order.items) || order.items.length === 0) {
+    return false
+  }
+  return order.items.some((item) => {
+    const snapshot = item?.sku_snapshot
+    if (!snapshot || typeof snapshot !== 'object') return false
+    const sourceType = String(snapshot.source_type || '').trim().toLowerCase()
+    const action = String(snapshot.action || '').trim().toLowerCase()
+    return sourceType === 'manual' && action === 'renew'
+  })
+}
+
+export interface ManualStaticIPPoolEligibility {
+  eligible: boolean
+  reason?: 'invalid_status' | 'manual_renewal' | 'procurement_fallback' | 'unsupported_items' | 'guest'
+  requiredQty: number
+}
+
+export const evaluateOrderManualStaticIPPoolEligibility = (
+  order: AdminOrder | null | undefined,
+): ManualStaticIPPoolEligibility => {
+  if (!order || order.fulfillment || !isFulfillableOrderStatus(order.status) || isParentWithChildren(order)) {
+    return { eligible: false, reason: 'invalid_status', requiredQty: 0 }
+  }
+  if (isManualStaticIPRenewalOrder(order)) {
+    return { eligible: false, reason: 'manual_renewal', requiredQty: 0 }
+  }
+  if (order.procurement?.can_manual_fulfill) {
+    return { eligible: false, reason: 'procurement_fallback', requiredQty: 0 }
+  }
+  if (!Array.isArray(order.items) || order.items.length === 0) {
+    return { eligible: false, reason: 'unsupported_items', requiredQty: 0 }
+  }
+  let requiredQty = 0
+  for (const item of order.items) {
+    const ft = String(item.fulfillment_type || '').trim().toLowerCase()
+    if (ft && ft !== 'manual') {
+      return { eligible: false, reason: 'unsupported_items', requiredQty: 0 }
+    }
+    const qty = Math.trunc(Number(item.quantity) || 0)
+    if (qty > 0) {
+      requiredQty += qty
+    }
+  }
+  if (requiredQty <= 0) {
+    return { eligible: false, reason: 'unsupported_items', requiredQty: 0 }
+  }
+  if (!order.user_id || Number(order.user_id) <= 0) {
+    return { eligible: false, reason: 'guest', requiredQty }
+  }
+  return { eligible: true, requiredQty }
+}
+
 export const hasPendingProcurementFallback = (order: AdminOrder | null): boolean => {
   if (!order) return false
   if (order.fulfillment) return false
@@ -24,6 +78,7 @@ export const isOrderDirectlyFulfillable = (order: AdminOrder | null): boolean =>
   if (order.fulfillment) return false
   if (!isFulfillableOrderStatus(order.status)) return false
   if (isParentWithChildren(order)) return false
+  if (isManualStaticIPRenewalOrder(order)) return false
 
   if (!Array.isArray(order.items) || order.items.length === 0) {
     return true

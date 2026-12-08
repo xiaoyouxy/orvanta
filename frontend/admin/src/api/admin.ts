@@ -19,6 +19,13 @@ import type {
   AdminStaticIPBindSKUPayload,
   AdminStaticIPListParams,
   AdminStaticIPSaveRenewPlansPayload,
+  AdminCreateManualStaticIPPayload,
+  AdminUpdateManualStaticIPPayload,
+  AdminBatchImportManualStaticIPPayload,
+  AdminSaveManualTemplatePayload,
+  AdminFulfillOrderFromManualPoolPayload,
+  AdminManualRenewalListParams,
+  AdminConfirmManualRenewalPayload,
   AdminResellerProfileApprovePayload,
   AdminResellerProfileUpdatePayload,
   AdminResellerProductSettingUpdatePayload,
@@ -696,6 +703,38 @@ export const adminAPI = {
   releaseStaticIP: (id: number, data?: { reason?: string }) =>
     api.post(`/admin/static-ips/${id}/release`, data ?? {}),
   triggerStaticIPExpiryScan: () => api.post('/admin/static-ips/expiry-scan', {}),
+  getManualStaticIPInstances: (params?: AdminStaticIPListParams | Record<string, unknown>) =>
+    api.get('/admin/static-ips/manual/instances', { params }),
+  createManualStaticIP: (data: AdminCreateManualStaticIPPayload) =>
+    api.post('/admin/static-ips/manual/instances', data),
+  updateManualStaticIP: (id: number, data: AdminUpdateManualStaticIPPayload) =>
+    api.put(`/admin/static-ips/manual/instances/${id}`, data),
+  batchImportManualStaticIPs: (data: AdminBatchImportManualStaticIPPayload) =>
+    api.post('/admin/static-ips/manual/instances/batch-import', data),
+  assignManualStaticIP: (id: number, data: { user_id: number }) =>
+    api.post(`/admin/static-ips/manual/instances/${id}/assign`, data),
+  batchAssignManualStaticIPs: (data: { instance_ids: number[]; user_id: number }) =>
+    api.post('/admin/static-ips/manual/instances/batch-assign', data),
+  reclaimManualStaticIP: (id: number) =>
+    api.post(`/admin/static-ips/manual/instances/${id}/reclaim`, {}),
+  getManualStaticIPTemplates: (params?: { active_only?: boolean }) =>
+    api.get('/admin/static-ips/manual/templates', { params }),
+  createManualStaticIPTemplate: (data: AdminSaveManualTemplatePayload) =>
+    api.post('/admin/static-ips/manual/templates', data),
+  updateManualStaticIPTemplate: (id: number, data: AdminSaveManualTemplatePayload) =>
+    api.put(`/admin/static-ips/manual/templates/${id}`, data),
+  deleteManualStaticIPTemplate: (id: number) =>
+    api.delete(`/admin/static-ips/manual/templates/${id}`),
+  fulfillOrderFromManualStaticIPPool: (data: AdminFulfillOrderFromManualPoolPayload) =>
+    api.post('/admin/static-ips/manual/fulfill-order', data),
+  getManualStaticIPRenewals: (params?: AdminManualRenewalListParams | Record<string, unknown>) =>
+    api.get('/admin/static-ips/manual/renewals', { params }),
+  getManualStaticIPRenewal: (id: number) =>
+    api.get(`/admin/static-ips/manual/renewals/${id}`),
+  confirmManualStaticIPRenewal: (id: number, data: AdminConfirmManualRenewalPayload) =>
+    api.post(`/admin/static-ips/manual/renewals/${id}/confirm`, data),
+  failManualStaticIPRenewal: (id: number, data: { reason: string }) =>
+    api.post(`/admin/static-ips/manual/renewals/${id}/fail`, data),
 
   // 对账管理
   runReconciliation: (data: { connection_id: number; type: string; time_range_start: string; time_range_end: string }) => api.post('/admin/reconciliation/run', data),

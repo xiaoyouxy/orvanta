@@ -2,9 +2,10 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, Ban, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { AlertTriangle, Ban, Copy, KeyRound, Layers, Pencil, Plus, RefreshCw, RotateCcw, Trash2, Upload, UserPlus } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type {
+  AdminManualRenewTemplate,
   AdminProduct,
   AdminProductSKU,
   AdminSiteConnection,
@@ -22,14 +23,17 @@ import ListPagination from '@/components/ListPagination.vue'
 import TableSkeleton from '@/components/TableSkeleton.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogDescription, DialogHeader, DialogScrollContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useAdminAuthStore } from '@/stores/auth'
 import { formatDate, formatMoney, getLocalizedText } from '@/utils/format'
+import { createLatestRequestGuard, resolveClampedPage } from '@/utils/latestRequest'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import {
   STATIC_IP_CAPABILITY_ITEMS,
@@ -38,6 +42,8 @@ import {
   buildProcurementOrdersRouteLocation,
   buildSaveRenewPlansPayload,
   calculateLocalPricePreview,
+  canAssignManualStaticIP,
+  canReclaimManualStaticIP,
   createEmptyRenewPlanDraft,
   extractStaticIPPricingConfig,
   flattenStaticProxyAreas,
@@ -49,12 +55,18 @@ import {
   getStaticIPCountryName,
   getStaticIPProxyTypeLabelKey,
   getStaticIPStatusMeta,
+  isManualStaticIPInstance,
   isStaticProxyProtocol,
   parseStaticIPsRouteQuery,
   resolveStaticIPCountryCodeInput,
   resolveStaticIPViewPermissions,
   type StaticIPRenewPlanDraft,
 } from '@/utils/staticIp'
+import ManualStaticIPAssignModal from './components/ManualStaticIPAssignModal.vue'
+import ManualStaticIPBatchImportModal from './components/ManualStaticIPBatchImportModal.vue'
+import ManualStaticIPCreateModal from './components/ManualStaticIPCreateModal.vue'
+import ManualStaticIPRenewalsTab from './components/ManualStaticIPRenewalsTab.vue'
+import ManualStaticIPTemplatesModal from './components/ManualStaticIPTemplatesModal.vue'
 
 const ALL_VALUE = '__all__'
 const pageSizeOptions = [10, 20, 50, 100]
@@ -80,6 +92,7 @@ const canViewConnections = computed(() => viewPermissions.value.canViewConnectio
 const canViewProducts = computed(() => viewPermissions.value.canViewProducts)
 const canViewOrders = computed(() => viewPermissions.value.canViewOrders)
 const canViewUsers = computed(() => viewPermissions.value.canViewUsers)
+const canViewUsersList = computed(() => viewPermissions.value.canViewUsersList)
 const canViewProcurementOrders = computed(() => viewPermissions.value.canViewProcurementOrders)
 const canBindSKU = computed(() => viewPermissions.value.canBindSKU)
 const canSaveRenewPlans = computed(() => viewPermissions.value.canSaveRenewPlans)
@@ -87,6 +100,37 @@ const canSyncInstance = computed(() => viewPermissions.value.canSyncInstance)
 const canResetPassword = computed(() => viewPermissions.value.canResetPassword)
 const canReleaseInstance = computed(() => viewPermissions.value.canReleaseInstance)
 const canRunExpiryScan = computed(() => viewPermissions.value.canRunExpiryScan)
+const canCreateManualInstance = computed(() => viewPermissions.value.canCreateManualInstance)
+const canUpdateManualInstance = computed(() => viewPermissions.value.canUpdateManualInstance)
+const canBatchImportManualInstances = computed(() => viewPermissions.value.canBatchImportManualInstances)
+const canAssignManualInstance = computed(() => viewPermissions.value.canAssignManualInstance)
+const canBatchAssignManualInstances = computed(() => viewPermissions.value.canBatchAssignManualInstances)
+const canReclaimManualInstance = computed(() => viewPermissions.value.canReclaimManualInstance)
+const canViewManualTemplates = computed(() => viewPermissions.value.canViewManualTemplates)
+const canCreateManualTemplate = computed(() => viewPermissions.value.canCreateManualTemplate)
+const canUpdateManualTemplate = computed(() => viewPermissions.value.canUpdateManualTemplate)
+const canDeleteManualTemplate = computed(() => viewPermissions.value.canDeleteManualTemplate)
+const canViewManualRenewals = computed(() => viewPermissions.value.canViewManualRenewals)
+const canConfirmManualRenewal = computed(() => viewPermissions.value.canConfirmManualRenewal)
+const canFailManualRenewal = computed(() => viewPermissions.value.canFailManualRenewal)
+
+const activeTab = ref<'instances' | 'renewals'>('instances')
+const pendingRenewalsCount = ref(0)
+const renewalsTabRef = ref<InstanceType<typeof ManualStaticIPRenewalsTab> | null>(null)
+const renewalsInitialOrderNo = ref('')
+
+const manualTemplates = ref<AdminManualRenewTemplate[]>([])
+const showManualCreateModal = ref(false)
+const editingManualInstance = ref<AdminStaticIPInstance | null>(null)
+const showManualBatchImportModal = ref(false)
+const showManualAssignModal = ref(false)
+const assignTargets = ref<AdminStaticIPInstance[]>([])
+const showManualTemplatesModal = ref(false)
+const selectedManualIds = ref<number[]>([])
+const showReclaimDialog = ref(false)
+const reclaimTarget = ref<AdminStaticIPInstance | null>(null)
+const reclaimingId = ref<number | null>(null)
+const instancesGuard = createLatestRequestGuard()
 
 const loading = ref(true)
 const instances = ref<AdminStaticIPInstance[]>([])
@@ -109,6 +153,7 @@ const pagination = reactive({
 })
 
 const filters = reactive({
+  source_type: ALL_VALUE,
   status: ALL_VALUE,
   connection_id: ALL_VALUE,
   order_no: '',
@@ -121,6 +166,28 @@ const filters = reactive({
   exit_ip: '',
   keyword: '',
 })
+
+const manualTemplateMap = computed(() => {
+  const map = new Map<number, AdminManualRenewTemplate>()
+  for (const tpl of manualTemplates.value) {
+    map.set(tpl.id, tpl)
+  }
+  return map
+})
+
+const assignableRowsOnPage = computed(() => instances.value.filter((row) => canAssignManualStaticIP(row)))
+
+const allAssignableSelected = computed(
+  () =>
+    assignableRowsOnPage.value.length > 0 &&
+    assignableRowsOnPage.value.every((row) => selectedManualIds.value.includes(row.id)),
+)
+
+const selectedManualInstances = computed(() =>
+  instances.value.filter((row) => selectedManualIds.value.includes(row.id) && canAssignManualStaticIP(row)),
+)
+
+const tableColspan = computed(() => (canBatchAssignManualInstances.value ? 11 : 10))
 
 const sortedConnections = computed(() =>
   [...connections.value].sort((a, b) => {
@@ -149,13 +216,44 @@ const fetchConnections = async () => {
   }
 }
 
+const fetchManualTemplates = async () => {
+  if (!canViewManualTemplates.value) {
+    manualTemplates.value = []
+    return
+  }
+  try {
+    const res = await adminAPI.getManualStaticIPTemplates()
+    manualTemplates.value = (res.data?.data || []) as AdminManualRenewTemplate[]
+  } catch (err: any) {
+    manualTemplates.value = []
+    notifyUnhandledError(err)
+  }
+}
+
+const fetchPendingRenewalsCount = async () => {
+  if (!canViewManualRenewals.value) {
+    pendingRenewalsCount.value = 0
+    return
+  }
+  try {
+    const res = await adminAPI.getManualStaticIPRenewals({ status: 'paid', page: 1, page_size: 1 })
+    const total = Number(res.data?.pagination?.total ?? 0)
+    pendingRenewalsCount.value = Number.isFinite(total) ? total : 0
+  } catch (err: any) {
+    pendingRenewalsCount.value = 0
+    notifyUnhandledError(err)
+  }
+}
+
 const fetchInstances = async (page = 1) => {
+  const token = instancesGuard.next()
   loading.value = true
   try {
     const params: AdminStaticIPListParams = {
       page,
       page_size: pagination.page_size,
     }
+    if (filters.source_type !== ALL_VALUE) params.source_type = filters.source_type
     if (filters.status !== ALL_VALUE) params.status = filters.status
     if (filters.connection_id !== ALL_VALUE) params.connection_id = Number(filters.connection_id)
     if (filters.order_no.trim()) params.order_no = filters.order_no.trim()
@@ -171,25 +269,41 @@ const fetchInstances = async (page = 1) => {
     if (filters.keyword.trim()) params.keyword = filters.keyword.trim()
 
     const res = await adminAPI.getStaticIPInstances(params)
-    instances.value = (res.data?.data || []) as AdminStaticIPInstance[]
+    if (!instancesGuard.isLatest(token)) return
+    const rows = (res.data?.data || []) as AdminStaticIPInstance[]
     const p = res.data?.pagination
+    const clampedPage = resolveClampedPage(page, rows.length, p?.total_page)
+    if (clampedPage !== null) {
+      await fetchInstances(clampedPage)
+      return
+    }
+    instances.value = rows
+    selectedManualIds.value = []
     if (p) {
       pagination.page = p.page
       pagination.page_size = p.page_size
       pagination.total = p.total
-      pagination.total_page = p.total_page
+      pagination.total_page = Math.max(1, p.total_page || 1)
     }
-  } catch {
+  } catch (err: any) {
+    if (!instancesGuard.isLatest(token)) return
     instances.value = []
+    selectedManualIds.value = []
+    notifyUnhandledError(err)
   } finally {
-    loading.value = false
+    if (instancesGuard.isLatest(token)) {
+      loading.value = false
+    }
   }
 }
 
 const applyRouteQuery = (query: Record<string, unknown>): boolean => {
   const normalized = parseStaticIPsRouteQuery(query)
+  const targetTab = normalized.tab === 'renewals' && canViewManualRenewals.value ? 'renewals' : 'instances'
   const changed = (
-    filters.status !== normalized.status
+    activeTab.value !== targetTab
+    || filters.source_type !== normalized.source_type
+    || filters.status !== normalized.status
     || filters.connection_id !== normalized.connection_id
     || filters.order_no !== normalized.order_no
     || filters.order_id !== normalized.order_id
@@ -201,6 +315,9 @@ const applyRouteQuery = (query: Record<string, unknown>): boolean => {
     || filters.exit_ip !== normalized.exit_ip
     || filters.keyword !== normalized.keyword
   )
+  activeTab.value = targetTab
+  renewalsInitialOrderNo.value = targetTab === 'renewals' ? normalized.order_no : ''
+  filters.source_type = normalized.source_type
   filters.status = normalized.status
   filters.connection_id = normalized.connection_id
   filters.order_no = normalized.order_no
@@ -238,6 +355,7 @@ const handleSearch = () => {
 }
 
 const handleResetFilters = async () => {
+  filters.source_type = ALL_VALUE
   filters.status = ALL_VALUE
   filters.connection_id = ALL_VALUE
   filters.order_no = ''
@@ -299,7 +417,7 @@ const handleSyncInstance = async (item: AdminStaticIPInstance) => {
 }
 
 const canResetInstancePassword = (item: AdminStaticIPInstance | null | undefined): boolean => {
-  if (!item || !canResetPassword.value) return false
+  if (!item || !canResetPassword.value || isManualStaticIPInstance(item)) return false
   if (!item.capabilities?.supports_change_password) return false
   if (item.status !== 'active' && item.status !== 'expiring_soon') return false
   if (item.expire_at) {
@@ -309,6 +427,82 @@ const canResetInstancePassword = (item: AdminStaticIPInstance | null | undefined
     }
   }
   return true
+}
+
+const toggleSelectAllAssignable = (checked: boolean | 'indeterminate') => {
+  if (checked === true) {
+    selectedManualIds.value = assignableRowsOnPage.value.map((row) => row.id)
+  } else {
+    selectedManualIds.value = []
+  }
+}
+
+const toggleManualRowSelection = (id: number, checked: boolean | 'indeterminate') => {
+  if (checked === true) {
+    if (!selectedManualIds.value.includes(id)) {
+      selectedManualIds.value = [...selectedManualIds.value, id]
+    }
+  } else {
+    selectedManualIds.value = selectedManualIds.value.filter((item) => item !== id)
+  }
+}
+
+const openManualCreateModal = () => {
+  editingManualInstance.value = null
+  showManualCreateModal.value = true
+}
+
+const openManualEditModal = (item: AdminStaticIPInstance) => {
+  editingManualInstance.value = item
+  showManualCreateModal.value = true
+}
+
+const openManualAssignSingle = (item: AdminStaticIPInstance) => {
+  assignTargets.value = [item]
+  showManualAssignModal.value = true
+}
+
+const openManualAssignBatch = () => {
+  if (selectedManualInstances.value.length === 0) return
+  assignTargets.value = selectedManualInstances.value
+  showManualAssignModal.value = true
+}
+
+const openReclaimDialog = (item: AdminStaticIPInstance) => {
+  if (!canReclaimManualStaticIP(item)) return
+  reclaimTarget.value = item
+  showReclaimDialog.value = true
+}
+
+const handleConfirmReclaim = async () => {
+  const target = reclaimTarget.value
+  if (!target || reclaimingId.value !== null) return
+  reclaimingId.value = target.id
+  try {
+    await adminAPI.reclaimManualStaticIP(target.id)
+    showReclaimDialog.value = false
+    reclaimTarget.value = null
+    notifySuccess(t('staticIps.manual.messages.reclaimSuccess'))
+    await fetchInstances(pagination.page)
+  } catch (err: any) {
+    notifyUnhandledError(err)
+  } finally {
+    reclaimingId.value = null
+  }
+}
+
+const handleManualInstancesChanged = () => {
+  selectedManualIds.value = []
+  fetchInstances(pagination.page)
+}
+
+const handleManualTemplatesUpdated = () => {
+  fetchManualTemplates()
+  fetchInstances(pagination.page)
+}
+
+const handleRenewalsProcessed = () => {
+  fetchInstances(pagination.page)
 }
 
 const openResetPasswordDialog = (item: AdminStaticIPInstance) => {
@@ -1085,6 +1279,12 @@ onMounted(async () => {
   if (canViewConnections.value) {
     tasks.unshift(fetchConnections())
   }
+  if (canViewManualTemplates.value) {
+    tasks.push(fetchManualTemplates())
+  }
+  if (canViewManualRenewals.value) {
+    tasks.push(fetchPendingRenewalsCount())
+  }
   await Promise.all(tasks)
 })
 </script>
@@ -1097,29 +1297,101 @@ onMounted(async () => {
         <p class="mt-1 text-sm text-muted-foreground">{{ t('staticIps.subtitle') }}</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <Button v-if="canBindSKU" @click="openBindingDialog">
+        <Button
+          v-if="canCreateManualInstance"
+          type="button"
+          data-testid="static-ip-create-manual-btn"
+          @click="openManualCreateModal"
+        >
+          <Plus class="mr-1.5 h-4 w-4" aria-hidden="true" />
+          {{ t('staticIps.manual.actions.createBtn') }}
+        </Button>
+        <Button
+          v-if="canBatchImportManualInstances"
+          type="button"
+          variant="outline"
+          data-testid="static-ip-batch-import-btn"
+          @click="showManualBatchImportModal = true"
+        >
+          <Upload class="mr-1.5 h-4 w-4" aria-hidden="true" />
+          {{ t('staticIps.manual.actions.batchImportBtn') }}
+        </Button>
+        <Button
+          v-if="canViewManualTemplates"
+          type="button"
+          variant="outline"
+          data-testid="static-ip-templates-btn"
+          @click="showManualTemplatesModal = true"
+        >
+          <Layers class="mr-1.5 h-4 w-4" aria-hidden="true" />
+          {{ t('staticIps.manual.actions.templatesBtn') }}
+        </Button>
+        <Button
+          v-if="canBatchAssignManualInstances && selectedManualInstances.length > 0"
+          type="button"
+          variant="secondary"
+          data-testid="static-ip-batch-assign-btn"
+          @click="openManualAssignBatch"
+        >
+          <UserPlus class="mr-1.5 h-4 w-4" aria-hidden="true" />
+          {{ t('staticIps.manual.actions.batchAssignBtn', { count: selectedManualInstances.length }) }}
+        </Button>
+        <Button v-if="canBindSKU" type="button" variant="outline" @click="openBindingDialog">
           {{ t('staticIps.bindSkuButton') }}
         </Button>
         <Button
           v-if="canRunExpiryScan"
+          type="button"
           variant="outline"
           :disabled="scanningExpiry"
           @click="handleRunExpiryScan"
         >
           {{ scanningExpiry ? t('staticIps.expiryScanning') : t('staticIps.expiryScanButton') }}
         </Button>
-        <Button variant="outline" :disabled="loading" @click="fetchInstances(pagination.page)">
-          <RefreshCw class="mr-1.5 h-4 w-4" :class="loading ? 'animate-spin' : ''" />
+        <Button type="button" variant="outline" :disabled="loading" @click="activeTab === 'renewals' ? renewalsTabRef?.refresh() : fetchInstances(pagination.page)">
+          <RefreshCw class="mr-1.5 h-4 w-4" :class="loading ? 'animate-spin' : ''" aria-hidden="true" />
           {{ t('staticIps.refresh') }}
         </Button>
       </div>
     </div>
 
+    <Tabs v-model="activeTab" class="space-y-4">
+      <TabsList v-if="canViewManualRenewals" class="w-fit" data-testid="static-ip-main-tabs">
+        <TabsTrigger value="instances" data-testid="static-ip-tab-instances">
+          {{ t('staticIps.manual.tabs.instances') }}
+        </TabsTrigger>
+        <TabsTrigger value="renewals" data-testid="static-ip-tab-renewals" class="gap-1.5">
+          <span>{{ t('staticIps.manual.tabs.renewals') }}</span>
+          <Badge
+            v-if="pendingRenewalsCount > 0"
+            variant="destructive"
+            class="h-5 min-w-5 px-1.5 text-[11px]"
+            data-testid="static-ip-renewals-badge"
+          >
+            {{ pendingRenewalsCount }}
+          </Badge>
+        </TabsTrigger>
+      </TabsList>
+
+      <TabsContent value="instances" class="mt-0 space-y-4">
     <search class="block rounded-xl border border-border bg-card p-4">
       <form
         class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5"
         @submit.prevent="handleSearch"
       >
+        <div>
+          <Select v-model="filters.source_type">
+            <SelectTrigger class="h-9 w-full" data-testid="static-ip-filter-source-type">
+              <SelectValue :placeholder="t('staticIps.manual.filters.sourceType')" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="ALL_VALUE">{{ t('staticIps.manual.source.all') }}</SelectItem>
+              <SelectItem value="upstream">{{ t('staticIps.manual.source.upstream') }}</SelectItem>
+              <SelectItem value="manual">{{ t('staticIps.manual.source.manual') }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
         <div>
           <Select v-model="filters.status">
             <SelectTrigger class="h-9 w-full">
@@ -1295,30 +1567,46 @@ onMounted(async () => {
       <Table class="min-w-[1160px]">
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
           <TableRow>
-            <TableHead class="px-4 py-3">{{ t('staticIps.columns.id') }}</TableHead>
-            <TableHead class="min-w-[160px] px-4 py-3">{{ t('staticIps.columns.orderNo') }}</TableHead>
-            <TableHead class="min-w-[160px] px-4 py-3">{{ t('staticIps.columns.user') }}</TableHead>
-            <TableHead class="min-w-[140px] px-4 py-3">{{ t('staticIps.columns.connection') }}</TableHead>
-            <TableHead class="min-w-[130px] px-4 py-3">{{ t('staticIps.columns.region') }}</TableHead>
-            <TableHead class="min-w-[170px] px-4 py-3">{{ t('staticIps.columns.endpoint') }}</TableHead>
-            <TableHead class="px-4 py-3">{{ t('staticIps.columns.status') }}</TableHead>
-            <TableHead class="min-w-[150px] px-4 py-3">{{ t('staticIps.columns.expiry') }}</TableHead>
-            <TableHead class="min-w-[130px] px-4 py-3">{{ t('staticIps.columns.renew') }}</TableHead>
-            <TableHead class="min-w-[150px] px-4 py-3 text-right">{{ t('staticIps.columns.actions') }}</TableHead>
+            <TableHead v-if="canBatchAssignManualInstances" scope="col" class="w-10 px-3 py-3">
+              <Checkbox
+                :model-value="allAssignableSelected"
+                :disabled="assignableRowsOnPage.length === 0"
+                :aria-label="t('staticIps.manual.actions.selectAllAssignable')"
+                @update:model-value="toggleSelectAllAssignable"
+              />
+            </TableHead>
+            <TableHead scope="col" class="px-4 py-3">{{ t('staticIps.columns.id') }}</TableHead>
+            <TableHead scope="col" class="min-w-[160px] px-4 py-3">{{ t('staticIps.columns.orderNo') }}</TableHead>
+            <TableHead scope="col" class="min-w-[160px] px-4 py-3">{{ t('staticIps.columns.user') }}</TableHead>
+            <TableHead scope="col" class="min-w-[150px] px-4 py-3">{{ t('staticIps.columns.connection') }}</TableHead>
+            <TableHead scope="col" class="min-w-[130px] px-4 py-3">{{ t('staticIps.columns.region') }}</TableHead>
+            <TableHead scope="col" class="min-w-[170px] px-4 py-3">{{ t('staticIps.columns.endpoint') }}</TableHead>
+            <TableHead scope="col" class="px-4 py-3">{{ t('staticIps.columns.status') }}</TableHead>
+            <TableHead scope="col" class="min-w-[150px] px-4 py-3">{{ t('staticIps.columns.expiry') }}</TableHead>
+            <TableHead scope="col" class="min-w-[130px] px-4 py-3">{{ t('staticIps.columns.renew') }}</TableHead>
+            <TableHead scope="col" class="min-w-[180px] px-4 py-3 text-right">{{ t('staticIps.columns.actions') }}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody class="divide-y divide-border">
           <TableRow v-if="loading">
-            <TableCell :colspan="10" class="p-0">
-              <TableSkeleton :columns="10" :rows="5" />
+            <TableCell :colspan="tableColspan" class="p-0">
+              <TableSkeleton :columns="tableColspan" :rows="5" />
             </TableCell>
           </TableRow>
           <TableRow v-else-if="instances.length === 0">
-            <TableCell :colspan="10" class="px-6 py-8 text-center text-muted-foreground">
+            <TableCell :colspan="tableColspan" class="px-6 py-8 text-center text-muted-foreground">
               {{ t('staticIps.empty') }}
             </TableCell>
           </TableRow>
           <TableRow v-for="item in instances" :key="item.id" class="hover:bg-muted/30">
+            <TableCell v-if="canBatchAssignManualInstances" class="px-3 py-3">
+              <Checkbox
+                v-if="canAssignManualStaticIP(item)"
+                :model-value="selectedManualIds.includes(item.id)"
+                :aria-label="t('staticIps.manual.actions.selectInstance', { id: item.id })"
+                @update:model-value="(val) => toggleManualRowSelection(item.id, val)"
+              />
+            </TableCell>
             <TableCell class="px-4 py-3">
               <IdCell :value="item.id" />
             </TableCell>
@@ -1374,11 +1662,24 @@ onMounted(async () => {
               <span v-else class="text-muted-foreground">-</span>
             </TableCell>
             <TableCell class="px-4 py-3">
-              <div class="text-sm font-medium text-foreground">
-                {{ item.connection_name || `#${item.connection_id}` }}
+              <div class="flex flex-wrap items-center gap-1.5">
+                <Badge
+                  :variant="isManualStaticIPInstance(item) ? 'default' : 'outline'"
+                  class="px-1.5 py-0 text-[10px]"
+                  data-testid="admin-static-ip-source-badge"
+                >
+                  {{ isManualStaticIPInstance(item) ? t('staticIps.manual.source.manualBadge') : t('staticIps.manual.source.upstreamBadge') }}
+                </Badge>
+                <span class="text-sm font-medium text-foreground">
+                  {{
+                    isManualStaticIPInstance(item)
+                      ? (manualTemplateMap.get(item.manual_template_id || 0)?.name || t('staticIps.manual.source.manualLabel'))
+                      : (item.connection_name || `#${item.connection_id}`)
+                  }}
+                </span>
               </div>
-              <div class="mt-0.5 text-xs text-muted-foreground font-mono">
-                {{ item.provider_protocol || '-' }}
+              <div class="mt-0.5 font-mono text-xs text-muted-foreground">
+                {{ isManualStaticIPInstance(item) ? (item.custom_renew_plans?.length ? t('staticIps.manual.source.customPlansTag') : (item.protocol || '-')) : (item.provider_protocol || '-') }}
               </div>
             </TableCell>
             <TableCell class="px-4 py-3">
@@ -1444,7 +1745,41 @@ onMounted(async () => {
                   {{ t('staticIps.detail') }}
                 </Button>
                 <Button
-                  v-if="canSyncInstance"
+                  v-if="isManualStaticIPInstance(item) && canUpdateManualInstance && !isInstanceReleased(item)"
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="admin-static-ip-edit-manual-btn"
+                  @click="openManualEditModal(item)"
+                >
+                  <Pencil class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ t('admin.common.edit') }}
+                </Button>
+                <Button
+                  v-if="canAssignManualInstance && canAssignManualStaticIP(item)"
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-testid="admin-static-ip-assign-btn"
+                  @click="openManualAssignSingle(item)"
+                >
+                  <UserPlus class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ t('staticIps.manual.actions.assign') }}
+                </Button>
+                <Button
+                  v-if="canReclaimManualInstance && canReclaimManualStaticIP(item)"
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  :disabled="reclaimingId === item.id"
+                  data-testid="admin-static-ip-reclaim-btn"
+                  @click="openReclaimDialog(item)"
+                >
+                  <RotateCcw class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {{ t('staticIps.manual.actions.reclaim') }}
+                </Button>
+                <Button
+                  v-if="canSyncInstance && !isManualStaticIPInstance(item)"
                   type="button"
                   size="sm"
                   variant="outline"
@@ -1471,7 +1806,7 @@ onMounted(async () => {
                   type="button"
                   size="sm"
                   variant="destructive"
-                  :disabled="releasingId === item.id"
+                  :disabled="releasingId === item.id || (isManualStaticIPInstance(item) && (item.pending_operation_id ?? 0) > 0)"
                   data-testid="admin-static-ip-release-btn"
                   @click="openReleaseDialog(item)"
                 >
@@ -1494,6 +1829,21 @@ onMounted(async () => {
         @change-page-size="changePageSize"
       />
     </div>
+      </TabsContent>
+
+      <TabsContent v-if="canViewManualRenewals" value="renewals" class="mt-0">
+        <ManualStaticIPRenewalsTab
+          ref="renewalsTabRef"
+          :can-confirm="canConfirmManualRenewal"
+          :can-fail="canFailManualRenewal"
+          :can-view-orders="canViewOrders"
+          :can-view-users="canViewUsers"
+          :initial-order-no="renewalsInitialOrderNo"
+          @pending-count-change="(count) => { pendingRenewalsCount = count }"
+          @processed="handleRenewalsProcessed"
+        />
+      </TabsContent>
+    </Tabs>
 
     <Dialog v-model:open="showDetailDialog">
       <DialogScrollContent class="w-[calc(100vw-1rem)] max-w-3xl p-4 sm:p-6">
@@ -1508,6 +1858,13 @@ onMounted(async () => {
             >
               {{ t(getStaticIPStatusMeta(detailInstance.status).labelKey) }}
             </span>
+            <Badge
+              v-if="detailInstance"
+              :variant="isManualStaticIPInstance(detailInstance) ? 'default' : 'outline'"
+              class="text-xs"
+            >
+              {{ isManualStaticIPInstance(detailInstance) ? t('staticIps.manual.source.manualBadge') : t('staticIps.manual.source.upstreamBadge') }}
+            </Badge>
           </DialogTitle>
         </DialogHeader>
 
@@ -1581,8 +1938,20 @@ onMounted(async () => {
             <div class="rounded-lg border border-border p-3">
               <div class="text-xs text-muted-foreground">{{ t('staticIps.detailDialog.connection') }}</div>
               <div class="mt-1 text-xs text-foreground">
-                {{ detailInstance.connection_name || `#${detailInstance.connection_id}` }}
-                <span class="ml-1 font-mono text-muted-foreground">({{ detailInstance.provider_protocol }})</span>
+                <template v-if="isManualStaticIPInstance(detailInstance)">
+                  {{ t('staticIps.manual.source.manualLabel') }}
+                  <span v-if="detailInstance.manual_template_id" class="ml-1 text-muted-foreground">
+                    ({{ manualTemplateMap.get(detailInstance.manual_template_id)?.name || `#${detailInstance.manual_template_id}` }})
+                  </span>
+                </template>
+                <template v-else>
+                  {{ detailInstance.connection_name || `#${detailInstance.connection_id}` }}
+                  <span class="ml-1 font-mono text-muted-foreground">({{ detailInstance.provider_protocol }})</span>
+                </template>
+              </div>
+              <div v-if="isManualStaticIPInstance(detailInstance) && detailInstance.admin_note" class="mt-1.5 text-xs text-muted-foreground">
+                {{ t('staticIps.manual.fields.adminNote') }}:
+                <span class="text-foreground">{{ detailInstance.admin_note }}</span>
               </div>
             </div>
             <div class="rounded-lg border border-border p-3">
@@ -2299,7 +2668,9 @@ onMounted(async () => {
             class="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
           >
             <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-            <p class="leading-relaxed">{{ t('staticIps.releaseDialog.upstreamNotice') }}</p>
+            <p class="leading-relaxed">
+              {{ isManualStaticIPInstance(releaseTarget) ? t('staticIps.manual.releaseNotice') : t('staticIps.releaseDialog.upstreamNotice') }}
+            </p>
           </div>
 
           <div>
@@ -2344,5 +2715,64 @@ onMounted(async () => {
         </div>
       </DialogScrollContent>
     </Dialog>
+
+    <Dialog v-model:open="showReclaimDialog">
+      <DialogScrollContent class="w-[calc(100vw-1rem)] max-w-md p-4 sm:p-6" data-testid="admin-reclaim-dialog">
+        <DialogHeader>
+          <DialogTitle>{{ t('staticIps.manual.reclaimDialog.title') }}</DialogTitle>
+          <DialogDescription v-if="reclaimTarget" class="text-xs leading-relaxed">
+            {{
+              t('staticIps.manual.reclaimDialog.description', {
+                id: reclaimTarget.id,
+                endpoint: formatStaticIPEndpoint(reclaimTarget),
+              })
+            }}
+          </DialogDescription>
+        </DialogHeader>
+        <div v-if="reclaimTarget" class="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:justify-end">
+          <Button type="button" variant="outline" autofocus :disabled="reclaimingId !== null" @click="showReclaimDialog = false">
+            {{ t('admin.common.cancel') }}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            :disabled="reclaimingId !== null"
+            data-testid="admin-reclaim-confirm-btn"
+            @click="handleConfirmReclaim"
+          >
+            {{ reclaimingId !== null ? t('staticIps.manual.reclaimDialog.submitting') : t('staticIps.manual.reclaimDialog.confirm') }}
+          </Button>
+        </div>
+      </DialogScrollContent>
+    </Dialog>
+
+    <ManualStaticIPCreateModal
+      v-model:open="showManualCreateModal"
+      :instance="editingManualInstance"
+      :templates="manualTemplates"
+      :can-search-users="canViewUsersList"
+      @saved="handleManualInstancesChanged"
+    />
+
+    <ManualStaticIPBatchImportModal
+      v-model:open="showManualBatchImportModal"
+      :templates="manualTemplates"
+      @imported="handleManualInstancesChanged"
+    />
+
+    <ManualStaticIPAssignModal
+      v-model:open="showManualAssignModal"
+      :instances="assignTargets"
+      :can-search-users="canViewUsersList"
+      @assigned="handleManualInstancesChanged"
+    />
+
+    <ManualStaticIPTemplatesModal
+      v-model:open="showManualTemplatesModal"
+      :can-create="canCreateManualTemplate"
+      :can-update="canUpdateManualTemplate"
+      :can-delete="canDeleteManualTemplate"
+      @updated="handleManualTemplatesUpdated"
+    />
   </div>
 </template>
