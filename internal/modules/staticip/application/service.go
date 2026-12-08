@@ -583,7 +583,7 @@ func (s *Service) BatchImportManualInstances(input staticipcontract.BatchImportM
 			Host:     host,
 			Port:     port,
 			Username: username,
-			Status:   "ok",
+			Status:   "valid",
 		})
 		candidates = append(candidates, parsedCandidate{
 			resultIdx: resIdx,
@@ -674,7 +674,7 @@ func (s *Service) BatchImportManualInstances(input staticipcontract.BatchImportM
 	}
 	for _, item := range results {
 		switch item.Status {
-		case "ok":
+		case "valid":
 			summary.ValidCount++
 		case "created":
 			summary.ValidCount++

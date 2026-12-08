@@ -159,7 +159,13 @@ const fetchManualPool = async () => {
 
     const res = await adminAPI.getManualStaticIPInstances(params)
     if (!poolGuard.isLatest(token)) return
-    poolInstances.value = (res.data?.data || []) as AdminStaticIPInstance[]
+    const list = (res.data?.data || []) as AdminStaticIPInstance[]
+    poolInstances.value = list
+    const isUnfiltered = !params.keyword && !params.country_code && !params.protocol
+    if (isUnfiltered && selectedPoolIds.value.length > 0) {
+      const availableIds = new Set(list.map((item) => item.id))
+      selectedPoolIds.value = selectedPoolIds.value.filter((id) => availableIds.has(id))
+    }
   } catch (err: any) {
     if (!poolGuard.isLatest(token)) return
     poolInstances.value = []
@@ -378,9 +384,22 @@ watch(
                       })
                     }}
                   </div>
-                  <Badge :variant="isPoolSubmitReady ? 'default' : 'secondary'">
-                    {{ selectedPoolIds.length }} / {{ poolEligibility.requiredQty }}
-                  </Badge>
+                  <div class="flex items-center gap-2">
+                    <Button
+                      v-if="selectedPoolIds.length > 0"
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      class="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      data-testid="fulfillment-pool-clear-btn"
+                      @click="selectedPoolIds = []"
+                    >
+                      {{ t('admin.common.reset') }}
+                    </Button>
+                    <Badge :variant="isPoolSubmitReady ? 'default' : 'secondary'">
+                      {{ selectedPoolIds.length }} / {{ poolEligibility.requiredQty }}
+                    </Badge>
+                  </div>
                 </div>
 
                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-4">

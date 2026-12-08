@@ -1122,6 +1122,7 @@ const messages = {
           colStatus: '状态',
           colMessage: '说明',
           lineStatus: {
+            ok: '校验通过',
             valid: '校验通过',
             created: '已入库',
             duplicate: '重复跳过',
@@ -6766,6 +6767,7 @@ const messages = {
           colStatus: '狀態',
           colMessage: '說明',
           lineStatus: {
+            ok: '校驗通過',
             valid: '校驗通過',
             created: '已入庫',
             duplicate: '重複跳過',
@@ -12410,6 +12412,7 @@ const messages = {
           colStatus: 'Status',
           colMessage: 'Details',
           lineStatus: {
+            ok: 'Valid',
             valid: 'Valid',
             created: 'Created',
             duplicate: 'Duplicate',

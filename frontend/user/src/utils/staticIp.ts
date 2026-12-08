@@ -795,9 +795,16 @@ export function evaluateStaticIPPostPaymentPoll(
     }
 
     const awaitingManual = instances.some((inst) => isManualRenewalAwaitingFulfillment(inst))
-    const hasBlockingPending = instances.some(
-        (inst) => Number(inst.pending_operation_id ?? 0) > 0 && !isManualRenewalAwaitingFulfillment(inst),
-    )
+    const hasBlockingPending = instances.some((inst) => {
+        if (Number(inst.pending_operation_id ?? 0) <= 0 || isManualRenewalAwaitingFulfillment(inst)) {
+            return false
+        }
+        const pendingOrderNo = cleanStr(inst.pending_operation_order_no)
+        if (targetOrderNo && pendingOrderNo && pendingOrderNo !== targetOrderNo) {
+            return false
+        }
+        return true
+    })
 
     if (!targetOrderNo && awaitingManual) {
         return { settled: true, nextState: 'manual_awaiting_fulfillment' }

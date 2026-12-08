@@ -1502,6 +1502,27 @@ test('resolveStaticIPRenewDisabledReason and post-payment poll evaluation cover 
   })
   assert.equal(resolveStaticIPPostPaymentTimeoutState(manualPaidList, 'DJ-MAN-001'), 'manual_awaiting_fulfillment')
 
+  const unrelatedPendingList = [
+    makeInstance({
+      id: 301,
+      source_type: 'manual',
+      pending_operation_id: 91,
+      pending_operation_status: 'pending',
+      pending_operation_order_no: 'DJ-MAN-PENDING-1',
+    }),
+    makeInstance({
+      id: 302,
+      source_type: 'upstream',
+      pending_operation_id: 0,
+      pending_operation_status: '',
+      pending_operation_order_no: '',
+    }),
+  ]
+  assert.deepEqual(evaluateStaticIPPostPaymentPoll(unrelatedPendingList, 'DJ-UP-COMPLETED-2'), {
+    settled: true,
+    nextState: 'synced',
+  })
+
   const manualStillPendingList = [
     makeInstance({
       id: 301,

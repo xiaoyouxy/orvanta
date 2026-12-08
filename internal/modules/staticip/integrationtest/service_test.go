@@ -3094,6 +3094,15 @@ func TestManualStaticIPTemplatesInventoryAssignReclaimAndDynamicCutoff(t *testin
 	if preview.TotalLines != 6 || preview.ValidCount != 2 || preview.CreatedCount != 0 || preview.DuplicateCount != 2 || preview.InvalidCount != 2 {
 		t.Fatalf("unexpected preview summary: %+v", preview)
 	}
+	validItems := 0
+	for _, item := range preview.Items {
+		if item.Status == "valid" {
+			validItems++
+		}
+	}
+	if validItems != 2 {
+		t.Fatalf("preview valid line status count want 2, got %d items=%+v", validItems, preview.Items)
+	}
 
 	imported, err := svc.BatchImportManualInstances(staticipcontract.BatchImportManualInstancesInput{
 		Protocol:         "socks5",
