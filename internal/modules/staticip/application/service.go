@@ -247,13 +247,21 @@ func (s *Service) buildManualTemplateFromInput(id uint, input staticipcontract.S
 		return nil, staticipcontract.ErrInvalidRenewPlan
 	}
 	plans := make([]domain.ManualRenewTemplatePlan, 0, len(input.Plans))
+	seenPlanIDs := make(map[uint]struct{}, len(input.Plans))
 	for _, p := range input.Plans {
 		planName := strings.TrimSpace(p.Name)
 		if planName == "" || utf8.RuneCountInString(planName) > 120 {
 			return nil, staticipcontract.ErrInvalidRenewPlan
 		}
-		if p.DurationDays <= 0 || !p.PriceAmount.GreaterThan(decimal.Zero) {
+		roundedPrice := p.PriceAmount.Round(2)
+		if p.DurationDays <= 0 || !roundedPrice.GreaterThan(decimal.Zero) {
 			return nil, staticipcontract.ErrInvalidRenewPlan
+		}
+		if p.ID > 0 {
+			if _, dup := seenPlanIDs[p.ID]; dup {
+				return nil, staticipcontract.ErrInvalidRenewPlan
+			}
+			seenPlanIDs[p.ID] = struct{}{}
 		}
 		planActive := true
 		if p.IsActive != nil {
@@ -264,7 +272,7 @@ func (s *Service) buildManualTemplateFromInput(id uint, input staticipcontract.S
 			TemplateID:   id,
 			Name:         planName,
 			DurationDays: p.DurationDays,
-			PriceAmount:  money.FromDecimal(p.PriceAmount.Round(2)),
+			PriceAmount:  money.FromDecimal(roundedPrice),
 			IsActive:     planActive,
 			SortOrder:    p.SortOrder,
 		})
@@ -286,9 +294,9 @@ func (s *Service) CreateManualInstance(input staticipcontract.CreateManualInstan
 		return nil, staticipcontract.ErrInvalidInput
 	}
 	host := normalizeManualHost(input.Host)
-	port := strings.TrimSpace(input.Port)
+	port, portOK := canonicalizeTCPPort(input.Port)
 	protocol := strings.ToLower(strings.TrimSpace(input.Protocol))
-	if host == "" || !isValidTCPPort(port) || protocol == "" || input.ExpireAt.IsZero() {
+	if host == "" || !portOK || protocol == "" || input.ExpireAt.IsZero() {
 		return nil, staticipcontract.ErrInvalidInput
 	}
 	adminNote := strings.TrimSpace(input.AdminNote)
@@ -402,8 +410,8 @@ func (s *Service) UpdateManualInstance(id uint, input staticipcontract.UpdateMan
 		updates["host"] = host
 	}
 	if input.Port != nil {
-		port := strings.TrimSpace(*input.Port)
-		if !isValidTCPPort(port) {
+		port, ok := canonicalizeTCPPort(*input.Port)
+		if !ok {
 			return nil, staticipcontract.ErrInvalidInput
 		}
 		updates["port"] = port
@@ -491,7 +499,6 @@ func (s *Service) UpdateManualInstance(id uint, input staticipcontract.UpdateMan
 		updates["renew_cutoff_at"] = computeManualRenewCutoffAt(&expireUTC, cutoffHours)
 		updates["reminded_tier_days"] = 0
 		updates["reminded_expire_at"] = nil
-		updates["status"] = computeManualInstanceStatus(expireUTC, current.UserID > 0, now)
 	}
 
 	updated, err := s.manualInstances.UpdateManualInstance(id, updates)
@@ -742,7 +749,8 @@ func (s *Service) normalizeCustomRenewPlans(inputs []staticipcontract.ManualRene
 		if name == "" || utf8.RuneCountInString(name) > 120 {
 			return nil, staticipcontract.ErrInvalidRenewPlan
 		}
-		if in.DurationDays <= 0 || !in.PriceAmount.GreaterThan(decimal.Zero) {
+		roundedPrice := in.PriceAmount.Round(2)
+		if in.DurationDays <= 0 || !roundedPrice.GreaterThan(decimal.Zero) {
 			return nil, staticipcontract.ErrInvalidRenewPlan
 		}
 		currency := strings.ToUpper(strings.TrimSpace(in.Currency))
@@ -769,7 +777,7 @@ func (s *Service) normalizeCustomRenewPlans(inputs []staticipcontract.ManualRene
 			ID:           planID,
 			Name:         name,
 			DurationDays: in.DurationDays,
-			PriceAmount:  money.FromDecimal(in.PriceAmount.Round(2)),
+			PriceAmount:  money.FromDecimal(roundedPrice),
 			Currency:     currency,
 			IsActive:     isActive,
 			SortOrder:    in.SortOrder,
@@ -793,8 +801,8 @@ func parseManualCredentialLine(line string) (host, port, username, password stri
 		return "", "", "", "", false
 	}
 	host = normalizeManualHost(parts[0])
-	port = strings.TrimSpace(parts[1])
-	if host == "" || !isValidTCPPort(port) {
+	port, portOK := canonicalizeTCPPort(parts[1])
+	if host == "" || !portOK {
 		return "", "", "", "", false
 	}
 	if len(parts) == 4 {
@@ -808,12 +816,21 @@ func normalizeManualHost(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
 }
 
-func isValidTCPPort(raw string) bool {
-	if raw == "" {
-		return false
+func canonicalizeTCPPort(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 5 || trimmed[0] == '0' {
+		return "", false
 	}
-	n, err := strconv.Atoi(raw)
-	return err == nil && n >= 1 && n <= 65535
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return "", false
+		}
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 || n > 65535 {
+		return "", false
+	}
+	return strconv.Itoa(n), true
 }
 
 func generateManualExternalID() (string, error) {

@@ -76,7 +76,11 @@ func (r *Runner) Execute(input workflowcontract.ExecuteInput) (*workflowcontract
 		var manualOpCount int64
 		if err := tx.Model(&staticipdomain.Operation{}).
 			Where("deleted_at IS NULL AND local_order_id = ? AND source_type = ? AND status IN ?",
-				order.ID, constants.StaticIPSourceManual, []string{constants.StaticIPOperationStatusPending, constants.StaticIPOperationStatusPaid}).
+				order.ID, constants.StaticIPSourceManual, []string{
+					constants.StaticIPOperationStatusPending,
+					constants.StaticIPOperationStatusPaid,
+					constants.StaticIPOperationStatusFailed,
+				}).
 			Count(&manualOpCount).Error; err != nil {
 			return err
 		}
@@ -100,9 +104,11 @@ func (r *Runner) Execute(input workflowcontract.ExecuteInput) (*workflowcontract
 		}
 		requiredQty := 0
 		for _, item := range orderItems {
-			if strings.TrimSpace(item.FulfillmentType) == constants.FulfillmentTypeManual || strings.TrimSpace(item.FulfillmentType) == "" {
-				requiredQty += item.Quantity
+			ft := strings.TrimSpace(item.FulfillmentType)
+			if ft != "" && ft != constants.FulfillmentTypeManual {
+				return staticipcontract.ErrInvalidInput
 			}
+			requiredQty += item.Quantity
 		}
 		if requiredQty <= 0 || len(uniqueIDs) != requiredQty {
 			return staticipcontract.ErrInvalidInput

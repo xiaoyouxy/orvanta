@@ -398,16 +398,25 @@ func (s *Service) AdminManualRefund(input AdminManualRefundInput) (*orderdomain.
 			return walletcontract.ErrRefundExceeded
 		}
 		now := time.Now()
+		newRefunded := refundedBefore.Add(amount).Round(2)
+		markRefunded := newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2))
+		if markRefunded {
+			hasPending, checkErr := orders.HasPendingManualStaticIPRenewalForOrder(order.ID)
+			if checkErr != nil {
+				return checkErr
+			}
+			if hasPending {
+				return ErrStaticIPOperationPending
+			}
+		}
 		if err := reserveParentRefund(orders, &order, amount, now); err != nil {
 			return err
 		}
 
-		newRefunded := refundedBefore.Add(amount).Round(2)
 		updates := map[string]interface{}{
 			"refunded_amount": money.FromDecimal(newRefunded),
 			"updated_at":      now,
 		}
-		markRefunded := newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2))
 		if markRefunded {
 			updates["status"] = constants.OrderStatusRefunded
 		} else {

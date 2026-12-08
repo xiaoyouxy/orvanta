@@ -21,11 +21,12 @@ import (
 // is the registered user's wallet. Reference enables transactional idempotency;
 // SkipRefundWindowCheck bypasses MaxRefundDays for internal automated refunds.
 type AdminRefundToWalletInput struct {
-	OrderID               uint
-	Amount                money.Amount
-	Remark                string
-	Reference             string
-	SkipRefundWindowCheck bool
+	OrderID                 uint
+	Amount                  money.Amount
+	Remark                  string
+	Reference               string
+	SkipRefundWindowCheck   bool
+	SkipMemberSpendReversal bool
 }
 
 // AdminRefundToWallet executes the order refund workflow and delegates only
@@ -114,6 +115,16 @@ func (s *Service) AdminRefundToWallet(
 		if amount.GreaterThan(refundable) {
 			return walletcontract.ErrRefundExceeded
 		}
+		newRefunded := refundedBefore.Add(amount).Round(2)
+		if newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2)) {
+			hasPending, checkErr := orderRepository.HasPendingManualStaticIPRenewalForOrder(order.ID)
+			if checkErr != nil {
+				return checkErr
+			}
+			if hasPending {
+				return ErrStaticIPOperationPending
+			}
+		}
 		if err := reserveParentRefund(orderRepository, &order, amount, now); err != nil {
 			return err
 		}
@@ -134,7 +145,6 @@ func (s *Service) AdminRefundToWallet(
 			return err
 		}
 
-		newRefunded := refundedBefore.Add(amount).Round(2)
 		updates := map[string]interface{}{
 			"refunded_amount": money.FromDecimal(newRefunded),
 			"updated_at":      now,
@@ -204,8 +214,10 @@ func (s *Service) AdminRefundToWallet(
 				return err
 			}
 		}
-		if err := orderRepository.ApplyOrderRefund(order.UserID, amount); err != nil {
-			return err
+		if !input.SkipMemberSpendReversal {
+			if err := orderRepository.ApplyOrderRefund(order.UserID, amount); err != nil {
+				return err
+			}
 		}
 		transactionResult = transaction
 		refundRecordResult = record

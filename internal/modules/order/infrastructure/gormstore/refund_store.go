@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/shopspring/decimal"
@@ -27,6 +28,36 @@ func (r *Store) CreateRefundRecord(record *orderdomain.OrderRefundRecord) error 
 // ApplyOrderRefund 使用当前退款事务扣回用户累计消费并检查等级回退。
 func (r *Store) ApplyOrderRefund(userID uint, amount decimal.Decimal) error {
 	return memberlevelgormstore.OnOrderRefunded(r.db, userID, amount)
+}
+
+// HasPendingManualStaticIPRenewalForOrder 在当前退款事务内按 orders -> static_ip_instances 锁序校验是否存在活跃自有静态 IP 续费单。
+func (r *Store) HasPendingManualStaticIPRenewalForOrder(orderID uint) (bool, error) {
+	if orderID == 0 || !r.db.Migrator().HasTable("static_ip_instances") {
+		return false, nil
+	}
+	var orderIDs []uint
+	if err := r.db.Model(&orderdomain.Order{}).
+		Select("id").
+		Clauses(gormutil.LockForNoKeyUpdate()).
+		Where("deleted_at IS NULL AND (id = ? OR parent_id = ?)", orderID, orderID).
+		Order("id ASC").
+		Pluck("id", &orderIDs).Error; err != nil {
+		return false, err
+	}
+	if len(orderIDs) == 0 {
+		return false, nil
+	}
+	var pendingIDs []uint
+	if err := r.db.Table("static_ip_instances").
+		Select("id").
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("deleted_at IS NULL AND order_id IN ? AND source_type = ? AND status <> ? AND pending_operation_id > 0",
+			orderIDs, constants.StaticIPSourceManual, constants.StaticIPStatusReleased).
+		Order("id ASC").
+		Pluck("id", &pendingIDs).Error; err != nil {
+		return false, err
+	}
+	return len(pendingIDs) > 0, nil
 }
 
 // GetByID 根据 ID 获取退款记录

@@ -59,6 +59,7 @@ type Store interface {
 
 	CreateRefundRecord(record *orderdomain.OrderRefundRecord) error
 	ApplyOrderRefund(userID uint, amount decimal.Decimal) error
+	HasPendingManualStaticIPRenewalForOrder(orderID uint) (bool, error)
 	GetRefundRecordByID(id uint) (*orderdomain.OrderRefundRecord, error)
 	GetRefundRecordByIDForUpdate(id uint) (*orderdomain.OrderRefundRecord, error)
 	UpdateRefundRecordPaymentFee(id uint, refunded bool, amount money.Amount, updatedAt time.Time) error

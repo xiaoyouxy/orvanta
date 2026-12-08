@@ -96,11 +96,12 @@ func (a testPaymentHookAdapter) OnManualRenewalOrderPaid(orderID uint, paidAt ti
 
 func (a testPaymentHookAdapter) AutoRefundConflictedManualRenewal(orderID uint, paymentID uint, amount decimal.Decimal) error {
 	_, _, _, err := a.refunds.AdminRefundToWallet(orderrefund.AdminRefundToWalletInput{
-		OrderID:               orderID,
-		Amount:                money.FromDecimal(amount),
-		Remark:                "conflict auto refund",
-		Reference:             fmt.Sprintf("order:%d:late_conflict_refund:%d", orderID, paymentID),
-		SkipRefundWindowCheck: true,
+		OrderID:                 orderID,
+		Amount:                  money.FromDecimal(amount),
+		Remark:                  "conflict auto refund",
+		Reference:               fmt.Sprintf("order:%d:late_conflict_refund:%d", orderID, paymentID),
+		SkipRefundWindowCheck:   true,
+		SkipMemberSpendReversal: true,
 	})
 	return err
 }
@@ -135,18 +136,21 @@ func openTestDB(t *testing.T, pgDSN string) *gorm.DB {
 		err error
 	)
 	if pgDSN != "" {
-		db, err = gorm.Open(postgres.Open(pgDSN), &gorm.Config{
+		baseDB, openErr := gorm.Open(postgres.Open(pgDSN), &gorm.Config{
 			Logger: gormlogger.Default.LogMode(gormlogger.Silent),
 		})
-		if err != nil {
-			t.Fatalf("open postgres: %v", err)
+		if openErr != nil {
+			t.Fatalf("open postgres: %v", openErr)
 		}
 		schema := fmt.Sprintf("test_manual_ip_%d", time.Now().UnixNano())
-		if err := db.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+		if err := baseDB.Exec("CREATE SCHEMA " + schema).Error; err != nil {
 			t.Fatalf("create schema: %v", err)
 		}
 		t.Cleanup(func() {
-			_ = db.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
+			_ = baseDB.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
+			if baseSQL, sqlErr := baseDB.DB(); sqlErr == nil {
+				_ = baseSQL.Close()
+			}
 		})
 		dsnWithSchema := pgDSN
 		if strings.Contains(dsnWithSchema, "?") {
@@ -997,4 +1001,212 @@ func TestManualRenewOrderLatencyPG(t *testing.T) {
 	p95 := durations[p95Idx]
 	t.Logf("PG CreateRenewOrder manual (n=%d, warmup=%d): min=%v p50=%v p95=%v max=%v",
 		len(durations), warmupRuns, durations[0], p50, p95, durations[len(durations)-1])
+}
+
+func TestMidInterrogateRegressions(t *testing.T) {
+	env := setupManualPR3Env(t, strings.TrimSpace(os.Getenv("MANUAL_STATIC_IP_PG_DSN")))
+	tpl := env.createTemplate(t, "对抗回归模板", 35)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	active := true
+	if _, err := env.staticIPSvc.CreateManualTemplate(staticipcontract.SaveManualTemplateInput{
+		Name:     "零元四舍五入模板",
+		Currency: "CNY",
+		IsActive: &active,
+		Plans: []staticipcontract.ManualTemplatePlanInput{
+			{Name: "非法低价", DurationDays: 30, PriceAmount: decimal.RequireFromString("0.004")},
+		},
+	}); !errors.Is(err, staticipcontract.ErrInvalidRenewPlan) {
+		t.Fatalf("sub-cent price want ErrInvalidRenewPlan, got %v", err)
+	}
+	if _, err := env.staticIPSvc.UpdateManualTemplate(tpl.ID, staticipcontract.SaveManualTemplateInput{
+		Name:     tpl.Name,
+		Currency: "CNY",
+		IsActive: &active,
+		Plans: []staticipcontract.ManualTemplatePlanInput{
+			{ID: tpl.Plans[0].ID, Name: "A", DurationDays: 30, PriceAmount: decimal.NewFromInt(30)},
+			{ID: tpl.Plans[0].ID, Name: "B", DurationDays: 60, PriceAmount: decimal.NewFromInt(60)},
+		},
+	}); !errors.Is(err, staticipcontract.ErrInvalidRenewPlan) {
+		t.Fatalf("duplicate plan ID want ErrInvalidRenewPlan, got %v", err)
+	}
+
+	if _, err := env.staticIPSvc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:     "port-norm.example.com",
+		Port:     "08080",
+		Protocol: "socks5",
+		ExpireAt: now.Add(20 * 24 * time.Hour),
+	}); !errors.Is(err, staticipcontract.ErrInvalidInput) {
+		t.Fatalf("leading zero port want ErrInvalidInput, got %v", err)
+	}
+	if _, err := env.staticIPSvc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:     "port-plus.example.com",
+		Port:     "+8080",
+		Protocol: "socks5",
+		ExpireAt: now.Add(20 * 24 * time.Hour),
+	}); !errors.Is(err, staticipcontract.ErrInvalidInput) {
+		t.Fatalf("signed port want ErrInvalidInput, got %v", err)
+	}
+
+	userB := &userdomain.User{
+		Email:        fmt.Sprintf("user-b-%d@example.com", time.Now().UnixNano()),
+		PasswordHash: "hash",
+		DisplayName:  "User B",
+		Status:       constants.UserStatusActive,
+	}
+	if err := env.db.Create(userB).Error; err != nil {
+		t.Fatalf("create userB: %v", err)
+	}
+	inst, err := env.staticIPSvc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:             "hijack-guard.example.com",
+		Port:             "1080",
+		Username:         "u-a",
+		Password:         "pass-a",
+		Protocol:         "socks5",
+		ExpireAt:         now.Add(20 * 24 * time.Hour),
+		ManualTemplateID: tpl.ID,
+		AllowRenew:       true,
+		UserID:           env.member.ID,
+	})
+	if err != nil {
+		t.Fatalf("create hijack inst: %v", err)
+	}
+	staleRenew, err := env.staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      env.member.ID,
+		InstanceIDs: []uint{inst.ID},
+		RenewPlanID: tpl.Plans[0].ID,
+	})
+	if err != nil {
+		t.Fatalf("create stale renew: %v", err)
+	}
+	stalePay := env.createOnlinePayment(t, staleRenew.OrderID, decimal.NewFromInt(35))
+	if _, err := env.orderSvc.CancelOrder(staleRenew.OrderID, env.member.ID); err != nil {
+		t.Fatalf("cancel stale renew: %v", err)
+	}
+	if _, err := env.staticIPSvc.ReclaimManualInstance(inst.ID); err != nil {
+		t.Fatalf("reclaim inst: %v", err)
+	}
+	if _, err := env.staticIPSvc.AssignManualInstances(staticipcontract.AssignManualInstancesInput{
+		InstanceIDs: []uint{inst.ID},
+		UserID:      userB.ID,
+	}); err != nil {
+		t.Fatalf("assign inst to userB: %v", err)
+	}
+	if _, err := env.paymentSvc.HandleCallback(paymentapp.PaymentCallbackInput{
+		PaymentID:   stalePay.ID,
+		ChannelID:   stalePay.ChannelID,
+		OrderNo:     staleRenew.OrderNo,
+		ProviderRef: "GW-STALE-HIJACK",
+		Status:      constants.PaymentStatusSuccess,
+		Amount:      money.FromDecimal(decimal.NewFromInt(35)),
+		Currency:    "CNY",
+	}); err != nil {
+		t.Fatalf("stale callback: %v", err)
+	}
+	instAfterHijack, _ := env.staticIPStore.GetByID(inst.ID)
+	if instAfterHijack.UserID != userB.ID || instAfterHijack.PendingOperationID != 0 {
+		t.Fatalf("reassigned instance must not be hijacked: user=%d pending=%d", instAfterHijack.UserID, instAfterHijack.PendingOperationID)
+	}
+
+	inst2, err := env.staticIPSvc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:             "failed-guards.example.com",
+		Port:             "1080",
+		Protocol:         "socks5",
+		ExpireAt:         now.Add(20 * 24 * time.Hour),
+		ManualTemplateID: tpl.ID,
+		AllowRenew:       true,
+		UserID:           env.member.ID,
+	})
+	if err != nil {
+		t.Fatalf("create inst2: %v", err)
+	}
+	poolSpare, err := env.staticIPSvc.CreateManualInstance(staticipcontract.CreateManualInstanceInput{
+		Host:             "pool-spare.example.com",
+		Port:             "1080",
+		Protocol:         "socks5",
+		ExpireAt:         now.Add(20 * 24 * time.Hour),
+		ManualTemplateID: tpl.ID,
+		AllowRenew:       true,
+	})
+	if err != nil {
+		t.Fatalf("create poolSpare: %v", err)
+	}
+	renewFail, err := env.staticIPSvc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      env.member.ID,
+		InstanceIDs: []uint{inst2.ID},
+		RenewPlanID: tpl.Plans[0].ID,
+	})
+	if err != nil {
+		t.Fatalf("create renewFail: %v", err)
+	}
+	if _, err := env.paymentSvc.CreatePayment(paymentapp.CreatePaymentInput{
+		OrderID:    renewFail.OrderID,
+		UseBalance: true,
+	}); err != nil {
+		t.Fatalf("pay renewFail: %v", err)
+	}
+	badPort := "not-a-port"
+	if _, err := env.staticIPSvc.ConfirmManualRenewal(staticipcontract.ConfirmManualRenewalInput{
+		OperationID: renewFail.OperationID,
+		AdminID:     1,
+		Items:       []staticipcontract.ConfirmManualRenewalItemInput{{InstanceID: 999999}},
+	}); !errors.Is(err, staticipcontract.ErrInvalidInput) {
+		t.Fatalf("unknown instance ID on confirm want ErrInvalidInput, got %v", err)
+	}
+	if _, err := env.staticIPSvc.ConfirmManualRenewal(staticipcontract.ConfirmManualRenewalInput{
+		OperationID: renewFail.OperationID,
+		AdminID:     1,
+		Items:       []staticipcontract.ConfirmManualRenewalItemInput{{InstanceID: inst2.ID, Port: &badPort}},
+	}); !errors.Is(err, staticipcontract.ErrInvalidInput) {
+		t.Fatalf("invalid port on confirm want ErrInvalidInput, got %v", err)
+	}
+	if _, err := env.staticIPSvc.FailManualRenewal(staticipcontract.FailManualRenewalInput{
+		OperationID: renewFail.OperationID,
+		AdminID:     1,
+		Reason:      "upstream offline",
+	}); err != nil {
+		t.Fatalf("fail renewFail: %v", err)
+	}
+	if _, err := env.fulfillSvc.CreateManual(fulfillmentapp.CreateManualInput{
+		OrderID: renewFail.OrderID,
+		AdminID: 1,
+		Payload: "bypass",
+	}); !errors.Is(err, fulfillmentapp.ErrStaticIPManualRenewalBlocked) {
+		t.Fatalf("CreateManual on failed renewal want ErrStaticIPManualRenewalBlocked, got %v", err)
+	}
+	if _, err := env.orderSvc.UpdateOrderStatus(renewFail.OrderID, constants.OrderStatusDelivered); !errors.Is(err, orderapp.ErrOrderStatusInvalid) {
+		t.Fatalf("UpdateOrderStatus on failed renewal want ErrOrderStatusInvalid, got %v", err)
+	}
+	if _, err := env.manualFulfill.Execute(manualfulfillapp.FulfillOrderFromPoolInput{
+		OrderID:     renewFail.OrderID,
+		AdminID:     1,
+		InstanceIDs: []uint{poolSpare.ID},
+	}); !errors.Is(err, staticipcontract.ErrManualFulfillmentBlocked) {
+		t.Fatalf("FulfillOrderFromPool on failed renewal want ErrManualFulfillmentBlocked, got %v", err)
+	}
+
+	paidAt := now
+	mixedOrder := &orderdomain.Order{
+		OrderNo:        fmt.Sprintf("DJ-MIXED-%d", time.Now().UnixNano()),
+		UserID:         env.member.ID,
+		Status:         constants.OrderStatusPaid,
+		Currency:       "CNY",
+		OriginalAmount: money.FromDecimal(decimal.NewFromInt(50)),
+		TotalAmount:    money.FromDecimal(decimal.NewFromInt(50)),
+		PaidAt:         &paidAt,
+		Items: []orderdomain.OrderItem{
+			{ProductID: env.soldOutProduct.ID, SKUID: env.soldOutSKU.ID, Quantity: 1, FulfillmentType: constants.FulfillmentTypeManual, TitleJSON: jsonmap.JSON{"zh-CN": "人工"}},
+			{ProductID: env.soldOutProduct.ID, SKUID: env.soldOutSKU.ID, Quantity: 1, FulfillmentType: constants.FulfillmentTypeAuto, TitleJSON: jsonmap.JSON{"zh-CN": "自动"}},
+		},
+	}
+	if err := env.db.Create(mixedOrder).Error; err != nil {
+		t.Fatalf("create mixed order: %v", err)
+	}
+	if _, err := env.manualFulfill.Execute(manualfulfillapp.FulfillOrderFromPoolInput{
+		OrderID:     mixedOrder.ID,
+		AdminID:     1,
+		InstanceIDs: []uint{poolSpare.ID},
+	}); !errors.Is(err, staticipcontract.ErrInvalidInput) {
+		t.Fatalf("mixed auto+manual order pool fulfill want ErrInvalidInput, got %v", err)
+	}
 }

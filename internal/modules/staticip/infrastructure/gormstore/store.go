@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -844,7 +845,60 @@ func (s *Store) CreateOperationOrderRecord(order *orderdomain.Order, item *order
 		return staticipcontract.ErrInvalidInput
 	}
 	targetIDs := dedupeUintSlice([]uint(op.TargetInstanceIDs))
+	slices.Sort(targetIDs)
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if strings.TrimSpace(op.SourceType) == constants.StaticIPSourceManual && len(targetIDs) > 0 {
+			var initialOrderIDs []uint
+			if err := tx.Model(&domain.Instance{}).
+				Distinct("order_id").
+				Where("deleted_at IS NULL AND id IN ? AND order_id > 0", targetIDs).
+				Order("order_id ASC").
+				Pluck("order_id", &initialOrderIDs).Error; err != nil {
+				return err
+			}
+			lockedOrderSet := make(map[uint]struct{}, len(initialOrderIDs))
+			if len(initialOrderIDs) > 0 {
+				var lockedOrders []orderdomain.Order
+				if err := tx.Clauses(gormutil.LockForNoKeyUpdate()).
+					Where("deleted_at IS NULL AND id IN ?", initialOrderIDs).
+					Order("id ASC").
+					Find(&lockedOrders).Error; err != nil {
+					return err
+				}
+				for _, lo := range lockedOrders {
+					lockedOrderSet[lo.ID] = struct{}{}
+					if lo.Status == constants.OrderStatusRefunded {
+						return staticipcontract.ErrInstanceNotRenewable
+					}
+				}
+			}
+			var lockedInstances []domain.Instance
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("deleted_at IS NULL AND id IN ?", targetIDs).
+				Order("id ASC").
+				Find(&lockedInstances).Error; err != nil {
+				return err
+			}
+			if len(lockedInstances) != len(targetIDs) {
+				return staticipcontract.ErrInstanceNotRenewable
+			}
+			for _, inst := range lockedInstances {
+				if inst.UserID != op.UserID || inst.Status == constants.StaticIPStatusReleased || inst.Status == constants.StaticIPStatusInStock {
+					return staticipcontract.ErrInstanceNotRenewable
+				}
+				if inst.PendingOperationID != 0 {
+					return staticipcontract.ErrInstanceOperationPending
+				}
+				if inst.OrderID > 0 {
+					if _, checked := lockedOrderSet[inst.OrderID]; !checked {
+						var initOrder orderdomain.Order
+						if err := tx.Where("deleted_at IS NULL AND id = ?", inst.OrderID).First(&initOrder).Error; err == nil && initOrder.Status == constants.OrderStatusRefunded {
+							return staticipcontract.ErrInstanceNotRenewable
+						}
+					}
+				}
+			}
+		}
 		if err := tx.Create(order).Error; err != nil {
 			return err
 		}
@@ -2242,11 +2296,35 @@ func (s *Store) FindActiveManualCredentials(creds []staticipcontract.ManualCrede
 	return result, nil
 }
 
+func lockActiveManualTemplatesTx(tx *gorm.DB, templateIDs []uint) error {
+	unique := dedupeUintSlice(templateIDs)
+	if len(unique) == 0 {
+		return nil
+	}
+	slices.Sort(unique)
+	var rows []domain.ManualRenewTemplate
+	if err := tx.Clauses(gormutil.LockForNoKeyUpdate()).
+		Where("deleted_at IS NULL AND id IN ?", unique).
+		Order("id ASC").
+		Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) != len(unique) {
+		return staticipcontract.ErrManualTemplateNotFound
+	}
+	return nil
+}
+
 func (s *Store) CreateManualInstance(inst *domain.Instance) error {
 	if inst == nil {
 		return staticipcontract.ErrInvalidInput
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if inst.ManualTemplateID > 0 {
+			if err := lockActiveManualTemplatesTx(tx, []uint{inst.ManualTemplateID}); err != nil {
+				return err
+			}
+		}
 		var dupCount int64
 		if err := tx.Model(&domain.Instance{}).
 			Where("deleted_at IS NULL AND source_type = ? AND status <> ? AND host = ? AND port = ? AND username = ?",
@@ -2271,7 +2349,16 @@ func (s *Store) CreateManualInstancesBatch(instances []*domain.Instance) error {
 	if len(instances) == 0 {
 		return nil
 	}
+	templateIDs := make([]uint, 0, len(instances))
+	for _, inst := range instances {
+		if inst != nil && inst.ManualTemplateID > 0 {
+			templateIDs = append(templateIDs, inst.ManualTemplateID)
+		}
+	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockActiveManualTemplatesTx(tx, templateIDs); err != nil {
+			return err
+		}
 		if err := tx.CreateInBatches(instances, 100).Error; err != nil {
 			if isUniqueConstraintErr(err) {
 				return staticipcontract.ErrManualInstanceDuplicate
@@ -2288,6 +2375,13 @@ func (s *Store) UpdateManualInstance(id uint, updates map[string]any) (*domain.I
 	}
 	var result *domain.Instance
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if rawTplID, ok := updates["manual_template_id"]; ok {
+			if tplID, okUint := rawTplID.(uint); okUint && tplID > 0 {
+				if err := lockActiveManualTemplatesTx(tx, []uint{tplID}); err != nil {
+					return err
+				}
+			}
+		}
 		var inst domain.Instance
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("deleted_at IS NULL AND id = ?", id).
@@ -2302,6 +2396,33 @@ func (s *Store) UpdateManualInstance(id uint, updates map[string]any) (*domain.I
 		}
 		if inst.Status == constants.StaticIPStatusReleased {
 			return staticipcontract.ErrInstanceReleased
+		}
+		if rawExp, hasExp := updates["expire_at"]; hasExp {
+			var exp time.Time
+			switch v := rawExp.(type) {
+			case *time.Time:
+				if v != nil {
+					exp = v.UTC()
+				}
+			case time.Time:
+				exp = v.UTC()
+			}
+			if !exp.IsZero() {
+				now := time.Now().UTC()
+				if rawNow, ok := updates["updated_at"].(time.Time); ok && !rawNow.IsZero() {
+					now = rawNow.UTC()
+				}
+				switch {
+				case !exp.After(now):
+					updates["status"] = constants.StaticIPStatusExpired
+				case inst.UserID == 0:
+					updates["status"] = constants.StaticIPStatusInStock
+				case exp.Sub(now) <= 7*24*time.Hour:
+					updates["status"] = constants.StaticIPStatusExpiringSoon
+				default:
+					updates["status"] = constants.StaticIPStatusActive
+				}
+			}
 		}
 		nextHost := inst.Host
 		nextPort := inst.Port
@@ -2654,6 +2775,51 @@ func (s *Store) MarkManualOperationPaid(orderID uint, paidAt time.Time, outOfWin
 		if strings.TrimSpace(op.SourceType) != constants.StaticIPSourceManual {
 			return nil
 		}
+		var order orderdomain.Order
+		if err := tx.Clauses(gormutil.LockForNoKeyUpdate()).
+			Where("deleted_at IS NULL AND id = ?", orderID).
+			First(&order).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				conflicted = true
+				cp := op
+				result = &cp
+				return nil
+			}
+			return err
+		}
+		orderClosed := order.PaidAt == nil ||
+			order.Status == constants.OrderStatusCanceled ||
+			order.Status == constants.OrderStatusRefunded ||
+			order.Status == constants.OrderStatusPartiallyRefunded ||
+			order.RefundedAmount.Decimal.IsPositive()
+		if orderClosed {
+			conflicted = true
+			if op.Status == constants.StaticIPOperationStatusPending || op.Status == constants.StaticIPOperationStatusPaid {
+				targetIDs := dedupeUintSlice([]uint(op.TargetInstanceIDs))
+				if len(targetIDs) > 0 {
+					if err := tx.Model(&domain.Instance{}).
+						Where("id IN ? AND pending_operation_id = ? AND deleted_at IS NULL", targetIDs, op.ID).
+						Updates(map[string]any{"pending_operation_id": 0, "updated_at": ts}).Error; err != nil {
+						return err
+					}
+				}
+				if err := tx.Model(&domain.Operation{}).
+					Where("id = ? AND deleted_at IS NULL", op.ID).
+					Updates(map[string]any{
+						"status":         constants.StaticIPOperationStatusFailed,
+						"failure_reason": "order_closed_or_refunded",
+						"updated_at":     ts,
+					}).Error; err != nil {
+					return err
+				}
+				op.Status = constants.StaticIPOperationStatusFailed
+				op.FailureReason = "order_closed_or_refunded"
+				op.UpdatedAt = ts
+			}
+			cp := op
+			result = &cp
+			return nil
+		}
 		switch op.Status {
 		case constants.StaticIPOperationStatusPaid:
 			if outOfWindow && !op.OutOfWindow {
@@ -2671,23 +2837,7 @@ func (s *Store) MarkManualOperationPaid(orderID uint, paidAt time.Time, outOfWin
 			cp := op
 			result = &cp
 			return nil
-		case constants.StaticIPOperationStatusPending:
-			if err := tx.Model(&domain.Operation{}).
-				Where("id = ? AND deleted_at IS NULL", op.ID).
-				Updates(map[string]any{
-					"status":        constants.StaticIPOperationStatusPaid,
-					"out_of_window": outOfWindow,
-					"updated_at":    ts,
-				}).Error; err != nil {
-				return err
-			}
-			op.Status = constants.StaticIPOperationStatusPaid
-			op.OutOfWindow = outOfWindow
-			op.UpdatedAt = ts
-			cp := op
-			result = &cp
-			return nil
-		case constants.StaticIPOperationStatusCanceled:
+		case constants.StaticIPOperationStatusPending, constants.StaticIPOperationStatusCanceled:
 			targetIDs := dedupeUintSlice([]uint(op.TargetInstanceIDs))
 			slices.Sort(targetIDs)
 			var instances []domain.Instance
@@ -2702,7 +2852,7 @@ func (s *Store) MarkManualOperationPaid(orderID uint, paidAt time.Time, outOfWin
 			hasConflict := len(instances) != len(targetIDs)
 			if !hasConflict {
 				for _, inst := range instances {
-					if inst.Status == constants.StaticIPStatusReleased {
+					if inst.Status == constants.StaticIPStatusReleased || inst.Status == constants.StaticIPStatusInStock || inst.UserID != op.UserID {
 						hasConflict = true
 						break
 					}
@@ -2712,21 +2862,30 @@ func (s *Store) MarkManualOperationPaid(orderID uint, paidAt time.Time, outOfWin
 					}
 				}
 			}
+			wasCanceled := op.Status == constants.StaticIPOperationStatusCanceled
+			effectiveOutOfWindow := outOfWindow || wasCanceled
 			if hasConflict {
 				conflicted = true
 				reason := "late_payment_instance_conflict"
+				if len(targetIDs) > 0 {
+					if err := tx.Model(&domain.Instance{}).
+						Where("id IN ? AND pending_operation_id = ? AND deleted_at IS NULL", targetIDs, op.ID).
+						Updates(map[string]any{"pending_operation_id": 0, "updated_at": ts}).Error; err != nil {
+						return err
+					}
+				}
 				if err := tx.Model(&domain.Operation{}).
 					Where("id = ? AND deleted_at IS NULL", op.ID).
 					Updates(map[string]any{
 						"status":         constants.StaticIPOperationStatusFailed,
-						"out_of_window":  true,
+						"out_of_window":  effectiveOutOfWindow,
 						"failure_reason": reason,
 						"updated_at":     ts,
 					}).Error; err != nil {
 					return err
 				}
 				op.Status = constants.StaticIPOperationStatusFailed
-				op.OutOfWindow = true
+				op.OutOfWindow = effectiveOutOfWindow
 				op.FailureReason = reason
 				op.UpdatedAt = ts
 				cp := op
@@ -2747,14 +2906,14 @@ func (s *Store) MarkManualOperationPaid(orderID uint, paidAt time.Time, outOfWin
 				Where("id = ? AND deleted_at IS NULL", op.ID).
 				Updates(map[string]any{
 					"status":         constants.StaticIPOperationStatusPaid,
-					"out_of_window":  true,
+					"out_of_window":  effectiveOutOfWindow,
 					"failure_reason": "",
 					"updated_at":     ts,
 				}).Error; err != nil {
 				return err
 			}
 			op.Status = constants.StaticIPOperationStatusPaid
-			op.OutOfWindow = true
+			op.OutOfWindow = effectiveOutOfWindow
 			op.FailureReason = ""
 			op.UpdatedAt = ts
 			cp := op
@@ -2783,9 +2942,13 @@ func (s *Store) ConfirmManualRenewalTx(cmd staticipcontract.ConfirmManualRenewal
 	}
 	overrides := make(map[uint]staticipcontract.ConfirmManualRenewalItemInput, len(cmd.Items))
 	for _, item := range cmd.Items {
-		if item.InstanceID > 0 {
-			overrides[item.InstanceID] = item
+		if item.InstanceID == 0 {
+			return nil, false, staticipcontract.ErrInvalidInput
 		}
+		if _, dup := overrides[item.InstanceID]; dup {
+			return nil, false, staticipcontract.ErrInvalidInput
+		}
+		overrides[item.InstanceID] = item
 	}
 
 	var (
@@ -2822,7 +2985,11 @@ func (s *Store) ConfirmManualRenewalTx(cmd staticipcontract.ConfirmManualRenewal
 			}
 			return err
 		}
-		if order.PaidAt == nil || order.Status == constants.OrderStatusCanceled || order.Status == constants.OrderStatusRefunded {
+		if order.PaidAt == nil ||
+			order.Status == constants.OrderStatusCanceled ||
+			order.Status == constants.OrderStatusRefunded ||
+			order.Status == constants.OrderStatusPartiallyRefunded ||
+			order.RefundedAmount.Decimal.IsPositive() {
 			return staticipcontract.ErrManualOperationNotPaid
 		}
 
@@ -2830,6 +2997,15 @@ func (s *Store) ConfirmManualRenewalTx(cmd staticipcontract.ConfirmManualRenewal
 		slices.Sort(targetIDs)
 		if len(targetIDs) == 0 {
 			return staticipcontract.ErrInvalidInput
+		}
+		targetSet := make(map[uint]struct{}, len(targetIDs))
+		for _, tid := range targetIDs {
+			targetSet[tid] = struct{}{}
+		}
+		for itemInstID := range overrides {
+			if _, ok := targetSet[itemInstID]; !ok {
+				return staticipcontract.ErrInvalidInput
+			}
 		}
 		var instances []domain.Instance
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -2845,6 +3021,12 @@ func (s *Store) ConfirmManualRenewalTx(cmd staticipcontract.ConfirmManualRenewal
 		upstreamItems := make([]upstream.StaticIPItem, 0, len(instances))
 		for i := range instances {
 			inst := &instances[i]
+			if inst.UserID != op.UserID ||
+				inst.Status == constants.StaticIPStatusReleased ||
+				inst.Status == constants.StaticIPStatusInStock ||
+				inst.PendingOperationID != op.ID {
+				return staticipcontract.ErrManualOperationNotPaid
+			}
 			ov := overrides[inst.ID]
 
 			var newExpire time.Time
@@ -2877,10 +3059,11 @@ func (s *Store) ConfirmManualRenewalTx(cmd staticipcontract.ConfirmManualRenewal
 				nextExitIP = strings.TrimSpace(*ov.ExitIP)
 			}
 			if ov.Port != nil {
-				nextPort = strings.TrimSpace(*ov.Port)
-				if nextPort == "" {
+				port, portOK := canonicalizeTCPPortStore(*ov.Port)
+				if !portOK {
 					return staticipcontract.ErrInvalidInput
 				}
+				nextPort = port
 			}
 			if ov.Username != nil {
 				nextUsername = strings.TrimSpace(*ov.Username)
@@ -3107,4 +3290,21 @@ func (s *Store) HasPendingManualRenewalForOrderInstances(orderID uint) (bool, er
 		return false, err
 	}
 	return count > 0, nil
+}
+
+func canonicalizeTCPPortStore(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 5 || trimmed[0] == '0' {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return "", false
+		}
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 || n > 65535 {
+		return "", false
+	}
+	return strconv.Itoa(n), true
 }

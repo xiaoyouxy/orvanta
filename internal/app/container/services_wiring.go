@@ -226,11 +226,12 @@ func (a staticIPManualPaymentHookAdapter) AutoRefundConflictedManualRenewal(orde
 		return nil
 	}
 	_, _, _, err := a.refunds.AdminRefundToWallet(orderrefund.AdminRefundToWalletInput{
-		OrderID:               orderID,
-		Amount:                money.FromDecimal(amount),
-		Remark:                "自有静态 IP 超窗迟到支付与新续费单冲突，自动退回余额",
-		Reference:             "order:" + formatUint(orderID) + ":late_conflict_refund:" + formatUint(paymentID),
-		SkipRefundWindowCheck: true,
+		OrderID:                 orderID,
+		Amount:                  money.FromDecimal(amount),
+		Remark:                  "自有静态 IP 超窗迟到支付与新续费单冲突，自动退回余额",
+		Reference:               "order:" + formatUint(orderID) + ":late_conflict_refund:" + formatUint(paymentID),
+		SkipRefundWindowCheck:   true,
+		SkipMemberSpendReversal: true,
 	})
 	return err
 }

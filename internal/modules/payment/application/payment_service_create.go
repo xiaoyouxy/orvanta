@@ -293,7 +293,15 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 			if payment != nil && payment.PaidAt != nil {
 				paidAt = *payment.PaidAt
 			}
-			s.settleManualRenewalAfterCommit(order, payment, manualMeta, paidAt, false)
+			if conflicted := s.settleManualRenewalAfterCommit(order, payment, manualMeta, paidAt, false); conflicted {
+				return &CreatePaymentResult{
+					Payment:          nil,
+					Channel:          nil,
+					OrderPaid:        false,
+					WalletPaidAmount: order.WalletPaidAmount,
+					OnlinePayAmount:  money.FromDecimal(decimal.Zero),
+				}, nil
+			}
 		}
 		log.Infow("payment_create_wallet_success",
 			"payment_id", payment.ID,

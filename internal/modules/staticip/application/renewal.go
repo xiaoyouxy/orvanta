@@ -952,7 +952,9 @@ func (s *Service) IsStaticIPManualRenewalOrder(orderID uint) (bool, error) {
 	if strings.TrimSpace(op.SourceType) != constants.StaticIPSourceManual {
 		return false, nil
 	}
-	return op.Status == constants.StaticIPOperationStatusPending || op.Status == constants.StaticIPOperationStatusPaid, nil
+	return op.Status == constants.StaticIPOperationStatusPending ||
+		op.Status == constants.StaticIPOperationStatusPaid ||
+		op.Status == constants.StaticIPOperationStatusFailed, nil
 }
 
 // ValidateOrderRefundAllowed 供全额退款前校验：若首购池订单关联的自有 IP 存在活跃续费单，则拒绝退款。
