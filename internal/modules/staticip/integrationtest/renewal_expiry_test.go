@@ -27,7 +27,11 @@ import (
 	staticipsupplybootstrap "github.com/dujiao-next/internal/bootstrap/staticipsupply"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
+	affiliateapp "github.com/dujiao-next/internal/modules/affiliate/application"
+	affiliatedomain "github.com/dujiao-next/internal/modules/affiliate/domain"
+	affiliategormstore "github.com/dujiao-next/internal/modules/affiliate/infrastructure/gormstore"
 	cardsecretdomain "github.com/dujiao-next/internal/modules/cardsecret/domain"
+	categorydomain "github.com/dujiao-next/internal/modules/catalog/category/domain"
 	mappingdomain "github.com/dujiao-next/internal/modules/catalog/mapping/domain"
 	mappinggormstore "github.com/dujiao-next/internal/modules/catalog/mapping/infrastructure/gormstore"
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
@@ -50,6 +54,10 @@ import (
 	procurementmapping "github.com/dujiao-next/internal/modules/procurement/infrastructure/mappingreader"
 	procurementorder "github.com/dujiao-next/internal/modules/procurement/infrastructure/orderreader"
 	procurementupstream "github.com/dujiao-next/internal/modules/procurement/infrastructure/upstreamgateway"
+	reseller "github.com/dujiao-next/internal/modules/reseller/contract"
+	settingsapp "github.com/dujiao-next/internal/modules/settings/application"
+	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
+	settingsintegration "github.com/dujiao-next/internal/modules/settings/schema/integration"
 	settingsmessaging "github.com/dujiao-next/internal/modules/settings/schema/messaging"
 	siteconnectionapp "github.com/dujiao-next/internal/modules/siteconnection/application"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
@@ -63,9 +71,11 @@ import (
 	staticiporderreader "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderreader"
 	staticipprovider "github.com/dujiao-next/internal/modules/staticip/infrastructure/providergateway"
 	staticiphttp "github.com/dujiao-next/internal/modules/staticip/transport/http"
+	staticipsupplyapp "github.com/dujiao-next/internal/modules/staticipsupply/application"
 	staticipsupplycontract "github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	staticipsupplydomain "github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	staticipsupplygormstore "github.com/dujiao-next/internal/modules/staticipsupply/infrastructure/gormstore"
+	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/queue"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
@@ -75,6 +85,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 func TestMain(m *testing.M) {
@@ -4625,5 +4636,632 @@ func TestStaticIPReleaseRedactsUserCredentialsBlocksSyncAndAdminEndpoint(t *test
 	}
 	if reloaded2.ProviderMeta["release_reason"] != "chargeback" {
 		t.Fatalf("expected release_reason=chargeback, got %+v", reloaded2.ProviderMeta)
+	}
+}
+
+func setupStaticIPAffiliateTestEnv(t *testing.T) (
+	*gorm.DB,
+	*staticipsupplyapp.Service,
+	*affiliateapp.Service,
+	*staticipgormstore.Store,
+	affiliatedomain.Profile,
+	userdomain.User,
+) {
+	t.Helper()
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("sql db: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	if err := db.AutoMigrate(
+		&categorydomain.Category{},
+		&productdomain.Product{},
+		&productdomain.ProductSKU{},
+		&siteconnectiondomain.Connection{},
+		&settingsstore.SettingRecord{},
+		&staticipsupplydomain.ProductLine{},
+		&staticipsupplydomain.SKURoute{},
+		&staticipdomain.Instance{},
+		&staticipdomain.RenewPlan{},
+		&staticipdomain.Operation{},
+		&userdomain.User{},
+		&orderdomain.Order{},
+		&orderdomain.OrderItem{},
+		&fulfillmentdomain.Fulfillment{},
+		&affiliatedomain.Profile{},
+		&affiliatedomain.Click{},
+		&affiliatedomain.Referral{},
+		&affiliatedomain.Commission{},
+		&affiliatedomain.WithdrawRequest{},
+	); err != nil {
+		t.Fatalf("automigrate: %v", err)
+	}
+	if err := gormutil.EnableSQLiteForeignKeys(db); err != nil {
+		t.Fatalf("enable sqlite foreign keys: %v", err)
+	}
+
+	settingRepo := settingsstore.New(db)
+	settingSvc := settingsapp.NewService(settingRepo)
+	if _, err := settingSvc.UpdateAffiliateSetting(settingsintegration.AffiliateSetting{
+		Enabled:        true,
+		CommissionRate: 10,
+	}); err != nil {
+		t.Fatalf("update affiliate setting: %v", err)
+	}
+
+	supplyStore := staticipsupplygormstore.New(db)
+	supplySvc := staticipsupplyapp.NewService(staticipsupplyapp.Options{
+		Repository:       supplyStore,
+		Settings:         settingRepo,
+		CurrencyProvider: settingSvc,
+	})
+
+	affiliateSvc := affiliateapp.NewService(
+		affiliategormstore.New(db),
+		userstore.New(db),
+		ordergormstore.New(db, "test-guest-secret"),
+		productgormstore.NewProductStore(db),
+		productgormstore.NewSKUStore(db),
+		settingSvc,
+	)
+
+	now := time.Now().UTC()
+	promoter := userdomain.User{
+		Email:        "promoter@example.com",
+		PasswordHash: "hash",
+		DisplayName:  "Promoter",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := db.Create(&promoter).Error; err != nil {
+		t.Fatalf("create promoter: %v", err)
+	}
+	buyer := userdomain.User{
+		Email:        "buyer@example.com",
+		PasswordHash: "hash",
+		DisplayName:  "Buyer",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := db.Create(&buyer).Error; err != nil {
+		t.Fatalf("create buyer: %v", err)
+	}
+	profile := affiliatedomain.Profile{
+		UserID:        promoter.ID,
+		AffiliateCode: "STATICIP10",
+		Status:        constants.AffiliateProfileStatusActive,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := db.Create(&profile).Error; err != nil {
+		t.Fatalf("create affiliate profile: %v", err)
+	}
+	referral := affiliatedomain.Referral{
+		AffiliateProfileID: profile.ID,
+		ReferredUserID:     buyer.ID,
+		AffiliateCode:      profile.AffiliateCode,
+		Source:             affiliatedomain.ReferralSourceRegister,
+		CreatedAt:          now,
+	}
+	if err := db.Create(&referral).Error; err != nil {
+		t.Fatalf("create referral: %v", err)
+	}
+
+	return db, supplySvc, affiliateSvc, staticipgormstore.New(db), profile, buyer
+}
+
+func TestStaticIPAffiliateRepro(t *testing.T) {
+	t.Run("product_line_defaults_to_inherit_and_generates_commission", func(t *testing.T) {
+		db, supplySvc, affiliateSvc, _, profile, buyer := setupStaticIPAffiliateTestEnv(t)
+
+		line, err := supplySvc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+			Code:          "res_repro",
+			ProxyCategory: "residential",
+			Name:          jsonmap.JSON{"en-US": "Residential Repro"},
+		})
+		if err != nil {
+			t.Fatalf("CreateProductLine: %v", err)
+		}
+
+		var dedicated productdomain.Product
+		if err := db.First(&dedicated, line.LocalProductID).Error; err != nil {
+			t.Fatalf("load dedicated product: %v", err)
+		}
+		if dedicated.AffiliateRatePercent != nil {
+			t.Errorf("expected dedicated product AffiliateRatePercent to be nil (inherit global), got %s", dedicated.AffiliateRatePercent.String())
+		}
+
+		profileID := profile.ID
+		now := time.Now().UTC()
+		order := orderdomain.Order{
+			OrderNo:            "DJ-REPRO-INIT-1",
+			UserID:             buyer.ID,
+			Status:             constants.OrderStatusPaid,
+			Currency:           "CNY",
+			OriginalAmount:     money.FromDecimal(decimal.RequireFromString("100.00")),
+			TotalAmount:        money.FromDecimal(decimal.RequireFromString("100.00")),
+			AffiliateProfileID: &profileID,
+			AffiliateCode:      profile.AffiliateCode,
+			PaidAt:             &now,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		if err := db.Create(&order).Error; err != nil {
+			t.Fatalf("create paid order: %v", err)
+		}
+		item := orderdomain.OrderItem{
+			OrderID:            order.ID,
+			ProductID:          line.LocalProductID,
+			TitleJSON:          jsonmap.JSON{"en-US": "Residential Repro"},
+			OriginalUnitPrice:  money.FromDecimal(decimal.RequireFromString("100.00")),
+			UnitPrice:          money.FromDecimal(decimal.RequireFromString("100.00")),
+			Quantity:           1,
+			OriginalTotalPrice: money.FromDecimal(decimal.RequireFromString("100.00")),
+			TotalPrice:         money.FromDecimal(decimal.RequireFromString("100.00")),
+			FulfillmentType:    constants.FulfillmentTypeUpstream,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		if err := db.Create(&item).Error; err != nil {
+			t.Fatalf("create order item: %v", err)
+		}
+
+		if err := affiliateSvc.HandleOrderPaid(order.ID); err != nil {
+			t.Fatalf("HandleOrderPaid: %v", err)
+		}
+
+		var commCount int64
+		if err := db.Model(&affiliatedomain.Commission{}).Where("order_id = ?", order.ID).Count(&commCount).Error; err != nil {
+			t.Fatalf("count commissions: %v", err)
+		}
+		if commCount != 1 {
+			t.Errorf("expected 1 affiliate commission for paid static IP order, got %d", commCount)
+		}
+
+		referrals, _, err := affiliateSvc.ListAdminProfileReferrals(profile.ID, 1, 20, "")
+		if err != nil {
+			t.Fatalf("ListAdminProfileReferrals: %v", err)
+		}
+		if len(referrals) != 1 || !referrals[0].Converted || referrals[0].ValidOrderCount != 1 || !referrals[0].TotalCommission.Decimal.Equal(decimal.RequireFromString("10.00")) {
+			t.Errorf("expected referral Converted=true ValidOrderCount=1 TotalCommission=10.00, got %+v", referrals)
+		}
+	})
+
+	t.Run("renew_order_adapter_populates_affiliate_snapshot", func(t *testing.T) {
+		db, supplySvc, affiliateSvc, staticIPStore, profile, buyer := setupStaticIPAffiliateTestEnv(t)
+
+		line, err := supplySvc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+			Code:          "res_renew_repro",
+			ProxyCategory: "residential",
+			Name:          jsonmap.JSON{"en-US": "Residential Renew Repro"},
+		})
+		if err != nil {
+			t.Fatalf("CreateProductLine: %v", err)
+		}
+
+		conn := siteconnectiondomain.Connection{
+			Name:             "conn-repro",
+			Protocol:         constants.ConnectionProtocolIPDeep,
+			BaseURL:          "https://upstream.example.com",
+			Status:           constants.ConnectionStatusActive,
+			AllowNewPurchase: true,
+			AllowRenew:       true,
+			ExchangeRate:     decimal.NewFromInt(1),
+		}
+		if err := db.Create(&conn).Error; err != nil {
+			t.Fatalf("create connection: %v", err)
+		}
+		inst := staticipdomain.Instance{
+			UserID:             buyer.ID,
+			ConnectionID:       conn.ID,
+			LocalProductID:     line.LocalProductID,
+			ExternalInstanceID: "ext-repro-1",
+			Status:             constants.StaticIPStatusActive,
+		}
+		if err := db.Create(&inst).Error; err != nil {
+			t.Fatalf("create instance: %v", err)
+		}
+
+		adapter := staticiporderadapter.New(staticIPStore, stubExpireMinutesReader{minutes: 15}, 15, &recordingTimeoutQueue{}).
+			WithAffiliateResolver(affiliateSvc)
+		created, err := adapter.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+			UserID:              buyer.ID,
+			ConnectionID:        conn.ID,
+			LocalProductID:      line.LocalProductID,
+			InstanceIDs:         []uint{inst.ID},
+			ExternalInstanceIDs: []string{inst.ExternalInstanceID},
+			Quantity:            1,
+			UnitPrice:           money.FromDecimal(decimal.RequireFromString("50.00")),
+			UnitCost:            money.FromDecimal(decimal.RequireFromString("25.00")),
+			TotalAmount:         money.FromDecimal(decimal.RequireFromString("50.00")),
+			Currency:            "CNY",
+			TitleJSON:           jsonmap.JSON{"en-US": "Static IP Renewal"},
+		})
+		if err != nil {
+			t.Fatalf("CreateRenewOrder: %v", err)
+		}
+
+		var persisted orderdomain.Order
+		if err := db.First(&persisted, created.OrderID).Error; err != nil {
+			t.Fatalf("load persisted renew order: %v", err)
+		}
+		if persisted.AffiliateProfileID == nil || *persisted.AffiliateProfileID != profile.ID || persisted.AffiliateCode != profile.AffiliateCode {
+			t.Errorf("expected renew order AffiliateProfileID=%d AffiliateCode=%q, got AffiliateProfileID=%v AffiliateCode=%q",
+				profile.ID, profile.AffiliateCode, persisted.AffiliateProfileID, persisted.AffiliateCode)
+		}
+	})
+}
+
+func TestStaticIPOrdersAffiliateEndToEnd(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, supplySvc, affiliateSvc, staticIPStore, profile, buyer := setupStaticIPAffiliateTestEnv(t)
+
+	settingSvc := settingsapp.NewService(settingsstore.New(db))
+	connSvc := siteconnectionapp.NewService(siteconnectiongormstore.New(db), "test-secret", "")
+	staticIPSvc := staticipapp.NewService(staticipapp.Options{
+		Instances:        staticIPStore,
+		RenewPlans:       staticIPStore.RenewPlans(),
+		Bindings:         staticIPStore,
+		ProviderGateway:  staticipprovider.New(connSvc),
+		OrderReader:      staticiporderreader.New(ordergormstore.New(db, "test-guest-secret")),
+		Operations:       staticIPStore,
+		CurrencyProvider: settingSvc,
+		OrderCreator: staticiporderadapter.New(
+			staticIPStore,
+			stubExpireMinutesReader{minutes: 15},
+			15,
+			&recordingTimeoutQueue{},
+		).WithAffiliateResolver(affiliateSvc),
+	})
+
+	engine := gin.New()
+	userGroup := engine.Group("/api/v1")
+	userGroup.Use(func(c *gin.Context) {
+		if rawUID := c.GetHeader("X-Test-User-ID"); rawUID != "" {
+			var uid uint
+			_, _ = fmt.Sscanf(rawUID, "%d", &uid)
+			c.Set("user_id", uid)
+		}
+		if c.GetHeader("X-Test-Reseller") == "1" {
+			ctx := reseller.WithTenantContext(c.Request.Context(), reseller.ResellerTenantContext("shop.example.com", 9, 99, "shop.example.com"))
+			c.Request = c.Request.WithContext(ctx)
+		}
+		c.Next()
+	})
+	staticiphttp.RegisterUserRoutes(userGroup, staticiphttp.NewUserHandler(staticIPSvc))
+
+	doUserPost := func(t *testing.T, userID uint, isReseller bool, path string, body map[string]any) uint {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-User-ID", fmt.Sprintf("%d", userID))
+		if isReseller {
+			req.Header.Set("X-Test-Reseller", "1")
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+		var env struct {
+			StatusCode int `json:"status_code"`
+			Data       struct {
+				OrderID uint `json:"order_id"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("unmarshal %s response: %v body=%s", path, err, rec.Body.String())
+		}
+		if env.StatusCode != 0 || env.Data.OrderID == 0 {
+			t.Fatalf("POST %s unexpected payload=%s", path, rec.Body.String())
+		}
+		return env.Data.OrderID
+	}
+
+	markOrderPaidAndProcess := func(t *testing.T, orderID uint) orderdomain.Order {
+		t.Helper()
+		now := time.Now().UTC()
+		if err := db.Model(&orderdomain.Order{}).Where("id = ?", orderID).Updates(map[string]any{
+			"status":     constants.OrderStatusPaid,
+			"paid_at":    now,
+			"updated_at": now,
+		}).Error; err != nil {
+			t.Fatalf("mark order %d paid: %v", orderID, err)
+		}
+		if err := affiliateSvc.HandleOrderPaid(orderID); err != nil {
+			t.Fatalf("HandleOrderPaid(%d): %v", orderID, err)
+		}
+		var ord orderdomain.Order
+		if err := db.First(&ord, orderID).Error; err != nil {
+			t.Fatalf("load order %d: %v", orderID, err)
+		}
+		return ord
+	}
+
+	conn := siteconnectiondomain.Connection{
+		Name:             "ipdeep-e2e",
+		Protocol:         constants.ConnectionProtocolIPDeep,
+		BaseURL:          "https://upstream.example.com",
+		Status:           constants.ConnectionStatusActive,
+		AllowNewPurchase: true,
+		AllowRenew:       true,
+		ExchangeRate:     decimal.NewFromInt(1),
+		ExtraConfig: jsonmap.JSON{
+			"static_ip_pricing": map[string]any{
+				"base_bandwidth_mbps":           10,
+				"bandwidth_step_mbps":           5,
+				"bandwidth_step_upstream_price": 2.0,
+			},
+		},
+	}
+	if err := db.Create(&conn).Error; err != nil {
+		t.Fatalf("create connection: %v", err)
+	}
+
+	lineGlobal, err := supplySvc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_global",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"en-US": "Global Rate Line"},
+	})
+	if err != nil {
+		t.Fatalf("create lineGlobal: %v", err)
+	}
+	customRate25 := money.FromDecimal(decimal.RequireFromString("25"))
+	lineCustom, err := supplySvc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:                    "res_custom",
+		ProxyCategory:           "residential",
+		Name:                    jsonmap.JSON{"en-US": "Custom 25% Line"},
+		AffiliateRatePercent:    &customRate25,
+		AffiliateRatePercentSet: true,
+	})
+	if err != nil {
+		t.Fatalf("create lineCustom: %v", err)
+	}
+	zeroRate := money.FromDecimal(decimal.Zero)
+	lineZero, err := supplySvc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:                    "res_zero",
+		ProxyCategory:           "residential",
+		Name:                    jsonmap.JSON{"en-US": "Zero Rate Line"},
+		AffiliateRatePercent:    &zeroRate,
+		AffiliateRatePercentSet: true,
+	})
+	if err != nil {
+		t.Fatalf("create lineZero: %v", err)
+	}
+
+	expireAt := time.Now().UTC().Add(30 * 24 * time.Hour)
+	createInstAndPlan := func(t *testing.T, ownerID uint, line *staticipsupplycontract.ProductLineAdminView, suffix string, price string) (staticipdomain.Instance, staticipdomain.RenewPlan) {
+		t.Helper()
+		spec10 := fmt.Sprintf("%s:US:LAX:10m", line.Code)
+		spec15 := fmt.Sprintf("%s:US:LAX:15m", line.Code)
+		inst := staticipdomain.Instance{
+			UserID:             ownerID,
+			ConnectionID:       conn.ID,
+			ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+			LocalProductID:     line.LocalProductID,
+			ExternalInstanceID: "ext-" + suffix,
+			SpecKey:            spec10,
+			Mbps:               10,
+			Status:             constants.StaticIPStatusActive,
+			ExpireAt:           &expireAt,
+		}
+		if err := db.Create(&inst).Error; err != nil {
+			t.Fatalf("create instance %s: %v", suffix, err)
+		}
+		plan10 := staticipdomain.RenewPlan{
+			ConnectionID:   conn.ID,
+			LocalProductID: line.LocalProductID,
+			SpecKey:        spec10,
+			ProviderPlanID: "30",
+			Name:           "30 Days",
+			DurationDays:   30,
+			UpstreamPrice:  money.FromDecimal(decimal.RequireFromString("10.00")),
+			PriceAmount:    money.FromDecimal(decimal.RequireFromString(price)),
+			Currency:       "CNY",
+			IsActive:       true,
+		}
+		if err := db.Create(&plan10).Error; err != nil {
+			t.Fatalf("create plan10 %s: %v", suffix, err)
+		}
+		plan15 := staticipdomain.RenewPlan{
+			ConnectionID:   conn.ID,
+			LocalProductID: line.LocalProductID,
+			SpecKey:        spec15,
+			ProviderPlanID: "30",
+			Name:           "30 Days 15M",
+			DurationDays:   30,
+			UpstreamPrice:  money.FromDecimal(decimal.RequireFromString("12.00")),
+			PriceAmount:    money.FromDecimal(decimal.RequireFromString("60.00")),
+			Currency:       "CNY",
+			IsActive:       true,
+		}
+		if err := db.Create(&plan15).Error; err != nil {
+			t.Fatalf("create plan15 %s: %v", suffix, err)
+		}
+		return inst, plan10
+	}
+
+	instGlobalRenew, planGlobal := createInstAndPlan(t, buyer.ID, lineGlobal, "global-renew", "50.00")
+	instGlobalBW, _ := createInstAndPlan(t, buyer.ID, lineGlobal, "global-bw", "50.00")
+	instGlobalResellerRenew, _ := createInstAndPlan(t, buyer.ID, lineGlobal, "reseller-renew", "50.00")
+	instGlobalResellerBW, _ := createInstAndPlan(t, buyer.ID, lineGlobal, "reseller-bw", "50.00")
+	instCustom, planCustom := createInstAndPlan(t, buyer.ID, lineCustom, "custom-renew", "40.00")
+	instZero, planZero := createInstAndPlan(t, buyer.ID, lineZero, "zero-renew", "80.00")
+
+	initProfileID, initCode, err := affiliateSvc.ResolveOrderAffiliateSnapshot(buyer.ID, "", "", "")
+	if err != nil || initProfileID == nil || *initProfileID != profile.ID || initCode != profile.AffiliateCode {
+		t.Fatalf("ResolveOrderAffiliateSnapshot initial purchase failed: id=%v code=%q err=%v", initProfileID, initCode, err)
+	}
+	now := time.Now().UTC()
+	initOrder := orderdomain.Order{
+		OrderNo:            "DJ-E2E-INIT-1",
+		UserID:             buyer.ID,
+		Status:             constants.OrderStatusPaid,
+		Currency:           "CNY",
+		OriginalAmount:     money.FromDecimal(decimal.RequireFromString("100.00")),
+		TotalAmount:        money.FromDecimal(decimal.RequireFromString("100.00")),
+		AffiliateProfileID: initProfileID,
+		AffiliateCode:      initCode,
+		PaidAt:             &now,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+	if err := db.Create(&initOrder).Error; err != nil {
+		t.Fatalf("create init order: %v", err)
+	}
+	if err := db.Create(&orderdomain.OrderItem{
+		OrderID:            initOrder.ID,
+		ProductID:          lineGlobal.LocalProductID,
+		TitleJSON:          jsonmap.JSON{"en-US": "Initial Static IP"},
+		OriginalUnitPrice:  money.FromDecimal(decimal.RequireFromString("100.00")),
+		UnitPrice:          money.FromDecimal(decimal.RequireFromString("100.00")),
+		Quantity:           1,
+		OriginalTotalPrice: money.FromDecimal(decimal.RequireFromString("100.00")),
+		TotalPrice:         money.FromDecimal(decimal.RequireFromString("100.00")),
+		FulfillmentType:    constants.FulfillmentTypeUpstream,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}).Error; err != nil {
+		t.Fatalf("create init order item: %v", err)
+	}
+	if err := affiliateSvc.HandleOrderPaid(initOrder.ID); err != nil {
+		t.Fatalf("HandleOrderPaid initial order: %v", err)
+	}
+
+	renewOrderID := doUserPost(t, buyer.ID, false, "/api/v1/static-ips/renew-orders", map[string]any{
+		"instance_ids":  []uint{instGlobalRenew.ID},
+		"renew_plan_id": planGlobal.ID,
+	})
+	renewOrder := markOrderPaidAndProcess(t, renewOrderID)
+	if renewOrder.AffiliateProfileID == nil || *renewOrder.AffiliateProfileID != profile.ID || renewOrder.AffiliateCode != profile.AffiliateCode {
+		t.Fatalf("expected renew order attributed to profile %d, got id=%v code=%q", profile.ID, renewOrder.AffiliateProfileID, renewOrder.AffiliateCode)
+	}
+
+	bwOrderID := doUserPost(t, buyer.ID, false, fmt.Sprintf("/api/v1/static-ips/%d/change-bandwidth-orders", instGlobalBW.ID), map[string]any{
+		"target_mbps": 15,
+	})
+	bwOrder := markOrderPaidAndProcess(t, bwOrderID)
+	if bwOrder.AffiliateProfileID == nil || *bwOrder.AffiliateProfileID != profile.ID || bwOrder.AffiliateCode != profile.AffiliateCode {
+		t.Fatalf("expected bandwidth order attributed to profile %d, got id=%v code=%q", profile.ID, bwOrder.AffiliateProfileID, bwOrder.AffiliateCode)
+	}
+
+	customRenewOrderID := doUserPost(t, buyer.ID, false, "/api/v1/static-ips/renew-orders", map[string]any{
+		"instance_ids":  []uint{instCustom.ID},
+		"renew_plan_id": planCustom.ID,
+	})
+	_ = markOrderPaidAndProcess(t, customRenewOrderID)
+
+	zeroRenewOrderID := doUserPost(t, buyer.ID, false, "/api/v1/static-ips/renew-orders", map[string]any{
+		"instance_ids":  []uint{instZero.ID},
+		"renew_plan_id": planZero.ID,
+	})
+	_ = markOrderPaidAndProcess(t, zeroRenewOrderID)
+
+	resellerRenewID := doUserPost(t, buyer.ID, true, "/api/v1/static-ips/renew-orders", map[string]any{
+		"instance_ids":          []uint{instGlobalResellerRenew.ID},
+		"renew_plan_id":         planGlobal.ID,
+		"affiliate_code":        profile.AffiliateCode,
+		"affiliate_visitor_key": "vk-reseller-ignored",
+	})
+	resellerRenew := markOrderPaidAndProcess(t, resellerRenewID)
+	if resellerRenew.AffiliateProfileID != nil || resellerRenew.AffiliateCode != "" {
+		t.Fatalf("expected reseller renew order to skip affiliate attribution, got id=%v code=%q", resellerRenew.AffiliateProfileID, resellerRenew.AffiliateCode)
+	}
+
+	resellerBWID := doUserPost(t, buyer.ID, true, fmt.Sprintf("/api/v1/static-ips/%d/change-bandwidth-orders", instGlobalResellerBW.ID), map[string]any{
+		"target_mbps":    15,
+		"affiliate_code": profile.AffiliateCode,
+	})
+	resellerBW := markOrderPaidAndProcess(t, resellerBWID)
+	if resellerBW.AffiliateProfileID != nil || resellerBW.AffiliateCode != "" {
+		t.Fatalf("expected reseller bandwidth order to skip affiliate attribution, got id=%v code=%q", resellerBW.AffiliateProfileID, resellerBW.AffiliateCode)
+	}
+
+	assertCommissionAmount := func(orderID uint, want string) {
+		t.Helper()
+		var comms []affiliatedomain.Commission
+		if err := db.Where("order_id = ?", orderID).Find(&comms).Error; err != nil {
+			t.Fatalf("query commissions for order %d: %v", orderID, err)
+		}
+		if want == "" {
+			if len(comms) != 0 {
+				t.Fatalf("expected 0 commissions for order %d, got %+v", orderID, comms)
+			}
+			return
+		}
+		if len(comms) != 1 || !comms[0].CommissionAmount.Decimal.Equal(decimal.RequireFromString(want)) {
+			t.Fatalf("expected order %d commission=%s, got %+v", orderID, want, comms)
+		}
+	}
+
+	bwExpectedComm := bwOrder.TotalAmount.Decimal.Mul(decimal.RequireFromString("0.10")).Round(2)
+	assertCommissionAmount(initOrder.ID, "10.00")
+	assertCommissionAmount(renewOrder.ID, "5.00")
+	assertCommissionAmount(bwOrder.ID, bwExpectedComm.StringFixed(2))
+	assertCommissionAmount(customRenewOrderID, "10.00")
+	assertCommissionAmount(zeroRenewOrderID, "")
+	assertCommissionAmount(resellerRenew.ID, "")
+	assertCommissionAmount(resellerBW.ID, "")
+
+	expectedTotal := decimal.RequireFromString("10.00").
+		Add(decimal.RequireFromString("5.00")).
+		Add(bwExpectedComm).
+		Add(decimal.RequireFromString("10.00")).
+		Round(2)
+
+	referrals, total, err := affiliateSvc.ListAdminProfileReferrals(profile.ID, 1, 20, "")
+	if err != nil {
+		t.Fatalf("ListAdminProfileReferrals: %v", err)
+	}
+	if total != 1 || len(referrals) != 1 {
+		t.Fatalf("expected 1 referral row, got total=%d rows=%+v", total, referrals)
+	}
+	refRow := referrals[0]
+	if !refRow.Converted || refRow.ValidOrderCount != 4 || !refRow.TotalCommission.Decimal.Equal(expectedTotal) {
+		t.Fatalf("expected referral Converted=true ValidOrderCount=4 TotalCommission=%s, got %+v", expectedTotal.StringFixed(2), refRow)
+	}
+
+	unboundBuyer := userdomain.User{
+		Email:        "unbound@example.com",
+		PasswordHash: "hash",
+		DisplayName:  "Unbound",
+		Status:       constants.UserStatusActive,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := db.Create(&unboundBuyer).Error; err != nil {
+		t.Fatalf("create unbound buyer: %v", err)
+	}
+	if err := db.Create(&affiliatedomain.Click{
+		AffiliateProfileID: profile.ID,
+		VisitorKey:         "channel:tg:spoofed",
+		CreatedAt:          now,
+	}).Error; err != nil {
+		t.Fatalf("create reserved-prefix click: %v", err)
+	}
+	instSpoof, _ := createInstAndPlan(t, unboundBuyer.ID, lineGlobal, "spoof-vk", "50.00")
+	spoofOrderID := doUserPost(t, unboundBuyer.ID, false, "/api/v1/static-ips/renew-orders", map[string]any{
+		"instance_ids":          []uint{instSpoof.ID},
+		"renew_plan_id":         planGlobal.ID,
+		"affiliate_visitor_key": "channel:tg:spoofed",
+	})
+	var spoofOrder orderdomain.Order
+	if err := db.First(&spoofOrder, spoofOrderID).Error; err != nil {
+		t.Fatalf("load spoof order: %v", err)
+	}
+	if spoofOrder.AffiliateProfileID != nil || spoofOrder.AffiliateCode != "" {
+		t.Fatalf("expected reserved visitor key prefix sanitized out, got id=%v code=%q", spoofOrder.AffiliateProfileID, spoofOrder.AffiliateCode)
 	}
 }

@@ -45,10 +45,14 @@ import {
   isActiveStaticIPDiscountRate,
   isStaticProxyProtocol,
   isValidStaticIPCountryCode,
+  parseStaticIPAffiliateRate,
   parseStaticIPSpecKey,
+  resolveStaticIPAffiliateMode,
+  resolveStaticIPAffiliateRatePayload,
   resolveStaticIPCityDisplayName,
   resolveStaticIPCountryCodeInput,
   resolveStaticIPCountryDisplayName,
+  type StaticIPAffiliateMode,
 } from '@/utils/staticIp'
 
 const ALL_VALUE = '__all__'
@@ -165,11 +169,14 @@ const syncForm = reactive({
 const lineDialogOpen = ref(false)
 const savingLine = ref(false)
 const editingLineId = ref<number | null>(null)
+const lineAffiliateRateError = ref('')
 const lineForm = reactive({
   code: '',
   proxy_category: 'residential',
   status: 'active',
   sort_order: 0,
+  affiliate_mode: 'inherit' as StaticIPAffiliateMode,
+  affiliate_rate_percent: '',
   name_zh_cn: '',
   name_zh_tw: '',
   name_en_us: '',
@@ -685,12 +692,44 @@ const changeRoutePageSize = (size: number) => {
   fetchRoutes(1)
 }
 
+watch(
+  () => lineForm.affiliate_mode,
+  (mode) => {
+    if (mode !== 'custom') {
+      lineAffiliateRateError.value = ''
+    }
+  },
+)
+
+const clearLineAffiliateRateError = () => {
+  if (lineAffiliateRateError.value) {
+    lineAffiliateRateError.value = ''
+  }
+}
+
+const validateLineAffiliateRateOnBlur = () => {
+  if (lineForm.affiliate_mode !== 'custom') {
+    lineAffiliateRateError.value = ''
+    return
+  }
+  const raw = String(lineForm.affiliate_rate_percent ?? '').trim()
+  if (!raw) {
+    lineAffiliateRateError.value = ''
+    return
+  }
+  const resolved = resolveStaticIPAffiliateRatePayload('custom', raw)
+  lineAffiliateRateError.value = resolved.ok ? '' : t('staticIpSupply.messages.invalidAffiliateRate')
+}
+
 const openCreateLineDialog = () => {
   editingLineId.value = null
   lineForm.code = ''
   lineForm.proxy_category = 'residential'
   lineForm.status = 'active'
   lineForm.sort_order = 0
+  lineForm.affiliate_mode = 'inherit'
+  lineForm.affiliate_rate_percent = ''
+  lineAffiliateRateError.value = ''
   lineForm.name_zh_cn = ''
   lineForm.name_zh_tw = ''
   lineForm.name_en_us = ''
@@ -707,6 +746,12 @@ const openEditLineDialog = (line: StaticIPProductLine) => {
   lineForm.proxy_category = line.proxy_category || 'residential'
   lineForm.status = line.status || 'active'
   lineForm.sort_order = line.sort_order ?? 0
+  const parsedAffiliateRate = parseStaticIPAffiliateRate(line.affiliate_rate_percent)
+  lineForm.affiliate_mode = resolveStaticIPAffiliateMode(line.affiliate_rate_percent)
+  lineForm.affiliate_rate_percent = lineForm.affiliate_mode === 'custom' && parsedAffiliateRate !== null
+    ? String(parsedAffiliateRate)
+    : ''
+  lineAffiliateRateError.value = ''
   lineForm.name_zh_cn = line.name?.['zh-CN'] || ''
   lineForm.name_zh_tw = line.name?.['zh-TW'] || ''
   lineForm.name_en_us = line.name?.['en-US'] || ''
@@ -726,6 +771,19 @@ const handleSaveLine = async () => {
     notifyError(t('staticIpSupply.messages.lineCodeRequired'))
     return
   }
+
+  const resolvedAffiliate = resolveStaticIPAffiliateRatePayload(
+    lineForm.affiliate_mode,
+    lineForm.affiliate_rate_percent,
+  )
+  if (!resolvedAffiliate.ok) {
+    const errMsg = t('staticIpSupply.messages.invalidAffiliateRate')
+    lineAffiliateRateError.value = errMsg
+    notifyError(errMsg)
+    document.getElementById('line-affiliate-rate')?.focus()
+    return
+  }
+  lineAffiliateRateError.value = ''
 
   let capabilityContract: Record<string, unknown> = {}
   const rawJson = lineForm.capability_json.trim()
@@ -759,6 +817,7 @@ const handleSaveLine = async () => {
         name,
         description,
         capability_contract: capabilityContract,
+        affiliate_rate_percent: resolvedAffiliate.value,
       })
     } else {
       await staticIpSupplyAPI.createProductLine({
@@ -769,6 +828,7 @@ const handleSaveLine = async () => {
         name,
         description,
         capability_contract: capabilityContract,
+        affiliate_rate_percent: resolvedAffiliate.value,
       })
     }
     notifySuccess(t('staticIpSupply.messages.lineSaved'))
@@ -1063,6 +1123,19 @@ const stockStatusLabel = (status?: string) => {
 
 const lineDisplayName = (line: StaticIPProductLine) =>
   getLocalizedText(line.name) || line.code
+
+const lineAffiliateBadgeClass = (line: StaticIPProductLine) => {
+  const rate = parseStaticIPAffiliateRate(line.affiliate_rate_percent)
+  if (rate === null || rate === 0) return 'border-border bg-muted/30 text-muted-foreground'
+  return 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300'
+}
+
+const lineAffiliateBadgeText = (line: StaticIPProductLine) => {
+  const rate = parseStaticIPAffiliateRate(line.affiliate_rate_percent)
+  if (rate === null) return t('staticIpSupply.lines.affiliate.inherit')
+  if (rate === 0) return t('staticIpSupply.lines.affiliate.disabled')
+  return t('staticIpSupply.lines.affiliate.custom', { rate })
+}
 
 const formatConnectionProtocol = (protocol?: string) => {
   const labelKey = getConnectionProtocolLabelKey(protocol)
@@ -1720,7 +1793,7 @@ onMounted(async () => {
         </div>
 
         <div class="rounded-xl border border-border bg-card">
-          <TableSkeleton v-if="loadingLines" :rows="4" :columns="7" />
+          <TableSkeleton v-if="loadingLines" :rows="4" :columns="9" />
           <div v-else class="overflow-x-auto">
             <Table data-testid="product-lines-table">
               <TableHeader>
@@ -1730,6 +1803,7 @@ onMounted(async () => {
                   <TableHead>{{ t('staticIpSupply.lines.columns.name') }}</TableHead>
                   <TableHead>{{ t('staticIpSupply.lines.columns.category') }}</TableHead>
                   <TableHead>{{ t('staticIpSupply.lines.columns.productId') }}</TableHead>
+                  <TableHead>{{ t('staticIpSupply.lines.columns.affiliate') }}</TableHead>
                   <TableHead>{{ t('staticIpSupply.lines.columns.sortOrder') }}</TableHead>
                   <TableHead>{{ t('staticIpSupply.lines.columns.status') }}</TableHead>
                   <TableHead class="text-right">{{ t('staticIpSupply.lines.columns.actions') }}</TableHead>
@@ -1737,11 +1811,11 @@ onMounted(async () => {
               </TableHeader>
               <TableBody>
                 <TableRow v-if="lines.length === 0">
-                  <TableCell colspan="8" class="py-10 text-center text-muted-foreground">
+                  <TableCell colspan="9" class="py-10 text-center text-muted-foreground">
                     {{ t('staticIpSupply.lines.empty') }}
                   </TableCell>
                 </TableRow>
-                <TableRow v-for="line in lines" :key="line.id">
+                <TableRow v-for="line in lines" :key="line.id" :data-testid="`product-line-row-${line.id}`">
                   <TableCell><IdCell :value="line.id" /></TableCell>
                   <TableCell class="font-mono text-sm">{{ line.code }}</TableCell>
                   <TableCell class="font-medium">{{ lineDisplayName(line) }}</TableCell>
@@ -1751,6 +1825,15 @@ onMounted(async () => {
                     </Badge>
                   </TableCell>
                   <TableCell class="font-mono text-sm">#{{ line.local_product_id }}</TableCell>
+                  <TableCell class="whitespace-nowrap">
+                    <span
+                      class="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium"
+                      :class="lineAffiliateBadgeClass(line)"
+                      :data-testid="`line-affiliate-badge-${line.id}`"
+                    >
+                      {{ lineAffiliateBadgeText(line) }}
+                    </span>
+                  </TableCell>
                   <TableCell>{{ line.sort_order }}</TableCell>
                   <TableCell>
                     <Badge :variant="line.status === 'active' ? 'default' : 'secondary'">
@@ -1762,6 +1845,7 @@ onMounted(async () => {
                       v-if="canEditLines"
                       size="sm"
                       variant="outline"
+                      :data-testid="`edit-line-btn-${line.id}`"
                       @click="openEditLineDialog(line)"
                     >
                       {{ t('staticIpSupply.lines.editBtn') }}
@@ -2367,21 +2451,27 @@ onMounted(async () => {
             {{ editingLineId ? t('staticIpSupply.lines.dialog.editTitle', { id: editingLineId }) : t('staticIpSupply.lines.dialog.createTitle') }}
           </DialogTitle>
         </DialogHeader>
-        <div class="space-y-4">
+        <form class="space-y-4" novalidate @submit.prevent="handleSaveLine">
           <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.code') }}</Label>
+              <Label for="line-code">{{ t('staticIpSupply.lines.dialog.code') }}</Label>
               <Input
+                id="line-code"
                 v-model="lineForm.code"
+                name="code"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
                 :disabled="Boolean(editingLineId)"
                 :placeholder="t('staticIpSupply.lines.dialog.codePlaceholder')"
                 class="h-9"
+                data-testid="line-code-input"
               />
             </div>
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.category') }}</Label>
+              <Label for="line-category">{{ t('staticIpSupply.lines.dialog.category') }}</Label>
               <Select v-model="lineForm.proxy_category">
-                <SelectTrigger class="h-9 w-full">
+                <SelectTrigger id="line-category" class="h-9 w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -2395,9 +2485,9 @@ onMounted(async () => {
 
           <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.status') }}</Label>
+              <Label for="line-status">{{ t('staticIpSupply.lines.dialog.status') }}</Label>
               <Select v-model="lineForm.status">
-                <SelectTrigger class="h-9 w-full">
+                <SelectTrigger id="line-status" class="h-9 w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -2407,54 +2497,111 @@ onMounted(async () => {
               </Select>
             </div>
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.sortOrder') }}</Label>
-              <Input v-model.number="lineForm.sort_order" type="number" class="h-9" />
+              <Label for="line-sort-order">{{ t('staticIpSupply.lines.dialog.sortOrder') }}</Label>
+              <Input id="line-sort-order" v-model.number="lineForm.sort_order" name="sort_order" type="number" class="h-9" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div class="space-y-1.5">
+              <Label for="line-affiliate-mode">{{ t('staticIpSupply.lines.dialog.affiliateMode') }}</Label>
+              <Select v-model="lineForm.affiliate_mode">
+                <SelectTrigger
+                  id="line-affiliate-mode"
+                  class="h-9 w-full"
+                  data-testid="line-affiliate-mode-select"
+                >
+                  <SelectValue :placeholder="t('staticIpSupply.lines.dialog.affiliateModeInherit')" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="inherit">{{ t('staticIpSupply.lines.dialog.affiliateModeInherit') }}</SelectItem>
+                  <SelectItem value="disabled">{{ t('staticIpSupply.lines.dialog.affiliateModeDisabled') }}</SelectItem>
+                  <SelectItem value="custom">{{ t('staticIpSupply.lines.dialog.affiliateModeCustom') }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div v-if="lineForm.affiliate_mode === 'custom'" class="space-y-1.5">
+              <Label for="line-affiliate-rate">
+                {{ t('staticIpSupply.lines.dialog.affiliateRate') }}
+                <span class="text-destructive" aria-hidden="true">*</span>
+              </Label>
+              <Input
+                id="line-affiliate-rate"
+                v-model="lineForm.affiliate_rate_percent"
+                name="affiliate_rate_percent"
+                type="number"
+                inputmode="decimal"
+                min="0.01"
+                max="100"
+                step="0.01"
+                required
+                class="h-9 tabular-nums"
+                data-testid="line-affiliate-rate-input"
+                :placeholder="t('staticIpSupply.lines.dialog.affiliateRatePlaceholder')"
+                :aria-invalid="lineAffiliateRateError ? 'true' : undefined"
+                :aria-describedby="lineAffiliateRateError ? 'line-affiliate-rate-error line-affiliate-rate-hint' : 'line-affiliate-rate-hint'"
+                @input="clearLineAffiliateRateError"
+                @blur="validateLineAffiliateRateOnBlur"
+              />
+              <p
+                v-if="lineAffiliateRateError"
+                id="line-affiliate-rate-error"
+                role="alert"
+                aria-live="polite"
+                class="text-xs text-destructive"
+                data-testid="line-affiliate-rate-error"
+              >
+                {{ lineAffiliateRateError }}
+              </p>
+              <p id="line-affiliate-rate-hint" class="text-xs text-muted-foreground">
+                {{ t('staticIpSupply.lines.dialog.affiliateRateHint') }}
+              </p>
             </div>
           </div>
 
           <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.nameZhCN') }}</Label>
-              <Input v-model="lineForm.name_zh_cn" class="h-9" />
+              <Label for="line-name-zh-cn">{{ t('staticIpSupply.lines.dialog.nameZhCN') }}</Label>
+              <Input id="line-name-zh-cn" v-model="lineForm.name_zh_cn" name="name_zh_cn" class="h-9" data-testid="line-name-zh-cn-input" />
             </div>
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.nameZhTW') }}</Label>
-              <Input v-model="lineForm.name_zh_tw" class="h-9" />
+              <Label for="line-name-zh-tw">{{ t('staticIpSupply.lines.dialog.nameZhTW') }}</Label>
+              <Input id="line-name-zh-tw" v-model="lineForm.name_zh_tw" name="name_zh_tw" class="h-9" />
             </div>
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.nameEnUS') }}</Label>
-              <Input v-model="lineForm.name_en_us" class="h-9" />
+              <Label for="line-name-en-us">{{ t('staticIpSupply.lines.dialog.nameEnUS') }}</Label>
+              <Input id="line-name-en-us" v-model="lineForm.name_en_us" name="name_en_us" class="h-9" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.descZhCN') }}</Label>
-              <Input v-model="lineForm.desc_zh_cn" class="h-9" />
+              <Label for="line-desc-zh-cn">{{ t('staticIpSupply.lines.dialog.descZhCN') }}</Label>
+              <Input id="line-desc-zh-cn" v-model="lineForm.desc_zh_cn" name="desc_zh_cn" class="h-9" />
             </div>
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.descZhTW') }}</Label>
-              <Input v-model="lineForm.desc_zh_tw" class="h-9" />
+              <Label for="line-desc-zh-tw">{{ t('staticIpSupply.lines.dialog.descZhTW') }}</Label>
+              <Input id="line-desc-zh-tw" v-model="lineForm.desc_zh_tw" name="desc_zh_tw" class="h-9" />
             </div>
             <div class="space-y-1.5">
-              <Label>{{ t('staticIpSupply.lines.dialog.descEnUS') }}</Label>
-              <Input v-model="lineForm.desc_en_us" class="h-9" />
+              <Label for="line-desc-en-us">{{ t('staticIpSupply.lines.dialog.descEnUS') }}</Label>
+              <Input id="line-desc-en-us" v-model="lineForm.desc_en_us" name="desc_en_us" class="h-9" />
             </div>
           </div>
 
           <div class="space-y-1.5">
-            <Label>{{ t('staticIpSupply.lines.dialog.capabilityContract') }}</Label>
-            <Textarea v-model="lineForm.capability_json" rows="4" class="font-mono text-xs" />
+            <Label for="line-capability-json">{{ t('staticIpSupply.lines.dialog.capabilityContract') }}</Label>
+            <Textarea id="line-capability-json" v-model="lineForm.capability_json" name="capability_json" rows="4" class="font-mono text-xs" />
           </div>
-        </div>
-        <DialogFooter class="gap-2">
-          <Button variant="outline" @click="lineDialogOpen = false">
-            {{ t('staticIpSupply.lines.dialog.cancel') }}
-          </Button>
-          <Button data-testid="save-line-btn" :disabled="savingLine" @click="handleSaveLine">
-            {{ savingLine ? t('staticIpSupply.lines.dialog.saving') : t('staticIpSupply.lines.dialog.save') }}
-          </Button>
-        </DialogFooter>
+          <DialogFooter class="gap-2">
+            <Button type="button" variant="outline" @click="lineDialogOpen = false">
+              {{ t('staticIpSupply.lines.dialog.cancel') }}
+            </Button>
+            <Button type="submit" data-testid="save-line-btn" :disabled="savingLine">
+              {{ savingLine ? t('staticIpSupply.lines.dialog.saving') : t('staticIpSupply.lines.dialog.save') }}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogScrollContent>
     </Dialog>
 

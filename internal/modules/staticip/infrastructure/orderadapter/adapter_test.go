@@ -16,13 +16,19 @@ import (
 )
 
 type stubRenewStore struct {
-	called bool
-	lastOp *domain.Operation
-	err    error
+	called    bool
+	lastOrder *orderdomain.Order
+	lastOp    *domain.Operation
+	onCall    func()
+	err       error
 }
 
 func (s *stubRenewStore) CreateRenewOrderRecord(order *orderdomain.Order, _ *orderdomain.OrderItem, op *domain.Operation) error {
+	if s.onCall != nil {
+		s.onCall()
+	}
 	s.called = true
+	s.lastOrder = order
 	s.lastOp = op
 	if s.err != nil {
 		return s.err
@@ -142,4 +148,134 @@ func TestAdapterParameterizesActionTypeResultMetaAndPreservesPendingError(t *tes
 	if !errors.Is(err, staticipcontract.ErrInstanceOperationPending) {
 		t.Fatalf("expected errors.Is(err, ErrInstanceOperationPending), got %v", err)
 	}
+}
+
+type stubAffiliateResolver struct {
+	called        int
+	lastUserID    uint
+	lastCode      string
+	lastVisitor   string
+	lastGuestMail string
+	profileID     *uint
+	code          string
+	err           error
+	onCall        func()
+}
+
+func (r *stubAffiliateResolver) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey, guestEmail string) (*uint, string, error) {
+	if r.onCall != nil {
+		r.onCall()
+	}
+	r.called++
+	r.lastUserID = userID
+	r.lastCode = rawCode
+	r.lastVisitor = rawVisitorKey
+	r.lastGuestMail = guestEmail
+	if r.err != nil {
+		return nil, "", r.err
+	}
+	return r.profileID, r.code, nil
+}
+
+func TestAdapterAffiliateSnapshotResolution(t *testing.T) {
+	t.Run("resolves_before_store_tx_and_populates_order", func(t *testing.T) {
+		var orderOfCalls []string
+		profileID := uint(88)
+		resolver := &stubAffiliateResolver{
+			profileID: &profileID,
+			code:      "PROMO88",
+			onCall:    func() { orderOfCalls = append(orderOfCalls, "resolve") },
+		}
+		store := &stubRenewStore{
+			onCall: func() { orderOfCalls = append(orderOfCalls, "store") },
+		}
+		adapter := New(store, nil, 15, &panicOnNilQueue{}).WithAffiliateResolver(resolver)
+
+		_, err := adapter.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+			UserID:              12,
+			ConnectionID:        3,
+			InstanceIDs:         []uint{55},
+			ExternalInstanceIDs: []string{"ext-55"},
+			Quantity:            1,
+			UnitPrice:           money.FromDecimal(decimal.RequireFromString("25.00")),
+			TotalAmount:         money.FromDecimal(decimal.RequireFromString("25.00")),
+			Currency:            "CNY",
+			AffiliateCode:       " promo88 ",
+			AffiliateVisitorKey: " vk-123 ",
+		})
+		if err != nil {
+			t.Fatalf("CreateRenewOrder failed: %v", err)
+		}
+		if len(orderOfCalls) != 2 || orderOfCalls[0] != "resolve" || orderOfCalls[1] != "store" {
+			t.Fatalf("expected resolve before store, got %v", orderOfCalls)
+		}
+		if resolver.lastUserID != 12 || resolver.lastCode != "promo88" || resolver.lastVisitor != "vk-123" || resolver.lastGuestMail != "" {
+			t.Fatalf("unexpected resolver args: %+v", resolver)
+		}
+		if store.lastOrder == nil || store.lastOrder.AffiliateProfileID == nil || *store.lastOrder.AffiliateProfileID != 88 || store.lastOrder.AffiliateCode != "PROMO88" {
+			t.Fatalf("expected affiliate snapshot on order, got %+v", store.lastOrder)
+		}
+	})
+
+	t.Run("skip_affiliate_bypasses_resolver", func(t *testing.T) {
+		profileID := uint(88)
+		resolver := &stubAffiliateResolver{profileID: &profileID, code: "PROMO88"}
+		store := &stubRenewStore{}
+		adapter := New(store, nil, 15, &panicOnNilQueue{}).WithAffiliateResolver(resolver)
+
+		_, err := adapter.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+			UserID:              12,
+			ConnectionID:        3,
+			InstanceIDs:         []uint{55},
+			ExternalInstanceIDs: []string{"ext-55"},
+			Quantity:            1,
+			UnitPrice:           money.FromDecimal(decimal.RequireFromString("25.00")),
+			TotalAmount:         money.FromDecimal(decimal.RequireFromString("25.00")),
+			Currency:            "CNY",
+			AffiliateCode:       "PROMO88",
+			SkipAffiliate:       true,
+		})
+		if err != nil {
+			t.Fatalf("CreateRenewOrder with SkipAffiliate failed: %v", err)
+		}
+		if resolver.called != 0 {
+			t.Fatalf("expected resolver not called when SkipAffiliate=true, called=%d", resolver.called)
+		}
+		if store.lastOrder.AffiliateProfileID != nil || store.lastOrder.AffiliateCode != "" {
+			t.Fatalf("expected empty affiliate fields when SkipAffiliate=true, got id=%v code=%q", store.lastOrder.AffiliateProfileID, store.lastOrder.AffiliateCode)
+		}
+	})
+
+	t.Run("resolver_error_aborts_before_store", func(t *testing.T) {
+		boom := errors.New("affiliate db unavailable")
+		resolver := &stubAffiliateResolver{err: boom}
+		store := &stubRenewStore{}
+		adapter := New(store, nil, 15, &panicOnNilQueue{}).WithAffiliateResolver(resolver)
+
+		_, err := adapter.CreateRenewOrder(staticipcontract.CreateRenewOrderCommand{
+			UserID:              12,
+			ConnectionID:        3,
+			InstanceIDs:         []uint{55},
+			ExternalInstanceIDs: []string{"ext-55"},
+			Quantity:            1,
+			UnitPrice:           money.FromDecimal(decimal.RequireFromString("25.00")),
+			TotalAmount:         money.FromDecimal(decimal.RequireFromString("25.00")),
+			Currency:            "CNY",
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("expected resolver error %v, got %v", boom, err)
+		}
+		if store.called {
+			t.Fatal("expected store not called when affiliate resolver fails")
+		}
+	})
+
+	t.Run("typed_nil_resolver_is_normalized", func(t *testing.T) {
+		var typedNilResolver *stubAffiliateResolver
+		store := &stubRenewStore{}
+		adapter := New(store, nil, 15, &panicOnNilQueue{}).WithAffiliateResolver(typedNilResolver)
+		if adapter.affiliateResolver != nil {
+			t.Fatal("expected typed-nil affiliateResolver normalized to nil")
+		}
+	})
 }

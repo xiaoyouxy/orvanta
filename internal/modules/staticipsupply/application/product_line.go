@@ -14,26 +14,40 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-var productLineCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var (
+	productLineCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	maxAffiliateRate       = decimal.NewFromInt(100)
+)
+
+func normalizeProductLineAffiliateRate(rate *money.Amount) (*money.Amount, error) {
+	if rate == nil {
+		return nil, nil
+	}
+	if rate.Decimal.LessThan(decimal.Zero) || rate.Decimal.GreaterThan(maxAffiliateRate) {
+		return nil, fmt.Errorf("%w: affiliate_rate_percent must be between 0 and 100", contract.ErrInvalidInput)
+	}
+	normalized := money.FromDecimal(rate.Decimal)
+	return &normalized, nil
+}
 
 // ListProductLines returns all configured static IP product lines.
-func (s *Service) ListProductLines() ([]domain.ProductLine, error) {
-	lines, err := s.repo.ListProductLines()
+func (s *Service) ListProductLines() ([]contract.ProductLineAdminView, error) {
+	lines, err := s.repo.ListProductLineAdminViews()
 	if err != nil {
 		return nil, err
 	}
 	if lines == nil {
-		return []domain.ProductLine{}, nil
+		return []contract.ProductLineAdminView{}, nil
 	}
 	return lines, nil
 }
 
 // GetProductLine returns a single product line by ID.
-func (s *Service) GetProductLine(id uint) (*domain.ProductLine, error) {
+func (s *Service) GetProductLine(id uint) (*contract.ProductLineAdminView, error) {
 	if id == 0 {
 		return nil, contract.ErrInvalidInput
 	}
-	line, err := s.repo.GetProductLineByID(id)
+	line, err := s.repo.GetProductLineAdminViewByID(id)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +58,7 @@ func (s *Service) GetProductLine(id uint) (*domain.ProductLine, error) {
 }
 
 // CreateProductLine creates a product line and its paired dedicated_only hidden Product atomically.
-func (s *Service) CreateProductLine(input contract.CreateProductLineInput) (*domain.ProductLine, error) {
+func (s *Service) CreateProductLine(input contract.CreateProductLineInput) (*contract.ProductLineAdminView, error) {
 	code := strings.ToLower(strings.TrimSpace(input.Code))
 	if !productLineCodePattern.MatchString(code) {
 		return nil, fmt.Errorf("%w: invalid product line code", contract.ErrInvalidInput)
@@ -62,6 +76,15 @@ func (s *Service) CreateProductLine(input contract.CreateProductLineInput) (*dom
 	}
 	if !domain.IsValidProductLineStatus(status) {
 		return nil, fmt.Errorf("%w: invalid status", contract.ErrInvalidInput)
+	}
+
+	var affiliateRate *money.Amount
+	if input.AffiliateRatePercentSet {
+		var rateErr error
+		affiliateRate, rateErr = normalizeProductLineAffiliateRate(input.AffiliateRatePercent)
+		if rateErr != nil {
+			return nil, rateErr
+		}
 	}
 
 	existing, err := s.repo.GetProductLineByCode(code)
@@ -83,7 +106,6 @@ func (s *Service) CreateProductLine(input contract.CreateProductLineInput) (*dom
 
 	var created *domain.ProductLine
 	err = s.repo.WithinTransaction(func(tx contract.Repository) error {
-		zeroRate := money.FromDecimal(decimal.Zero)
 		product := &productdomain.Product{
 			CategoryID:           input.CategoryID,
 			Slug:                 "static-ip-line-" + code,
@@ -94,7 +116,7 @@ func (s *Service) CreateProductLine(input contract.CreateProductLineInput) (*dom
 			CatalogVisibility:    constants.ProductCatalogVisibilityDedicatedOnly,
 			StockDisplayMode:     constants.ProductStockDisplayStatus,
 			ManualStockTotal:     constants.ManualStockUnlimited,
-			AffiliateRatePercent: &zeroRate,
+			AffiliateRatePercent: affiliateRate,
 			IsActive:             status == domain.ProductLineStatusActive,
 			SortOrder:            input.SortOrder,
 		}
@@ -120,21 +142,34 @@ func (s *Service) CreateProductLine(input contract.CreateProductLineInput) (*dom
 	if err != nil {
 		return nil, err
 	}
-	return created, nil
+	return &contract.ProductLineAdminView{
+		ProductLine:          *created,
+		AffiliateRatePercent: affiliateRate,
+	}, nil
 }
 
 // UpdateProductLine updates product line metadata and synchronizes its paired hidden Product.
-func (s *Service) UpdateProductLine(input contract.UpdateProductLineInput) (*domain.ProductLine, error) {
+func (s *Service) UpdateProductLine(input contract.UpdateProductLineInput) (*contract.ProductLineAdminView, error) {
 	if input.ID == 0 {
 		return nil, contract.ErrInvalidInput
 	}
-	line, err := s.repo.GetProductLineByID(input.ID)
+	var affiliateRate *money.Amount
+	if input.AffiliateRatePercentSet {
+		var rateErr error
+		affiliateRate, rateErr = normalizeProductLineAffiliateRate(input.AffiliateRatePercent)
+		if rateErr != nil {
+			return nil, rateErr
+		}
+	}
+
+	view, err := s.repo.GetProductLineAdminViewByID(input.ID)
 	if err != nil {
 		return nil, err
 	}
-	if line == nil {
+	if view == nil {
 		return nil, contract.ErrNotFound
 	}
+	line := view.ProductLine
 
 	if input.ProxyCategory != nil {
 		category := domain.NormalizeProxyCategory(*input.ProxyCategory)
@@ -167,7 +202,7 @@ func (s *Service) UpdateProductLine(input contract.UpdateProductLineInput) (*dom
 	}
 
 	err = s.repo.WithinTransaction(func(tx contract.Repository) error {
-		if err := tx.UpdateProductLine(line); err != nil {
+		if err := tx.UpdateProductLine(&line); err != nil {
 			return err
 		}
 		return tx.UpdateDedicatedProduct(
@@ -175,12 +210,21 @@ func (s *Service) UpdateProductLine(input contract.UpdateProductLineInput) (*dom
 			line.NameJSON,
 			line.DescriptionJSON,
 			line.Status == domain.ProductLineStatusActive,
+			input.AffiliateRatePercentSet,
+			affiliateRate,
 		)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return line, nil
+	resultRate := view.AffiliateRatePercent
+	if input.AffiliateRatePercentSet {
+		resultRate = affiliateRate
+	}
+	return &contract.ProductLineAdminView{
+		ProductLine:          line,
+		AffiliateRatePercent: resultRate,
+	}, nil
 }
 
 // GetHotCountries loads the ordered hot country ISO-3166 codes from site settings.

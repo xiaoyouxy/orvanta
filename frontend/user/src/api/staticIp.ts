@@ -1,5 +1,10 @@
 import { userApi } from './client'
 import type { ApiResponse } from './client'
+import { getAffiliateCode, getAffiliateVisitorKey } from '../utils/affiliate'
+import {
+    buildStaticIPBandwidthChangeOrderPayload,
+    buildStaticIPRenewOrderPayload,
+} from '../utils/staticIp'
 import type {
     CreateStaticIPRenewOrderPayload,
     StaticIPCapabilities,
@@ -191,9 +196,21 @@ export const staticIPAPI = {
         id: number,
         targetMbps: number,
     ): Promise<{ data: ApiResponse<StaticIPBandwidthChangeOrderData> }> =>
-        userApi.post(`/static-ips/${id}/change-bandwidth-orders`, { target_mbps: targetMbps }),
+        userApi.post(
+            `/static-ips/${id}/change-bandwidth-orders`,
+            buildStaticIPBandwidthChangeOrderPayload(targetMbps, {
+                code: getAffiliateCode(),
+                visitorKey: getAffiliateVisitorKey(),
+            }),
+        ),
     createRenewOrder: (
         payload: CreateStaticIPRenewOrderPayload,
     ): Promise<{ data: ApiResponse<StaticIPRenewOrderData> }> =>
-        userApi.post('/static-ips/renew-orders', payload),
+        userApi.post(
+            '/static-ips/renew-orders',
+            buildStaticIPRenewOrderPayload(payload, {
+                code: getAffiliateCode(),
+                visitorKey: getAffiliateVisitorKey(),
+            }),
+        ),
 }

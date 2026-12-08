@@ -39,12 +39,18 @@ type TimeoutCancelEnqueuer interface {
 	EnqueueOrderTimeoutCancel(payload queue.OrderTimeoutCancelPayload, delay time.Duration) error
 }
 
+// AffiliateSnapshotResolver 解析订单的推广归因快照（须在开启写事务前调用）。
+type AffiliateSnapshotResolver interface {
+	ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey, guestEmail string) (*uint, string, error)
+}
+
 // Adapter 将续费下单命令适配为标准本地订单 + 操作单写入与超时取消入队。
 type Adapter struct {
-	store          RenewOrderStore
-	expireReader   ExpireMinutesReader
-	defaultMinutes int
-	timeoutQueue   TimeoutCancelEnqueuer
+	store             RenewOrderStore
+	expireReader      ExpireMinutesReader
+	defaultMinutes    int
+	timeoutQueue      TimeoutCancelEnqueuer
+	affiliateResolver AffiliateSnapshotResolver
 }
 
 var _ staticipcontract.RenewOrderCreator = (*Adapter)(nil)
@@ -66,6 +72,16 @@ func New(store RenewOrderStore, expireReader ExpireMinutesReader, defaultMinutes
 		defaultMinutes: defaultMinutes,
 		timeoutQueue:   timeoutQueue,
 	}
+}
+
+// WithAffiliateResolver 绑定可选推广归因解析器；typed-nil 自动归一化为 nil。
+func (a *Adapter) WithAffiliateResolver(resolver AffiliateSnapshotResolver) *Adapter {
+	if isNilInterface(resolver) {
+		a.affiliateResolver = nil
+		return a
+	}
+	a.affiliateResolver = resolver
+	return a
 }
 
 func isNilInterface(v any) bool {
@@ -111,6 +127,24 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 		return nil, staticipcontract.ErrInvalidInput
 	}
 
+	var (
+		affiliateProfileID *uint
+		affiliateCode      string
+	)
+	if !cmd.SkipAffiliate && a.affiliateResolver != nil {
+		resolvedID, resolvedCode, resolveErr := a.affiliateResolver.ResolveOrderAffiliateSnapshot(
+			cmd.UserID,
+			strings.TrimSpace(cmd.AffiliateCode),
+			strings.TrimSpace(cmd.AffiliateVisitorKey),
+			"",
+		)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		affiliateProfileID = resolvedID
+		affiliateCode = resolvedCode
+	}
+
 	expireMinutes := a.resolvePaymentExpireMinutes()
 	now := time.Now().UTC()
 	expiresAt := now.Add(time.Duration(expireMinutes) * time.Minute)
@@ -122,17 +156,19 @@ func (a *Adapter) CreateRenewOrder(cmd staticipcontract.CreateRenewOrderCommand)
 	}
 
 	order := &orderdomain.Order{
-		OrderNo:        orderNo,
-		UserID:         cmd.UserID,
-		Status:         constants.OrderStatusPendingPayment,
-		Currency:       cmd.Currency,
-		OriginalAmount: cmd.TotalAmount,
-		TotalAmount:    cmd.TotalAmount,
-		ClientIP:       clientIP,
-		RiskIP:         riskIP,
-		ExpiresAt:      &expiresAt,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		OrderNo:            orderNo,
+		UserID:             cmd.UserID,
+		Status:             constants.OrderStatusPendingPayment,
+		Currency:           cmd.Currency,
+		OriginalAmount:     cmd.TotalAmount,
+		TotalAmount:        cmd.TotalAmount,
+		AffiliateProfileID: affiliateProfileID,
+		AffiliateCode:      affiliateCode,
+		ClientIP:           clientIP,
+		RiskIP:             riskIP,
+		ExpiresAt:          &expiresAt,
+		CreatedAt:          now,
+		UpdatedAt:          now,
 	}
 
 	item := &orderdomain.OrderItem{

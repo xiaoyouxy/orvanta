@@ -40,27 +40,37 @@ type ProductLineWithProduct struct {
 	Product ProductSnapshot
 }
 
+// ProductLineAdminView enriches a ProductLine with its paired dedicated product's affiliate commission rate.
+type ProductLineAdminView struct {
+	domain.ProductLine
+	AffiliateRatePercent *money.Amount `json:"affiliate_rate_percent"`
+}
+
 // CreateProductLineInput specifies fields for creating a static IP product line and its dedicated hidden product.
 type CreateProductLineInput struct {
-	Code               string       `json:"code"`
-	ProxyCategory      string       `json:"proxy_category"`
-	Name               jsonmap.JSON `json:"name"`
-	Description        jsonmap.JSON `json:"description"`
-	CapabilityContract jsonmap.JSON `json:"capability_contract"`
-	Status             string       `json:"status"`
-	SortOrder          int          `json:"sort_order"`
-	CategoryID         uint         `json:"category_id"`
+	Code                    string        `json:"code"`
+	ProxyCategory           string        `json:"proxy_category"`
+	Name                    jsonmap.JSON  `json:"name"`
+	Description             jsonmap.JSON  `json:"description"`
+	CapabilityContract      jsonmap.JSON  `json:"capability_contract"`
+	Status                  string        `json:"status"`
+	SortOrder               int           `json:"sort_order"`
+	CategoryID              uint          `json:"category_id"`
+	AffiliateRatePercent    *money.Amount `json:"-"`
+	AffiliateRatePercentSet bool          `json:"-"`
 }
 
 // UpdateProductLineInput specifies mutable fields for an existing static IP product line.
 type UpdateProductLineInput struct {
-	ID                 uint         `json:"id"`
-	ProxyCategory      *string      `json:"proxy_category,omitempty"`
-	Name               jsonmap.JSON `json:"name,omitempty"`
-	Description        jsonmap.JSON `json:"description,omitempty"`
-	CapabilityContract jsonmap.JSON `json:"capability_contract,omitempty"`
-	Status             *string      `json:"status,omitempty"`
-	SortOrder          *int         `json:"sort_order,omitempty"`
+	ID                      uint          `json:"id"`
+	ProxyCategory           *string       `json:"proxy_category,omitempty"`
+	Name                    jsonmap.JSON  `json:"name,omitempty"`
+	Description             jsonmap.JSON  `json:"description,omitempty"`
+	CapabilityContract      jsonmap.JSON  `json:"capability_contract,omitempty"`
+	Status                  *string       `json:"status,omitempty"`
+	SortOrder               *int          `json:"sort_order,omitempty"`
+	AffiliateRatePercent    *money.Amount `json:"-"`
+	AffiliateRatePercentSet bool          `json:"-"`
 }
 
 // SpecDisplay carries read-only localized specification metadata for admin static IP views.

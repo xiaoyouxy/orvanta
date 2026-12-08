@@ -181,7 +181,7 @@ func (c *Container) initIntegrationServices() {
 			c.SettingService,
 			c.Config.Order.PaymentExpireMinutes,
 			c.QueueClient,
-		),
+		).WithAffiliateResolver(c.AffiliateService),
 		ExpiryNotifier: staticipnotifier.New(staticipnotifier.Options{
 			Users:              c.UserStore,
 			TelegramIdentities: c.ExternalIdentityStore,

@@ -2,7 +2,9 @@ package staticipsupplyhttp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -12,17 +14,20 @@ import (
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 const offerSyncTimeout = 45 * time.Second
 
 // AdminService defines the narrow application contract consumed by admin static IP supply endpoints.
 type AdminService interface {
-	ListProductLines() ([]domain.ProductLine, error)
-	GetProductLine(id uint) (*domain.ProductLine, error)
-	CreateProductLine(input contract.CreateProductLineInput) (*domain.ProductLine, error)
-	UpdateProductLine(input contract.UpdateProductLineInput) (*domain.ProductLine, error)
+	ListProductLines() ([]contract.ProductLineAdminView, error)
+	GetProductLine(id uint) (*contract.ProductLineAdminView, error)
+	CreateProductLine(input contract.CreateProductLineInput) (*contract.ProductLineAdminView, error)
+	UpdateProductLine(input contract.UpdateProductLineInput) (*contract.ProductLineAdminView, error)
 	GetHotCountries() ([]string, error)
 	SaveHotCountries(countries []string) ([]string, error)
 	ListCatalogCountries() []contract.CatalogCountryOption
@@ -74,13 +79,70 @@ func (h *AdminHandler) GetProductLine(c *gin.Context) {
 	response.Success(c, line)
 }
 
+type createProductLineRequest struct {
+	Code                 string          `json:"code"`
+	ProxyCategory        string          `json:"proxy_category"`
+	Name                 jsonmap.JSON    `json:"name"`
+	Description          jsonmap.JSON    `json:"description"`
+	CapabilityContract   jsonmap.JSON    `json:"capability_contract"`
+	Status               string          `json:"status"`
+	SortOrder            int             `json:"sort_order"`
+	CategoryID           uint            `json:"category_id"`
+	AffiliateRatePercent json.RawMessage `json:"affiliate_rate_percent"`
+}
+
+type updateProductLineRequest struct {
+	ID                   uint            `json:"id"`
+	ProxyCategory        *string         `json:"proxy_category,omitempty"`
+	Name                 jsonmap.JSON    `json:"name,omitempty"`
+	Description          jsonmap.JSON    `json:"description,omitempty"`
+	CapabilityContract   jsonmap.JSON    `json:"capability_contract,omitempty"`
+	Status               *string         `json:"status,omitempty"`
+	SortOrder            *int            `json:"sort_order,omitempty"`
+	AffiliateRatePercent json.RawMessage `json:"affiliate_rate_percent"`
+}
+
+func parseOptionalRate(raw json.RawMessage) (*money.Amount, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	if strings.TrimSpace(string(raw)) == "null" {
+		return nil, true, nil
+	}
+	var parsed decimal.Decimal
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, false, fmt.Errorf("%w: invalid affiliate_rate_percent", contract.ErrInvalidInput)
+	}
+	if parsed.LessThan(decimal.Zero) || parsed.GreaterThan(decimal.NewFromInt(100)) {
+		return nil, false, fmt.Errorf("%w: affiliate_rate_percent must be between 0 and 100", contract.ErrInvalidInput)
+	}
+	amount := money.FromDecimal(parsed)
+	return &amount, true, nil
+}
+
 func (h *AdminHandler) CreateProductLine(c *gin.Context) {
-	var req contract.CreateProductLineInput
+	var req createProductLineRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		ginutil.RespondBindError(c, err)
 		return
 	}
-	line, err := h.service.CreateProductLine(req)
+	rate, rateSet, err := parseOptionalRate(req.AffiliateRatePercent)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_line_save_failed")
+		return
+	}
+	line, err := h.service.CreateProductLine(contract.CreateProductLineInput{
+		Code:                    req.Code,
+		ProxyCategory:           req.ProxyCategory,
+		Name:                    req.Name,
+		Description:             req.Description,
+		CapabilityContract:      req.CapabilityContract,
+		Status:                  req.Status,
+		SortOrder:               req.SortOrder,
+		CategoryID:              req.CategoryID,
+		AffiliateRatePercent:    rate,
+		AffiliateRatePercentSet: rateSet,
+	})
 	if err != nil {
 		respondSupplyError(c, err, "error.static_ip_line_save_failed")
 		return
@@ -89,20 +151,36 @@ func (h *AdminHandler) CreateProductLine(c *gin.Context) {
 }
 
 func (h *AdminHandler) UpdateProductLine(c *gin.Context) {
-	var req contract.UpdateProductLineInput
+	var req updateProductLineRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		ginutil.RespondBindError(c, err)
 		return
 	}
+	rate, rateSet, err := parseOptionalRate(req.AffiliateRatePercent)
+	if err != nil {
+		respondSupplyError(c, err, "error.static_ip_line_save_failed")
+		return
+	}
+	id := req.ID
 	if rawID := strings.TrimSpace(c.Param("id")); rawID != "" {
-		id, err := ginutil.ParseParamUint(c, "id")
+		parsedID, err := ginutil.ParseParamUint(c, "id")
 		if err != nil {
 			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
 			return
 		}
-		req.ID = id
+		id = parsedID
 	}
-	line, err := h.service.UpdateProductLine(req)
+	line, err := h.service.UpdateProductLine(contract.UpdateProductLineInput{
+		ID:                      id,
+		ProxyCategory:           req.ProxyCategory,
+		Name:                    req.Name,
+		Description:             req.Description,
+		CapabilityContract:      req.CapabilityContract,
+		Status:                  req.Status,
+		SortOrder:               req.SortOrder,
+		AffiliateRatePercent:    rate,
+		AffiliateRatePercentSet: rateSet,
+	})
 	if err != nil {
 		respondSupplyError(c, err, "error.static_ip_line_save_failed")
 		return

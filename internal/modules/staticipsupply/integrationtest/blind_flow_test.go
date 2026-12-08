@@ -1168,9 +1168,9 @@ func TestHeterogeneousSecondProviderBlindFlow(t *testing.T) {
 	}
 
 	var (
-		resSharedLine  *staticipsupplydomain.ProductLine
-		dcIPDeepLine   *staticipsupplydomain.ProductLine
-		dcHeteroLine   *staticipsupplydomain.ProductLine
+		resSharedLine  *staticipsupplycontract.ProductLineAdminView
+		dcIPDeepLine   *staticipsupplycontract.ProductLineAdminView
+		dcHeteroLine   *staticipsupplycontract.ProductLineAdminView
 		skuRes30       *productdomain.ProductSKU
 		skuRes180      *productdomain.ProductSKU
 		skuDCIPDeep30  *productdomain.ProductSKU

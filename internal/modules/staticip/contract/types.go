@@ -189,10 +189,13 @@ type ImportResult struct {
 
 // CreateRenewOrderInput 是会员发起单个或同连接批量续费下单的请求参数。
 type CreateRenewOrderInput struct {
-	UserID      uint
-	InstanceIDs []uint
-	RenewPlanID uint
-	ClientIP    string
+	UserID              uint
+	InstanceIDs         []uint
+	RenewPlanID         uint
+	ClientIP            string
+	AffiliateCode       string
+	AffiliateVisitorKey string
+	SkipAffiliate       bool
 }
 
 // CreateRenewOrderCommand 是经应用层校验与计价后的续费/升配操作订单落库命令。
@@ -214,6 +217,9 @@ type CreateRenewOrderCommand struct {
 	TotalAmount         money.Amount
 	Currency            string
 	ClientIP            string
+	AffiliateCode       string
+	AffiliateVisitorKey string
+	SkipAffiliate       bool
 	TitleJSON           jsonmap.JSON
 	SKUSnapshotJSON     jsonmap.JSON
 	ResultMeta          jsonmap.JSON
@@ -221,10 +227,13 @@ type CreateRenewOrderCommand struct {
 
 // CreateBandwidthChangeOrderInput 是会员发起单条静态 IP 升配带宽下单的请求参数。
 type CreateBandwidthChangeOrderInput struct {
-	UserID     uint
-	InstanceID uint
-	TargetMbps int
-	ClientIP   string
+	UserID              uint
+	InstanceID          uint
+	TargetMbps          int
+	ClientIP            string
+	AffiliateCode       string
+	AffiliateVisitorKey string
+	SkipAffiliate       bool
 }
 
 // BandwidthChangeOrderView 是创建静态 IP 升配带宽订单接口的响应视图。

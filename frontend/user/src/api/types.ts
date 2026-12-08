@@ -622,6 +622,8 @@ export interface StaticIPListParams {
 export interface CreateStaticIPRenewOrderPayload {
     instance_ids: number[]
     renew_plan_id: number
+    affiliate_code?: string
+    affiliate_visitor_key?: string
 }
 
 export interface StaticIPRenewOrderData {

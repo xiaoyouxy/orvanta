@@ -1145,3 +1145,68 @@ test('formatDurationDiscountBadge formats localized duration discounts and rejec
     'SAVE 15%',
   )
 })
+
+test('static IP renew and bandwidth-change order payloads attach affiliate attribution fields', async () => {
+  const {
+    buildStaticIPBandwidthChangeOrderPayload,
+    buildStaticIPRenewOrderPayload,
+  } = await import('../src/utils/staticIp.ts')
+
+  assert.deepEqual(
+    buildStaticIPRenewOrderPayload(
+      { instance_ids: [11, 12], renew_plan_id: 5 },
+      { code: 'AFF2026', visitorKey: 'vk_abc123' },
+    ),
+    {
+      instance_ids: [11, 12],
+      renew_plan_id: 5,
+      affiliate_code: 'AFF2026',
+      affiliate_visitor_key: 'vk_abc123',
+    },
+  )
+
+  assert.deepEqual(
+    buildStaticIPRenewOrderPayload(
+      { instance_ids: [11], renew_plan_id: 5 },
+      { code: '', visitorKey: '' },
+    ),
+    {
+      instance_ids: [11],
+      renew_plan_id: 5,
+      affiliate_code: undefined,
+      affiliate_visitor_key: undefined,
+    },
+  )
+
+  assert.deepEqual(
+    buildStaticIPBandwidthChangeOrderPayload(20, { code: 'AFF2026', visitorKey: 'vk_abc123' }),
+    {
+      target_mbps: 20,
+      affiliate_code: 'AFF2026',
+      affiliate_visitor_key: 'vk_abc123',
+    },
+  )
+
+  assert.deepEqual(
+    buildStaticIPBandwidthChangeOrderPayload(20, { code: '', visitorKey: '' }),
+    {
+      target_mbps: 20,
+      affiliate_code: undefined,
+      affiliate_visitor_key: undefined,
+    },
+  )
+
+  const apiSrc = readFileSync(resolve(__dirname, '../src/api/staticIp.ts'), 'utf8')
+  assert.ok(
+    apiSrc.includes("from '../utils/affiliate'"),
+    'staticIp API must import affiliate helpers from ../utils/affiliate',
+  )
+  assert.ok(
+    apiSrc.includes('buildStaticIPBandwidthChangeOrderPayload') && apiSrc.includes('buildStaticIPRenewOrderPayload'),
+    'staticIp API must build renew and bandwidth-change payloads with affiliate attribution',
+  )
+  assert.ok(
+    apiSrc.includes('getAffiliateCode()') && apiSrc.includes('getAffiliateVisitorKey()'),
+    'staticIp API must read affiliate_code and affiliate_visitor_key on order creation',
+  )
+})

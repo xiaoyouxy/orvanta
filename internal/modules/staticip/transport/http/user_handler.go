@@ -5,10 +5,12 @@ import (
 	"errors"
 	"strings"
 
+	reseller "github.com/dujiao-next/internal/modules/reseller/contract"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/platform/http/ginutil"
 	"github.com/dujiao-next/internal/platform/http/response"
+	"github.com/dujiao-next/internal/shared/affiliatekey"
 	"github.com/gin-gonic/gin"
 )
 
@@ -165,8 +167,10 @@ func (h *UserHandler) ResetMyInstancePassword(c *gin.Context) {
 
 // CreateRenewOrderRequest 会员发起单个或同连接批量静态 IP 续费下单请求体。
 type CreateRenewOrderRequest struct {
-	InstanceIDs []uint `json:"instance_ids" binding:"required,min=1"`
-	RenewPlanID uint   `json:"renew_plan_id" binding:"required"`
+	InstanceIDs         []uint `json:"instance_ids" binding:"required,min=1"`
+	RenewPlanID         uint   `json:"renew_plan_id" binding:"required"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 // CreateRenewOrder 为当前注册会员创建静态 IP 续费订单。
@@ -181,10 +185,13 @@ func (h *UserHandler) CreateRenewOrder(c *gin.Context) {
 		return
 	}
 	view, err := h.service.CreateRenewOrder(c.Request.Context(), staticipcontract.CreateRenewOrderInput{
-		UserID:      userID,
-		InstanceIDs: req.InstanceIDs,
-		RenewPlanID: req.RenewPlanID,
-		ClientIP:    c.ClientIP(),
+		UserID:              userID,
+		InstanceIDs:         req.InstanceIDs,
+		RenewPlanID:         req.RenewPlanID,
+		ClientIP:            c.ClientIP(),
+		AffiliateCode:       req.AffiliateCode,
+		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
+		SkipAffiliate:       reseller.TenantOrMain(c.Request.Context()).IsReseller(),
 	})
 	if err != nil {
 		respondUserStaticIPError(c, err, "error.static_ip_renew_order_create_failed")
@@ -194,7 +201,9 @@ func (h *UserHandler) CreateRenewOrder(c *gin.Context) {
 }
 
 type ChangeBandwidthRequest struct {
-	TargetMbps int `json:"target_mbps" binding:"required,gt=0"`
+	TargetMbps          int    `json:"target_mbps" binding:"required,gt=0"`
+	AffiliateCode       string `json:"affiliate_code"`
+	AffiliateVisitorKey string `json:"affiliate_visitor_key"`
 }
 
 func (h *UserHandler) QuoteMyInstanceBandwidthChange(c *gin.Context) {
@@ -236,10 +245,13 @@ func (h *UserHandler) CreateMyInstanceBandwidthChangeOrder(c *gin.Context) {
 		return
 	}
 	view, err := h.service.CreateBandwidthChangeOrder(c.Request.Context(), staticipcontract.CreateBandwidthChangeOrderInput{
-		UserID:     userID,
-		InstanceID: id,
-		TargetMbps: req.TargetMbps,
-		ClientIP:   c.ClientIP(),
+		UserID:              userID,
+		InstanceID:          id,
+		TargetMbps:          req.TargetMbps,
+		ClientIP:            c.ClientIP(),
+		AffiliateCode:       req.AffiliateCode,
+		AffiliateVisitorKey: affiliatekey.SanitizePublicVisitorKey(req.AffiliateVisitorKey),
+		SkipAffiliate:       reseller.TenantOrMain(c.Request.Context()).IsReseller(),
 	})
 	if err != nil {
 		respondUserStaticIPError(c, err, "error.static_ip_bandwidth_order_create_failed")

@@ -1,4 +1,5 @@
 import type {
+    CreateStaticIPRenewOrderPayload,
     StaticIPCapabilities,
     StaticIPDeliveryItem,
     StaticIPInstanceData,
@@ -1486,5 +1487,38 @@ export function createStaticIPPostPaymentPoller(options: {
         stop,
         getAttempts: () => attempts,
         isRunning: () => running,
+    }
+}
+
+export interface StaticIPAffiliateAttributionInput {
+    code?: string
+    visitorKey?: string
+}
+
+export interface StaticIPBandwidthChangeOrderPayload {
+    target_mbps: number
+    affiliate_code?: string
+    affiliate_visitor_key?: string
+}
+
+export function buildStaticIPRenewOrderPayload(
+    payload: CreateStaticIPRenewOrderPayload,
+    attribution: StaticIPAffiliateAttributionInput,
+): CreateStaticIPRenewOrderPayload {
+    return {
+        ...payload,
+        affiliate_code: payload.affiliate_code || attribution.code || undefined,
+        affiliate_visitor_key: payload.affiliate_visitor_key || attribution.visitorKey || undefined,
+    }
+}
+
+export function buildStaticIPBandwidthChangeOrderPayload(
+    targetMbps: number,
+    attribution: StaticIPAffiliateAttributionInput,
+): StaticIPBandwidthChangeOrderPayload {
+    return {
+        target_mbps: targetMbps,
+        affiliate_code: attribution.code || undefined,
+        affiliate_visitor_key: attribution.visitorKey || undefined,
     }
 }

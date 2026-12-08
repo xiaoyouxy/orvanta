@@ -13,6 +13,7 @@ import (
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
 	"gorm.io/gorm"
 )
 
@@ -48,6 +49,87 @@ func (s *Store) ListProductLines() ([]domain.ProductLine, error) {
 		return nil, err
 	}
 	return lines, nil
+}
+
+type productLineAdminRow struct {
+	ID                   uint          `gorm:"column:id"`
+	Code                 string        `gorm:"column:code"`
+	LocalProductID       uint          `gorm:"column:local_product_id"`
+	ProxyCategory        string        `gorm:"column:proxy_category"`
+	NameJSON             jsonmap.JSON  `gorm:"column:name_json;type:json"`
+	DescriptionJSON      jsonmap.JSON  `gorm:"column:description_json;type:json"`
+	CapabilityContract   jsonmap.JSON  `gorm:"column:capability_contract;type:json"`
+	Status               string        `gorm:"column:status"`
+	SortOrder            int           `gorm:"column:sort_order"`
+	CreatedAt            time.Time     `gorm:"column:created_at"`
+	UpdatedAt            time.Time     `gorm:"column:updated_at"`
+	AffiliateRatePercent *money.Amount `gorm:"column:affiliate_rate_percent"`
+}
+
+func (r productLineAdminRow) toView() contract.ProductLineAdminView {
+	return contract.ProductLineAdminView{
+		ProductLine: domain.ProductLine{
+			ID:                 r.ID,
+			Code:               r.Code,
+			LocalProductID:     r.LocalProductID,
+			ProxyCategory:      r.ProxyCategory,
+			NameJSON:           r.NameJSON,
+			DescriptionJSON:    r.DescriptionJSON,
+			CapabilityContract: r.CapabilityContract,
+			Status:             r.Status,
+			SortOrder:          r.SortOrder,
+			CreatedAt:          r.CreatedAt,
+			UpdatedAt:          r.UpdatedAt,
+		},
+		AffiliateRatePercent: r.AffiliateRatePercent,
+	}
+}
+
+func (s *Store) ListProductLineAdminViews() ([]contract.ProductLineAdminView, error) {
+	var rows []productLineAdminRow
+	err := s.db.Table("static_ip_product_lines AS l").
+		Select(
+			"l.id, l.code, l.local_product_id, l.proxy_category, l.name_json, l.description_json, " +
+				"l.capability_contract, l.status, l.sort_order, l.created_at, l.updated_at, " +
+				"p.affiliate_rate_percent",
+		).
+		Joins("LEFT JOIN products AS p ON p.id = l.local_product_id AND p.deleted_at IS NULL").
+		Where("l.deleted_at IS NULL").
+		Order("l.sort_order ASC, l.id ASC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]contract.ProductLineAdminView, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.toView())
+	}
+	return out, nil
+}
+
+func (s *Store) GetProductLineAdminViewByID(id uint) (*contract.ProductLineAdminView, error) {
+	if id == 0 {
+		return nil, nil
+	}
+	var rows []productLineAdminRow
+	err := s.db.Table("static_ip_product_lines AS l").
+		Select(
+			"l.id, l.code, l.local_product_id, l.proxy_category, l.name_json, l.description_json, "+
+				"l.capability_contract, l.status, l.sort_order, l.created_at, l.updated_at, "+
+				"p.affiliate_rate_percent",
+		).
+		Joins("LEFT JOIN products AS p ON p.id = l.local_product_id AND p.deleted_at IS NULL").
+		Where("l.deleted_at IS NULL AND l.id = ?", id).
+		Limit(1).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	view := rows[0].toView()
+	return &view, nil
 }
 
 type activeLineProductRow struct {

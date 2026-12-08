@@ -7,6 +7,7 @@ import (
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
 	"github.com/dujiao-next/internal/upstream"
 )
 
@@ -15,15 +16,17 @@ type Repository interface {
 	WithinTransaction(fn func(tx Repository) error) error
 
 	ListProductLines() ([]domain.ProductLine, error)
+	ListProductLineAdminViews() ([]ProductLineAdminView, error)
 	ListActiveLinesWithProducts() ([]ProductLineWithProduct, error)
 	GetProductLineByID(id uint) (*domain.ProductLine, error)
+	GetProductLineAdminViewByID(id uint) (*ProductLineAdminView, error)
 	GetProductLineByCode(code string) (*domain.ProductLine, error)
 	GetProductLineByLocalProductID(localProductID uint) (*domain.ProductLine, error)
 	CreateProductLine(line *domain.ProductLine) error
 	UpdateProductLine(line *domain.ProductLine) error
 
 	CreateDedicatedProduct(product *productdomain.Product) error
-	UpdateDedicatedProduct(productID uint, title, description jsonmap.JSON, isActive bool) error
+	UpdateDedicatedProduct(productID uint, title, description jsonmap.JSON, isActive bool, updateAffiliateRate bool, affiliateRatePercent *money.Amount) error
 	GetSKUByID(skuID uint) (*productdomain.ProductSKU, error)
 	GetSKUByProductAndCode(productID uint, skuCode string) (*productdomain.ProductSKU, error)
 	ListActiveSKUsByProductIDs(productIDs []uint) ([]productdomain.ProductSKU, error)

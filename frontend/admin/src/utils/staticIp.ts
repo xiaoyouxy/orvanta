@@ -1474,3 +1474,38 @@ export const buildStaticIPsRouteLocation = (
   }
   return { path: '/static-ips', query }
 }
+
+export type StaticIPAffiliateMode = 'inherit' | 'disabled' | 'custom'
+
+export type StaticIPAffiliateRatePayloadResult =
+  | { ok: true; value: number | null }
+  | { ok: false }
+
+export const parseStaticIPAffiliateRate = (raw: string | number | null | undefined): number | null => {
+  if (raw === null || raw === undefined) return null
+  const trimmed = String(raw).trim()
+  if (trimmed === '') return null
+  const value = Number(trimmed)
+  if (!Number.isFinite(value) || value < 0) return null
+  return value
+}
+
+export const resolveStaticIPAffiliateMode = (raw: string | number | null | undefined): StaticIPAffiliateMode => {
+  const rate = parseStaticIPAffiliateRate(raw)
+  if (rate === null) return 'inherit'
+  return rate === 0 ? 'disabled' : 'custom'
+}
+
+export const resolveStaticIPAffiliateRatePayload = (
+  mode: StaticIPAffiliateMode,
+  rawRate: string | number | null | undefined,
+): StaticIPAffiliateRatePayloadResult => {
+  if (mode === 'inherit') return { ok: true, value: null }
+  if (mode === 'disabled') return { ok: true, value: 0 }
+  if (rawRate === null || rawRate === undefined) return { ok: false }
+  const trimmed = String(rawRate).trim()
+  if (trimmed === '') return { ok: false }
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) return { ok: false }
+  return { ok: true, value: parsed }
+}

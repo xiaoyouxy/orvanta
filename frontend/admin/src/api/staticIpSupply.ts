@@ -8,6 +8,7 @@ export interface StaticIPProductLine {
   name: Record<string, string>
   description?: Record<string, string>
   capability_contract: Record<string, unknown>
+  affiliate_rate_percent?: string | number | null
   status: string
   sort_order: number
   created_at: string
@@ -20,6 +21,7 @@ export interface CreateStaticIPProductLinePayload {
   name: Record<string, string>
   description?: Record<string, string>
   capability_contract?: Record<string, unknown>
+  affiliate_rate_percent?: number | null
   status?: string
   sort_order?: number
 }
@@ -29,6 +31,7 @@ export interface UpdateStaticIPProductLinePayload {
   name?: Record<string, string>
   description?: Record<string, string>
   capability_contract?: Record<string, unknown>
+  affiliate_rate_percent?: number | null
   status?: string
   sort_order?: number
 }

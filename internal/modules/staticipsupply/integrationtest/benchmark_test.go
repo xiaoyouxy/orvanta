@@ -84,7 +84,7 @@ func seedCatalog560SKUs(tb testing.TB) (*supplyTestFixture, *queryCounterLogger)
 		"IN": {"BOM", "DEL", "RANDOM", "BLR", "MAA"},
 	}
 	durations := []int{30, 60, 180, 360}
-	lines := []*staticipsupplydomain.ProductLine{lineRes, lineDC}
+	lines := []*staticipsupplycontract.ProductLineAdminView{lineRes, lineDC}
 
 	skus := make([]productdomain.ProductSKU, 0, 560)
 	for _, line := range lines {

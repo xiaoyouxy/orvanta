@@ -9,6 +9,7 @@ import (
 	productdomain "github.com/dujiao-next/internal/modules/catalog/product/domain"
 	"github.com/dujiao-next/internal/modules/staticipsupply/contract"
 	"github.com/dujiao-next/internal/shared/jsonmap"
+	"github.com/dujiao-next/internal/shared/money"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -79,7 +80,13 @@ func (s *Store) ensureDedicatedCategoryID() (uint, error) {
 	return cat.ID, nil
 }
 
-func (s *Store) UpdateDedicatedProduct(productID uint, title, description jsonmap.JSON, isActive bool) error {
+func (s *Store) UpdateDedicatedProduct(
+	productID uint,
+	title, description jsonmap.JSON,
+	isActive bool,
+	updateAffiliateRate bool,
+	affiliateRatePercent *money.Amount,
+) error {
 	if productID == 0 {
 		return contract.ErrInvalidInput
 	}
@@ -92,6 +99,13 @@ func (s *Store) UpdateDedicatedProduct(productID uint, title, description jsonma
 	}
 	if description != nil {
 		updates["description_json"] = description
+	}
+	if updateAffiliateRate {
+		if affiliateRatePercent == nil {
+			updates["affiliate_rate_percent"] = nil
+		} else {
+			updates["affiliate_rate_percent"] = money.FromDecimal(affiliateRatePercent.Decimal)
+		}
 	}
 	return s.db.Model(&productdomain.Product{}).
 		Where("id = ? AND deleted_at IS NULL", productID).
