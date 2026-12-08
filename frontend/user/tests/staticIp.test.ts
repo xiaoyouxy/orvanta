@@ -12,16 +12,20 @@ import {
   calculateRenewTotalAmount,
   countUnicodeRunes,
   escapeCSVCell,
+  evaluateStaticIPPostPaymentPoll,
   formatBatchProxyText,
   formatExpiryCountdown,
   formatProxyString,
   formatStaticIPHostPort,
   formatStaticIPRegion,
   formatStaticIPsCSV,
+  getStaticIPSourceType,
   getStaticIPStatusVariant,
   getSupportedOperations,
   hasStaticIPCredentials,
   isInstanceRenewable,
+  isManualRenewalAwaitingFulfillment,
+  isManualStaticIP,
   isProxyFormatProtocolMismatch,
   isStaticIPFulfillment,
   isStaticIPFulfillmentContext,
@@ -33,6 +37,12 @@ import {
   parseStaticIPDelivery,
   resolveBatchRenewEligibility,
   resolveInstanceProxyFormat,
+  resolveSingleRenewPlans,
+  resolveStaticIPPendingOperationState,
+  resolveStaticIPPostPaymentTimeoutState,
+  resolveStaticIPRenewCutoffHours,
+  resolveStaticIPRenewDisabledReason,
+  selectBatchRenewableGroup,
 } from '../src/utils/staticIp.ts'
 import type { StaticIPCapabilities, StaticIPInstanceData, StaticIPRenewPlanData } from '../src/api/types.ts'
 
@@ -1209,4 +1219,372 @@ test('static IP renew and bandwidth-change order payloads attach affiliate attri
     apiSrc.includes('getAffiliateCode()') && apiSrc.includes('getAffiliateVisitorKey()'),
     'staticIp API must read affiliate_code and affiliate_visitor_key on order creation',
   )
+})
+
+test('manual static IP source and pending operation helpers distinguish pending vs paid states', () => {
+  const manualPaid = makeInstance({
+    id: 101,
+    source_type: 'manual',
+    connection_id: 0,
+    manual_template_id: 10,
+    pending_operation_id: 501,
+    pending_operation_status: 'paid',
+    pending_operation_order_no: 'DJ-MAN-PAID-1',
+  })
+  const manualPending = makeInstance({
+    id: 102,
+    source_type: 'manual',
+    connection_id: 0,
+    manual_template_id: 10,
+    pending_operation_id: 502,
+    pending_operation_status: 'pending',
+    pending_operation_order_no: 'DJ-MAN-PEND-2',
+  })
+  const manualCleared = makeInstance({
+    id: 103,
+    source_type: 'manual',
+    connection_id: 0,
+    pending_operation_id: 0,
+    pending_operation_status: 'paid',
+  })
+  const upstreamPaid = makeInstance({
+    id: 104,
+    source_type: 'upstream',
+    connection_id: 7,
+    pending_operation_id: 503,
+    pending_operation_status: 'paid',
+    pending_operation_order_no: 'DJ-UP-PAID-3',
+  })
+
+  assert.equal(getStaticIPSourceType(manualPaid), 'manual')
+  assert.equal(isManualStaticIP(manualPaid), true)
+  assert.equal(getStaticIPSourceType(upstreamPaid), 'upstream')
+  assert.equal(isManualStaticIP(upstreamPaid), false)
+  assert.equal(isManualStaticIP(makeInstance()), false)
+
+  assert.equal(resolveStaticIPPendingOperationState(manualPaid), 'awaiting_manual_fulfillment')
+  assert.equal(isManualRenewalAwaitingFulfillment(manualPaid), true)
+  assert.equal(isManualRenewalAwaitingFulfillment({ source_type: 'manual', pending_operation_status: 'paid' }), true)
+  assert.equal(isManualRenewalAwaitingFulfillment(manualPending), false)
+  assert.equal(resolveStaticIPPendingOperationState(manualPending), 'pending_payment')
+  assert.equal(resolveStaticIPPendingOperationState(manualCleared), 'none')
+  assert.equal(isManualRenewalAwaitingFulfillment(manualCleared), false)
+  assert.equal(resolveStaticIPPendingOperationState(upstreamPaid), 'processing')
+  assert.equal(isManualRenewalAwaitingFulfillment(upstreamPaid), false)
+
+  assert.equal(isInstanceRenewable(manualPaid), false)
+  assert.equal(isInstanceRenewable(manualPending), false)
+})
+
+test('resolveBatchRenewEligibility enforces manual vs upstream isolation, custom plan exclusion, template match, and currency match', () => {
+  const manualCaps = makeCapabilities({
+    supports_catalog_sync: false,
+    supports_renew: true,
+    supports_expired_renew: false,
+    supports_change_password: false,
+    supports_change_bandwidth: false,
+    renew_cutoff_minutes: 720,
+  })
+  const plan30 = makePlan(11, { provider_plan_id: 'tpl-1-11', duration_days: 30, price_amount: '15.00', currency: 'USD', sort_order: 1 })
+  const plan90 = makePlan(12, { provider_plan_id: 'tpl-1-12', duration_days: 90, price_amount: '40.00', currency: 'USD', sort_order: 2 })
+
+  const m1 = makeInstance({
+    id: 201,
+    source_type: 'manual',
+    connection_id: 0,
+    manual_template_id: 1,
+    has_custom_renew_plans: false,
+    capabilities: manualCaps,
+    renew_plans: [plan30, plan90],
+  })
+  const m2 = makeInstance({
+    id: 202,
+    source_type: 'manual',
+    connection_id: 0,
+    manual_template_id: 1,
+    has_custom_renew_plans: false,
+    capabilities: manualCaps,
+    renew_plans: [plan90, plan30],
+  })
+  const mDiffTemplate = makeInstance({
+    id: 203,
+    source_type: 'manual',
+    connection_id: 0,
+    manual_template_id: 2,
+    has_custom_renew_plans: false,
+    capabilities: manualCaps,
+    renew_plans: [plan30],
+  })
+  const mNoTemplate = makeInstance({
+    id: 204,
+    source_type: 'manual',
+    connection_id: 0,
+    manual_template_id: 0,
+    has_custom_renew_plans: false,
+    capabilities: manualCaps,
+    renew_plans: [plan30],
+  })
+  const mCustom = makeInstance({
+    id: 205,
+    source_type: 'manual',
+    connection_id: 0,
+    manual_template_id: 1,
+    has_custom_renew_plans: true,
+    capabilities: manualCaps,
+    renew_plans: [makePlan(99, { provider_plan_id: 'custom-99', price_amount: '12.00', currency: 'USD' })],
+  })
+  const mDiffCurrency = makeInstance({
+    id: 206,
+    source_type: 'manual',
+    connection_id: 0,
+    manual_template_id: 1,
+    has_custom_renew_plans: false,
+    capabilities: manualCaps,
+    renew_plans: [makePlan(11, { provider_plan_id: 'tpl-1-11', duration_days: 30, price_amount: '15.00', currency: 'CNY' })],
+  })
+  const upstreamSameConn0 = makeInstance({
+    id: 207,
+    source_type: 'upstream',
+    connection_id: 0,
+    renew_plans: [plan30],
+  })
+
+  const validManualBatch = resolveBatchRenewEligibility([m1, m2])
+  assert.equal(validManualBatch.eligible, true)
+  assert.equal(validManualBatch.sourceType, 'manual')
+  assert.equal(validManualBatch.manualTemplateId, 1)
+  assert.deepEqual(validManualBatch.commonPlans.map((p) => p.id), [11, 12])
+
+  const mixedSource = resolveBatchRenewEligibility([m1, upstreamSameConn0])
+  assert.equal(mixedSource.eligible, false)
+  assert.equal(mixedSource.reason, 'mixed_source')
+
+  const customBatch = resolveBatchRenewEligibility([m1, mCustom])
+  assert.equal(customBatch.eligible, false)
+  assert.equal(customBatch.reason, 'manual_custom_plans')
+
+  const customSingleInBatch = resolveBatchRenewEligibility([mCustom])
+  assert.equal(customSingleInBatch.eligible, false)
+  assert.equal(customSingleInBatch.reason, 'manual_custom_plans')
+  assert.deepEqual(resolveSingleRenewPlans(mCustom).map((p) => p.id), [99])
+
+  const diffTpl = resolveBatchRenewEligibility([m1, mDiffTemplate])
+  assert.equal(diffTpl.eligible, false)
+  assert.equal(diffTpl.reason, 'mixed_manual_template')
+
+  const noTpl = resolveBatchRenewEligibility([mNoTemplate])
+  assert.equal(noTpl.eligible, false)
+  assert.equal(noTpl.reason, 'mixed_manual_template')
+
+  const diffCurrency = resolveBatchRenewEligibility([m1, mDiffCurrency])
+  assert.equal(diffCurrency.eligible, false)
+  assert.equal(diffCurrency.reason, 'no_common_plan')
+
+  const pendingBlocked = resolveBatchRenewEligibility([
+    m1,
+    { ...m2, pending_operation_id: 88, pending_operation_status: 'paid' },
+  ])
+  assert.equal(pendingBlocked.eligible, false)
+  assert.equal(pendingBlocked.reason, 'not_renewable')
+
+  assert.deepEqual(
+    selectBatchRenewableGroup([mCustom, m1, mDiffTemplate, m2, upstreamSameConn0]),
+    [201, 202],
+  )
+  assert.deepEqual(
+    selectBatchRenewableGroup([m1, m2, mDiffTemplate], [mDiffTemplate]),
+    [203],
+  )
+})
+
+test('resolveStaticIPRenewDisabledReason and post-payment poll evaluation cover manual cutoff, expiry, and paid awaiting fulfillment', () => {
+  const nowMs = Date.parse('2026-05-10T12:00:00Z')
+  const manualCaps = makeCapabilities({
+    supports_catalog_sync: false,
+    supports_renew: true,
+    supports_expired_renew: false,
+    renew_cutoff_minutes: 720,
+  })
+
+  assert.equal(resolveStaticIPRenewCutoffHours({ capabilities: manualCaps }), 12)
+  assert.equal(resolveStaticIPRenewCutoffHours({ capabilities: { renew_cutoff_minutes: 0 } }), 0)
+
+  assert.equal(
+    resolveStaticIPRenewDisabledReason(
+      makeInstance({
+        source_type: 'manual',
+        status: 'expiring_soon',
+        expire_at: '2026-05-10T20:00:00Z',
+        renew_cutoff_at: '2026-05-10T08:00:00Z',
+        can_renew: false,
+        capabilities: manualCaps,
+      }),
+      nowMs,
+    ),
+    'renew_cutoff_passed',
+  )
+
+  assert.equal(
+    resolveStaticIPRenewDisabledReason(
+      makeInstance({
+        source_type: 'manual',
+        status: 'expired',
+        expire_at: '2026-05-09T12:00:00Z',
+        renew_cutoff_at: '2026-05-09T00:00:00Z',
+        can_renew: false,
+        capabilities: manualCaps,
+      }),
+      nowMs,
+    ),
+    'instance_expired',
+  )
+
+  assert.equal(
+    resolveStaticIPRenewDisabledReason(
+      makeInstance({
+        source_type: 'manual',
+        status: 'active',
+        expire_at: '2026-06-10T12:00:00Z',
+        renew_cutoff_at: '2026-06-10T00:00:00Z',
+        can_renew: false,
+        renew_plans: [],
+        capabilities: manualCaps,
+      }),
+      nowMs,
+    ),
+    'renew_disabled',
+  )
+
+  assert.equal(
+    resolveStaticIPRenewDisabledReason(
+      makeInstance({
+        source_type: 'manual',
+        status: 'active',
+        expire_at: '2026-06-10T12:00:00Z',
+        renew_cutoff_at: '2026-06-10T00:00:00Z',
+        pending_operation_id: 91,
+        pending_operation_status: 'paid',
+        capabilities: manualCaps,
+      }),
+      nowMs,
+    ),
+    'operation_manual_processing',
+  )
+
+  assert.equal(
+    resolveStaticIPRenewDisabledReason(
+      makeInstance({
+        source_type: 'manual',
+        status: 'active',
+        expire_at: '2026-06-10T12:00:00Z',
+        renew_cutoff_at: '2026-06-10T00:00:00Z',
+        pending_operation_id: 92,
+        pending_operation_status: 'pending',
+        capabilities: manualCaps,
+      }),
+      nowMs,
+    ),
+    'operation_pending_payment',
+  )
+
+  const manualPaidList = [
+    makeInstance({
+      id: 301,
+      source_type: 'manual',
+      pending_operation_id: 91,
+      pending_operation_status: 'paid',
+      pending_operation_order_no: 'DJ-MAN-001',
+    }),
+  ]
+  assert.deepEqual(evaluateStaticIPPostPaymentPoll(manualPaidList, 'DJ-MAN-001'), {
+    settled: true,
+    nextState: 'manual_awaiting_fulfillment',
+  })
+  assert.equal(resolveStaticIPPostPaymentTimeoutState(manualPaidList, 'DJ-MAN-001'), 'manual_awaiting_fulfillment')
+
+  const manualStillPendingList = [
+    makeInstance({
+      id: 301,
+      source_type: 'manual',
+      pending_operation_id: 91,
+      pending_operation_status: 'pending',
+      pending_operation_order_no: 'DJ-MAN-001',
+    }),
+  ]
+  assert.deepEqual(evaluateStaticIPPostPaymentPoll(manualStillPendingList, 'DJ-MAN-001'), {
+    settled: false,
+    nextState: 'syncing',
+  })
+  assert.equal(resolveStaticIPPostPaymentTimeoutState(manualStillPendingList, 'DJ-MAN-001'), null)
+
+  const upstreamDoneWithOtherManualPaid = [
+    makeInstance({ id: 302, source_type: 'upstream', pending_operation_id: 0 }),
+    makeInstance({
+      id: 301,
+      source_type: 'manual',
+      pending_operation_id: 91,
+      pending_operation_status: 'paid',
+      pending_operation_order_no: 'DJ-MAN-OTHER',
+    }),
+  ]
+  assert.deepEqual(evaluateStaticIPPostPaymentPoll(upstreamDoneWithOtherManualPaid, 'DJ-UP-999'), {
+    settled: true,
+    nextState: 'synced',
+  })
+})
+
+test('parseStaticIPDelivery handles manual pool-assigned and manual renewal payloads with minimal optional fields', () => {
+  const poolDelivery = parseStaticIPDelivery({
+    delivery_data: {
+      schema: 'static_ip_v1',
+      action: 'purchase',
+      source_type: 'manual',
+      note: 'Pool batch assigned',
+      items: [
+        {
+          external_instance_id: 'manual-uuid-1',
+          host: '198.51.100.77',
+          port: '1080',
+          username: 'u_man',
+          password: 'p_man',
+          protocol: 'socks5',
+          status: 'active',
+          mbps: 0,
+          country_name: '',
+          city_name: '',
+          expire_at: '2026-07-01T00:00:00Z',
+        },
+      ],
+    },
+  })
+  assert.ok(poolDelivery)
+  assert.equal(poolDelivery.action, 'purchase')
+  assert.equal(poolDelivery.sourceType, 'manual')
+  assert.equal(poolDelivery.note, 'Pool batch assigned')
+  assert.equal(poolDelivery.items.length, 1)
+  assert.equal(poolDelivery.items[0]?.mbps, 0)
+  assert.equal(formatStaticIPRegion(poolDelivery.items[0]!), '-')
+  assert.equal(formatProxyString(poolDelivery.items[0]!, 'colon'), '198.51.100.77:1080:u_man:p_man')
+
+  const manualRenewDelivery = parseStaticIPDelivery({
+    delivery_data: {
+      schema: 'static_ip_v1',
+      action: 'renew',
+      source_type: 'manual',
+      items: [
+        {
+          external_instance_id: 'manual-uuid-1',
+          host: '198.51.100.77',
+          port: '1080',
+          protocol: 'http',
+          status: 'active',
+          expire_at: '2026-08-01T00:00:00Z',
+        },
+      ],
+    },
+  })
+  assert.ok(manualRenewDelivery)
+  assert.equal(manualRenewDelivery.action, 'renew')
+  assert.equal(manualRenewDelivery.sourceType, 'manual')
+  assert.equal(manualRenewDelivery.items.length, 1)
 })

@@ -3,8 +3,10 @@ import type {
     StaticIPCapabilities,
     StaticIPDeliveryItem,
     StaticIPInstanceData,
+    StaticIPPendingOperationStatus,
     StaticIPRenewPlanData,
     StaticIPRenewReceipt,
+    StaticIPSourceType,
     StaticIPStatus,
 } from '../api/types'
 import type {
@@ -35,6 +37,8 @@ export interface ParsedStaticIPDeliveryItem extends StaticIPDeliveryItem {
 
 export interface ParsedStaticIPDelivery {
     action: 'purchase' | 'renew' | 'change_bandwidth'
+    sourceType?: StaticIPSourceType
+    note?: string
     items: ParsedStaticIPDeliveryItem[]
     renewReceipt: StaticIPRenewReceipt | null
     changeBandwidthReceipt: StaticIPBandwidthChangeReceipt | null
@@ -52,14 +56,46 @@ export interface ProxyEndpointLike {
 export type BatchRenewIneligibleReason =
     | 'empty'
     | 'not_renewable'
+    | 'mixed_source'
     | 'mixed_connection'
+    | 'mixed_manual_template'
+    | 'manual_custom_plans'
     | 'no_common_plan'
 
 export interface BatchRenewEligibility {
     eligible: boolean
     reason?: BatchRenewIneligibleReason
+    sourceType?: StaticIPSourceType
     connectionId?: number
+    manualTemplateId?: number
     commonPlans: StaticIPRenewPlanData[]
+}
+
+export type StaticIPPendingOperationState =
+    | 'none'
+    | 'pending_payment'
+    | 'awaiting_manual_fulfillment'
+    | 'processing'
+
+export type StaticIPRenewDisabledReason =
+    | 'operation_pending_payment'
+    | 'operation_manual_processing'
+    | 'operation_pending'
+    | 'instance_released'
+    | 'instance_expired'
+    | 'renew_cutoff_passed'
+    | 'renew_disabled'
+    | null
+
+export type StaticIPPostPaymentBannerState =
+    | 'syncing'
+    | 'synced'
+    | 'manual_awaiting_fulfillment'
+    | null
+
+export interface StaticIPPostPaymentPollEvaluation {
+    settled: boolean
+    nextState: StaticIPPostPaymentBannerState
 }
 
 export type StaticIPCapabilityKey = keyof StaticIPCapabilities
@@ -271,9 +307,18 @@ export function parseStaticIPDelivery(fulfillment: unknown): ParsedStaticIPDeliv
     const renewReceipt = rawData.renew_receipt && typeof rawData.renew_receipt === 'object'
         ? (rawData.renew_receipt as StaticIPRenewReceipt)
         : null
+    const rawSourceType = cleanStr(rawData.source_type).toLowerCase()
+    const sourceType: StaticIPSourceType | undefined = rawSourceType === 'manual'
+        ? 'manual'
+        : rawSourceType === 'upstream'
+            ? 'upstream'
+            : undefined
+    const note = cleanStr(rawData.note) || undefined
 
     return {
         action,
+        ...(sourceType ? { sourceType } : {}),
+        ...(note ? { note } : {}),
         items,
         renewReceipt,
         changeBandwidthReceipt,
@@ -344,38 +389,299 @@ export function getStaticIPStatusVariant(status?: string | null): StaticIPBadgeV
     return STATIC_IP_STATUS_VARIANT_MAP[normalized] || 'neutral'
 }
 
+export function getStaticIPSourceType(
+    inst: Pick<StaticIPInstanceData, 'source_type'> | null | undefined,
+): StaticIPSourceType {
+    return cleanStr(inst?.source_type).toLowerCase() === 'manual' ? 'manual' : 'upstream'
+}
+
+export function isManualStaticIP(
+    inst: Pick<StaticIPInstanceData, 'source_type'> | null | undefined,
+): boolean {
+    return getStaticIPSourceType(inst) === 'manual'
+}
+
+export function resolveStaticIPPendingOperationState(
+    inst: {
+        source_type?: StaticIPSourceType | string | null
+        pending_operation_id?: number | null
+        pending_operation_status?: StaticIPPendingOperationStatus | null
+    } | null | undefined,
+): StaticIPPendingOperationState {
+    if (!inst) return 'none'
+    if (inst.pending_operation_id !== undefined && inst.pending_operation_id !== null && Number(inst.pending_operation_id) <= 0) {
+        return 'none'
+    }
+    const status = cleanStr(inst.pending_operation_status).toLowerCase()
+    if (status === 'pending') {
+        return 'pending_payment'
+    }
+    if (status === 'paid') {
+        return isManualStaticIP(inst as Pick<StaticIPInstanceData, 'source_type'>)
+            ? 'awaiting_manual_fulfillment'
+            : 'processing'
+    }
+    if (Number(inst.pending_operation_id ?? 0) > 0) {
+        return 'processing'
+    }
+    return 'none'
+}
+
+export function isManualRenewalAwaitingFulfillment(
+    inst: {
+        source_type?: StaticIPSourceType | string | null
+        pending_operation_id?: number | null
+        pending_operation_status?: StaticIPPendingOperationStatus | null
+    } | null | undefined,
+): boolean {
+    return resolveStaticIPPendingOperationState(inst) === 'awaiting_manual_fulfillment'
+}
+
+export function resolveStaticIPRenewCutoffHours(
+    inst: {
+        capabilities?: Partial<StaticIPCapabilities> | null
+    } | null | undefined,
+): number {
+    const minutes = Math.trunc(Number(inst?.capabilities?.renew_cutoff_minutes ?? 0))
+    if (!Number.isFinite(minutes) || minutes <= 0) return 0
+    return Math.ceil(minutes / 60)
+}
+
+export function resolveStaticIPRenewDisabledReason(
+    inst: {
+        source_type?: StaticIPSourceType | string | null
+        status?: string | null
+        can_renew?: boolean
+        renew_disabled_reason?: string | null
+        expire_at?: string | null
+        renew_cutoff_at?: string | null
+        pending_operation_id?: number | null
+        pending_operation_status?: StaticIPPendingOperationStatus | null
+        renew_plans?: ReadonlyArray<{ id: number }> | null
+        capabilities?: Partial<StaticIPCapabilities> | null
+    } | null | undefined,
+    nowMs: number = Date.now(),
+): StaticIPRenewDisabledReason {
+    if (!inst) return 'renew_disabled'
+    const status = cleanStr(inst.status)
+    if (status === 'released') return 'instance_released'
+
+    const pendingState = resolveStaticIPPendingOperationState(inst)
+    if (pendingState === 'awaiting_manual_fulfillment') return 'operation_manual_processing'
+    if (pendingState === 'pending_payment') return 'operation_pending_payment'
+    if (pendingState === 'processing') return 'operation_pending'
+
+    const explicitReason = cleanStr(inst.renew_disabled_reason).toLowerCase()
+    if (
+        explicitReason === 'renew_cutoff_passed'
+        || explicitReason === 'instance_expired'
+        || explicitReason === 'renew_disabled'
+        || explicitReason === 'operation_pending'
+    ) {
+        return explicitReason
+    }
+
+    const isManual = isManualStaticIP(inst as Pick<StaticIPInstanceData, 'source_type'>)
+    const caps = inst.capabilities ?? {}
+    const blocksExpiredRenew = isManual || caps.supports_expired_renew === false
+    const expireRaw = cleanStr(inst.expire_at)
+    const expireMs = expireRaw ? Date.parse(expireRaw) : Number.NaN
+    const isExpiredByClock = !Number.isNaN(expireMs) && expireMs <= nowMs
+    if (blocksExpiredRenew && (status === 'expired' || isExpiredByClock)) {
+        return 'instance_expired'
+    }
+
+    let cutoffMs: number | null = null
+    const directCutoff = cleanStr(inst.renew_cutoff_at)
+    if (directCutoff) {
+        const parsed = Date.parse(directCutoff)
+        if (!Number.isNaN(parsed)) cutoffMs = parsed
+    }
+    if (cutoffMs === null) {
+        const cutoffMinutes = Math.trunc(Number(caps.renew_cutoff_minutes ?? 0))
+        if (!Number.isNaN(expireMs) && cutoffMinutes > 0) {
+            cutoffMs = expireMs - cutoffMinutes * 60_000
+        }
+    }
+    if (cutoffMs !== null && cutoffMs <= nowMs) {
+        return 'renew_cutoff_passed'
+    }
+
+    if (
+        !inst.can_renew
+        || !caps.supports_renew
+        || !isStaticIPStatusRenewable(status)
+        || !Array.isArray(inst.renew_plans)
+        || inst.renew_plans.length === 0
+    ) {
+        return 'renew_disabled'
+    }
+
+    return null
+}
+
+export function resolveSingleRenewPlans(
+    inst: Pick<StaticIPInstanceData, 'renew_plans'> | null | undefined,
+): StaticIPRenewPlanData[] {
+    if (!inst || !Array.isArray(inst.renew_plans) || inst.renew_plans.length === 0) {
+        return []
+    }
+    const planMap = new Map<number, StaticIPRenewPlanData>()
+    for (const plan of inst.renew_plans) {
+        if (!planMap.has(plan.id)) {
+            planMap.set(plan.id, plan)
+        }
+    }
+    return Array.from(planMap.values()).sort(
+        (a, b) => (a.sort_order - b.sort_order) || (a.id - b.id),
+    )
+}
+
 export function isStaticIPStatusRenewable(status?: string | null): boolean {
     const normalized = cleanStr(status)
     return normalized !== 'failed' && normalized !== 'released'
 }
 
-export function isInstanceRenewable(instance: Pick<StaticIPInstanceData, 'can_renew' | 'capabilities' | 'status' | 'renew_plans'>): boolean {
+export function isInstanceRenewable(
+    instance: Pick<
+        StaticIPInstanceData,
+        'source_type' | 'can_renew' | 'capabilities' | 'status' | 'renew_plans' | 'pending_operation_id' | 'pending_operation_status'
+    >,
+): boolean {
+    if (resolveStaticIPPendingOperationState(instance) !== 'none') {
+        return false
+    }
+    const status = cleanStr(instance.status)
+    if (!isStaticIPStatusRenewable(status)) {
+        return false
+    }
+    if (status === 'expired' && (isManualStaticIP(instance) || instance.capabilities?.supports_expired_renew === false)) {
+        return false
+    }
     return Boolean(
         instance.can_renew
         && instance.capabilities?.supports_renew
-        && isStaticIPStatusRenewable(instance.status)
         && Array.isArray(instance.renew_plans)
         && instance.renew_plans.length > 0,
     )
 }
 
+type BatchRenewCandidate = Pick<
+    StaticIPInstanceData,
+    | 'source_type'
+    | 'manual_template_id'
+    | 'has_custom_renew_plans'
+    | 'connection_id'
+    | 'can_renew'
+    | 'capabilities'
+    | 'status'
+    | 'renew_plans'
+    | 'pending_operation_id'
+    | 'pending_operation_status'
+>
+
 export function resolveBatchRenewEligibility(
-    selectedInstances: ReadonlyArray<Pick<StaticIPInstanceData, 'connection_id' | 'can_renew' | 'capabilities' | 'status' | 'renew_plans'>>,
+    selectedInstances: ReadonlyArray<BatchRenewCandidate>,
 ): BatchRenewEligibility {
     if (!selectedInstances || selectedInstances.length === 0) {
         return { eligible: false, reason: 'empty', commonPlans: [] }
     }
 
     for (const inst of selectedInstances) {
-        if (!inst.can_renew || !inst.capabilities?.supports_renew || !isStaticIPStatusRenewable(inst.status)) {
+        if (!isInstanceRenewable(inst)) {
             return { eligible: false, reason: 'not_renewable', commonPlans: [] }
+        }
+    }
+
+    const firstSourceType = getStaticIPSourceType(selectedInstances[0]!)
+    for (let i = 1; i < selectedInstances.length; i += 1) {
+        if (getStaticIPSourceType(selectedInstances[i]!) !== firstSourceType) {
+            return { eligible: false, reason: 'mixed_source', commonPlans: [] }
+        }
+    }
+
+    if (firstSourceType === 'manual') {
+        for (const inst of selectedInstances) {
+            if (inst.has_custom_renew_plans) {
+                return {
+                    eligible: false,
+                    reason: 'manual_custom_plans',
+                    sourceType: 'manual',
+                    commonPlans: [],
+                }
+            }
+        }
+        const firstTemplateId = Math.trunc(Number(selectedInstances[0]!.manual_template_id ?? 0))
+        if (firstTemplateId <= 0) {
+            return {
+                eligible: false,
+                reason: 'mixed_manual_template',
+                sourceType: 'manual',
+                commonPlans: [],
+            }
+        }
+        for (let i = 1; i < selectedInstances.length; i += 1) {
+            const templateId = Math.trunc(Number(selectedInstances[i]!.manual_template_id ?? 0))
+            if (templateId <= 0 || templateId !== firstTemplateId) {
+                return {
+                    eligible: false,
+                    reason: 'mixed_manual_template',
+                    sourceType: 'manual',
+                    commonPlans: [],
+                }
+            }
+        }
+
+        const firstPlans = Array.isArray(selectedInstances[0]!.renew_plans) ? selectedInstances[0]!.renew_plans : []
+        const planMap = new Map<number, StaticIPRenewPlanData>()
+        for (const plan of firstPlans) {
+            if (!planMap.has(plan.id)) {
+                planMap.set(plan.id, plan)
+            }
+        }
+        for (let i = 1; i < selectedInstances.length; i += 1) {
+            const instPlans = Array.isArray(selectedInstances[i]!.renew_plans) ? selectedInstances[i]!.renew_plans : []
+            const byId = new Map<number, StaticIPRenewPlanData>()
+            for (const plan of instPlans) {
+                if (!byId.has(plan.id)) byId.set(plan.id, plan)
+            }
+            for (const [planId, basePlan] of Array.from(planMap.entries())) {
+                const candidate = byId.get(planId)
+                if (
+                    !candidate
+                    || cleanStr(candidate.currency).toUpperCase() !== cleanStr(basePlan.currency).toUpperCase()
+                    || cleanStr(candidate.price_amount) !== cleanStr(basePlan.price_amount)
+                    || candidate.duration_days !== basePlan.duration_days
+                ) {
+                    planMap.delete(planId)
+                }
+            }
+        }
+
+        const commonPlans = Array.from(planMap.values()).sort(
+            (a, b) => (a.sort_order - b.sort_order) || (a.id - b.id),
+        )
+        if (commonPlans.length === 0) {
+            return {
+                eligible: false,
+                reason: 'no_common_plan',
+                sourceType: 'manual',
+                manualTemplateId: firstTemplateId,
+                commonPlans: [],
+            }
+        }
+        return {
+            eligible: true,
+            sourceType: 'manual',
+            manualTemplateId: firstTemplateId,
+            commonPlans,
         }
     }
 
     const firstConnectionId = selectedInstances[0]!.connection_id
     for (const inst of selectedInstances) {
         if (inst.connection_id !== firstConnectionId) {
-            return { eligible: false, reason: 'mixed_connection', commonPlans: [] }
+            return { eligible: false, reason: 'mixed_connection', sourceType: 'upstream', commonPlans: [] }
         }
     }
 
@@ -389,9 +695,16 @@ export function resolveBatchRenewEligibility(
 
     for (let i = 1; i < selectedInstances.length; i += 1) {
         const instPlans = Array.isArray(selectedInstances[i]!.renew_plans) ? selectedInstances[i]!.renew_plans : []
-        const idSet = new Set(instPlans.map((plan) => plan.id))
-        for (const planId of Array.from(planMap.keys())) {
-            if (!idSet.has(planId)) {
+        const byId = new Map<number, StaticIPRenewPlanData>()
+        for (const plan of instPlans) {
+            if (!byId.has(plan.id)) byId.set(plan.id, plan)
+        }
+        for (const [planId, basePlan] of Array.from(planMap.entries())) {
+            const candidate = byId.get(planId)
+            if (
+                !candidate
+                || cleanStr(candidate.currency).toUpperCase() !== cleanStr(basePlan.currency).toUpperCase()
+            ) {
                 planMap.delete(planId)
             }
         }
@@ -405,6 +718,7 @@ export function resolveBatchRenewEligibility(
         return {
             eligible: false,
             reason: 'no_common_plan',
+            sourceType: 'upstream',
             connectionId: firstConnectionId,
             commonPlans: [],
         }
@@ -412,9 +726,115 @@ export function resolveBatchRenewEligibility(
 
     return {
         eligible: true,
+        sourceType: 'upstream',
         connectionId: firstConnectionId,
         commonPlans,
     }
+}
+
+export function selectBatchRenewableGroup<T extends { id: number } & BatchRenewCandidate>(
+    renewableCandidates: ReadonlyArray<T>,
+    currentlySelected: ReadonlyArray<T> = [],
+): number[] {
+    if (!renewableCandidates || renewableCandidates.length === 0) return []
+    const candidateIds = new Set(renewableCandidates.map((item) => item.id))
+    const selectedRenewable = currentlySelected.filter((item) => candidateIds.has(item.id))
+    const isBatchEligibleCandidate = (item: T) => {
+        if (isManualStaticIP(item)) {
+            return !item.has_custom_renew_plans && Math.trunc(Number(item.manual_template_id ?? 0)) > 0
+        }
+        return true
+    }
+
+    const anchor =
+        selectedRenewable.find(isBatchEligibleCandidate)
+        ?? selectedRenewable[0]
+        ?? renewableCandidates.find(isBatchEligibleCandidate)
+        ?? renewableCandidates[0]!
+
+    if (isManualStaticIP(anchor)) {
+        const templateId = Math.trunc(Number(anchor.manual_template_id ?? 0))
+        if (anchor.has_custom_renew_plans || templateId <= 0) {
+            return [anchor.id]
+        }
+        return renewableCandidates
+            .filter(
+                (item) =>
+                    isManualStaticIP(item)
+                    && !item.has_custom_renew_plans
+                    && Math.trunc(Number(item.manual_template_id ?? 0)) === templateId,
+            )
+            .map((item) => item.id)
+    }
+
+    return renewableCandidates
+        .filter((item) => !isManualStaticIP(item) && item.connection_id === anchor.connection_id)
+        .map((item) => item.id)
+}
+
+export function evaluateStaticIPPostPaymentPoll(
+    instances: ReadonlyArray<{
+        source_type?: StaticIPSourceType | string | null
+        pending_operation_id?: number | null
+        pending_operation_status?: StaticIPPendingOperationStatus | null
+        pending_operation_order_no?: string | null
+    }>,
+    fromOrderNo?: string | null,
+): StaticIPPostPaymentPollEvaluation {
+    const targetOrderNo = cleanStr(fromOrderNo)
+    if (targetOrderNo) {
+        const matching = instances.filter(
+            (inst) => cleanStr(inst.pending_operation_order_no) === targetOrderNo && Number(inst.pending_operation_id ?? 0) > 0,
+        )
+        if (matching.length > 0) {
+            if (matching.some((inst) => isManualRenewalAwaitingFulfillment(inst))) {
+                return { settled: true, nextState: 'manual_awaiting_fulfillment' }
+            }
+            return { settled: false, nextState: 'syncing' }
+        }
+    }
+
+    const awaitingManual = instances.some((inst) => isManualRenewalAwaitingFulfillment(inst))
+    const hasBlockingPending = instances.some(
+        (inst) => Number(inst.pending_operation_id ?? 0) > 0 && !isManualRenewalAwaitingFulfillment(inst),
+    )
+
+    if (!targetOrderNo && awaitingManual) {
+        return { settled: true, nextState: 'manual_awaiting_fulfillment' }
+    }
+    if (hasBlockingPending) {
+        return { settled: false, nextState: 'syncing' }
+    }
+    if (awaitingManual && instances.some((inst) => isManualRenewalAwaitingFulfillment(inst) && !cleanStr(inst.pending_operation_order_no))) {
+        return { settled: true, nextState: 'manual_awaiting_fulfillment' }
+    }
+    return { settled: true, nextState: 'synced' }
+}
+
+export function resolveStaticIPPostPaymentTimeoutState(
+    instances: ReadonlyArray<{
+        source_type?: StaticIPSourceType | string | null
+        pending_operation_id?: number | null
+        pending_operation_status?: StaticIPPendingOperationStatus | null
+        pending_operation_order_no?: string | null
+    }>,
+    fromOrderNo?: string | null,
+): StaticIPPostPaymentBannerState {
+    const targetOrderNo = cleanStr(fromOrderNo)
+    if (targetOrderNo) {
+        const matchingManualPaid = instances.some(
+            (inst) =>
+                cleanStr(inst.pending_operation_order_no) === targetOrderNo
+                && isManualRenewalAwaitingFulfillment(inst),
+        )
+        if (matchingManualPaid) {
+            return 'manual_awaiting_fulfillment'
+        }
+    }
+    const unattributedManualPaid = instances.some(
+        (inst) => isManualRenewalAwaitingFulfillment(inst) && (!targetOrderNo || !cleanStr(inst.pending_operation_order_no)),
+    )
+    return unattributedManualPaid ? 'manual_awaiting_fulfillment' : null
 }
 
 export function getSupportedOperations(

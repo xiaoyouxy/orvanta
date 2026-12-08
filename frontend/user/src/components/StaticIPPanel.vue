@@ -31,14 +31,25 @@
       v-if="postPaymentStatus"
       variant="default"
       role="status"
-      class="border-emerald-300/70 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-200"
+      aria-live="polite"
+      :class="postPaymentBannerClass"
       data-testid="static-ip-post-payment-banner"
     >
       <AlertDescription class="flex items-center justify-between gap-3">
-        <span>{{ postPaymentStatus === 'syncing' ? t('staticIp.messages.postPaymentSyncing') : t('staticIp.messages.postPaymentSynced') }}</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <span>{{ postPaymentBannerText }}</span>
+          <RouterLink
+            v-if="postPaymentStatus === 'manual_awaiting_fulfillment' && postPaymentOrderNo"
+            :to="`/orders/${postPaymentOrderNo}`"
+            class="font-mono text-xs font-semibold underline underline-offset-2 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current rounded-sm"
+            data-testid="static-ip-post-payment-order-link"
+          >
+            {{ t('staticIp.actions.viewOrder') }} ({{ postPaymentOrderNo }})
+          </RouterLink>
+        </div>
         <button
           type="button"
-          class="inline-flex h-6 w-6 items-center justify-center rounded-md text-current/70 hover:bg-black/5 hover:text-current cursor-pointer"
+          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-current/70 hover:bg-black/5 hover:text-current cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
           :aria-label="t('common.close')"
           @click="dismissPostPaymentBanner"
         >
@@ -235,21 +246,45 @@
                 <Badge :variant="getStaticIPStatusVariant(inst.status)" size="sm">
                   {{ statusLabel(inst.status) }}
                 </Badge>
+                <Badge
+                  v-if="pendingOpState(inst) === 'awaiting_manual_fulfillment'"
+                  variant="warning"
+                  size="sm"
+                  data-testid="static-ip-manual-renewal-processing-badge"
+                >
+                  {{ t('staticIp.pendingOperation.manualProcessingBadge') }}
+                </Badge>
+                <Badge
+                  v-else-if="pendingOpState(inst) === 'pending_payment'"
+                  variant="info"
+                  size="sm"
+                  data-testid="static-ip-pending-payment-badge"
+                >
+                  {{ t('staticIp.pendingOperation.pendingPaymentBadge') }}
+                </Badge>
+                <Badge
+                  v-else-if="pendingOpState(inst) === 'processing'"
+                  variant="info"
+                  size="sm"
+                  data-testid="static-ip-operation-processing-badge"
+                >
+                  {{ t('staticIp.pendingOperation.processingBadge') }}
+                </Badge>
               </div>
 
               <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                <span class="inline-flex items-center gap-1">
-                  <MapPin class="h-3.5 w-3.5 shrink-0" />
+                <span v-if="formatStaticIPRegion(inst) !== '-'" class="inline-flex items-center gap-1">
+                  <MapPin class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   {{ formatStaticIPRegion(inst) }}
                 </span>
                 <template v-if="inst.protocol">
-                  <span aria-hidden="true" class="opacity-40">·</span>
+                  <span v-if="formatStaticIPRegion(inst) !== '-'" aria-hidden="true" class="opacity-40">·</span>
                   <span class="font-mono font-medium uppercase text-foreground/80">
                     {{ inst.protocol }}
                   </span>
                 </template>
                 <template v-if="inst.mbps > 0">
-                  <span aria-hidden="true" class="opacity-40">·</span>
+                  <span v-if="formatStaticIPRegion(inst) !== '-' || inst.protocol" aria-hidden="true" class="opacity-40">·</span>
                   <span class="font-mono">
                     {{ t('staticIp.fields.bandwidthValue', { mbps: inst.mbps }) }}
                   </span>
@@ -368,11 +403,18 @@
             class="flex flex-row flex-wrap items-center gap-2 sm:flex-col sm:items-end sm:gap-1 sm:text-right shrink-0"
           >
             <Badge v-if="!isStaticIPReleased(inst.status)" :variant="countdownVariant(inst.expire_at)" size="sm">
-              <Clock class="h-3 w-3" />
+              <Clock class="h-3 w-3" aria-hidden="true" />
               {{ countdownLabel(inst.expire_at) }}
             </Badge>
             <span class="font-mono text-xs text-muted-foreground">
               {{ formatCompactDate(inst.expire_at) }}
+            </span>
+            <span
+              v-if="isManualStaticIP(inst) && renewCutoffStatus(inst).cutoffAtIso && !isStaticIPReleased(inst.status) && inst.status !== 'expired'"
+              class="font-mono text-[11px] text-muted-foreground"
+              data-testid="static-ip-manual-cutoff-at"
+            >
+              {{ t('staticIp.renewCutoff.cutoffAt', { time: formatCompactDate(renewCutoffStatus(inst).cutoffAtIso) }) }}
             </span>
           </div>
         </div>
@@ -432,12 +474,88 @@
         </template>
 
         <div
-          v-if="renewCutoffStatus(inst).state === 'warning' && inst.status !== 'released' && inst.status !== 'failed'"
+          v-if="pendingOpState(inst) === 'awaiting_manual_fulfillment'"
+          role="status"
+          aria-live="polite"
+          class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning"
+          data-testid="static-ip-manual-renewal-notice"
+        >
+          <span class="inline-flex items-center gap-1.5 font-medium">
+            <Clock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ t('staticIp.pendingOperation.manualProcessingHint') }}</span>
+          </span>
+          <RouterLink
+            v-if="inst.pending_operation_order_no"
+            :to="`/orders/${inst.pending_operation_order_no}`"
+            class="font-mono text-xs font-semibold underline underline-offset-2 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current rounded-sm shrink-0"
+            data-testid="static-ip-pending-order-link"
+          >
+            {{ t('staticIp.actions.viewOrder') }} ({{ inst.pending_operation_order_no }})
+          </RouterLink>
+        </div>
+
+        <div
+          v-else-if="pendingOpState(inst) === 'pending_payment'"
+          role="status"
+          class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground"
+          data-testid="static-ip-pending-payment-notice"
+        >
+          <span class="inline-flex items-center gap-1.5 font-medium">
+            <Clock class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span>{{ t('staticIp.pendingOperation.pendingPaymentHint') }}</span>
+          </span>
+          <div v-if="inst.pending_operation_order_no" class="flex flex-wrap items-center gap-1.5 shrink-0">
+            <Button
+              as-child
+              size="sm"
+              class="h-7 px-2.5 text-xs font-semibold"
+              data-testid="static-ip-pay-pending-order-btn"
+            >
+              <RouterLink :to="{ path: '/pay', query: { order_no: inst.pending_operation_order_no, return_to: '/me/static-ips' } }">
+                {{ t('staticIp.actions.goToPay') }}
+              </RouterLink>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-7 px-2.5 text-xs"
+              :disabled="Boolean(cancelingOrderNos[inst.pending_operation_order_no])"
+              data-testid="static-ip-cancel-pending-order-btn"
+              @click="handleCancelPendingRenewalOrder(inst)"
+            >
+              {{ cancelingOrderNos[inst.pending_operation_order_no] ? t('staticIp.actions.cancelingRenewOrder') : t('staticIp.actions.cancelRenewOrder') }}
+            </Button>
+          </div>
+        </div>
+
+        <div
+          v-else-if="pendingOpState(inst) === 'processing'"
+          role="status"
+          class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground"
+          data-testid="static-ip-operation-processing-notice"
+        >
+          <span class="inline-flex items-center gap-1.5 font-medium">
+            <Clock class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span>{{ t('staticIp.pendingOperation.processingHint') }}</span>
+          </span>
+          <RouterLink
+            v-if="inst.pending_operation_order_no"
+            :to="`/orders/${inst.pending_operation_order_no}`"
+            class="font-mono text-xs font-semibold text-primary underline underline-offset-2 hover:opacity-80 shrink-0"
+            data-testid="static-ip-pending-order-link"
+          >
+            {{ t('staticIp.actions.viewOrder') }} ({{ inst.pending_operation_order_no }})
+          </RouterLink>
+        </div>
+
+        <div
+          v-if="renewCutoffStatus(inst).state === 'warning' && pendingOpState(inst) !== 'awaiting_manual_fulfillment' && inst.status !== 'released' && inst.status !== 'failed'"
           class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning"
           data-testid="static-ip-renew-cutoff-banner"
         >
           <span class="inline-flex items-center gap-1.5 font-medium">
-            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{{ renewCutoffWarningText(inst) }}</span>
           </span>
           <span v-if="renewCutoffStatus(inst).cutoffAtIso" class="font-mono text-[11px] opacity-90">
@@ -446,12 +564,26 @@
         </div>
 
         <div
-          v-else-if="renewCutoffStatus(inst).state === 'closed' && inst.status !== 'released' && inst.status !== 'failed' && inst.status !== 'expired'"
-          class="mt-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+          v-else-if="renewCutoffStatus(inst).state === 'closed' && pendingOpState(inst) !== 'awaiting_manual_fulfillment' && inst.status !== 'released' && inst.status !== 'failed' && inst.status !== 'expired'"
+          class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
           data-testid="static-ip-renew-cutoff-closed"
         >
-          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-          <span>{{ t('staticIp.renewCutoff.closedHint') }}</span>
+          <span class="inline-flex items-center gap-1.5">
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ renewCutoffClosedHintText(inst) }}</span>
+          </span>
+          <span v-if="renewCutoffStatus(inst).cutoffAtIso" class="font-mono text-[11px] opacity-90">
+            {{ t('staticIp.renewCutoff.cutoffAt', { time: formatCompactDate(renewCutoffStatus(inst).cutoffAtIso) }) }}
+          </span>
+        </div>
+
+        <div
+          v-else-if="renewDisabledReasonFor(inst) === 'instance_expired' && pendingOpState(inst) === 'none'"
+          class="mt-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+          data-testid="static-ip-renew-expired-hint"
+        >
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{{ t('staticIp.renewDisabled.expiredHint') }}</span>
         </div>
 
         <div class="mt-3 pt-2.5 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
@@ -558,9 +690,28 @@
               </Button>
             </template>
 
-            <span v-else-if="!isStaticIPReleased(inst.status)" class="text-xs text-muted-foreground" data-testid="static-ip-non-renewable">
-              {{ renewCutoffStatus(inst).state === 'closed' ? t('staticIp.renewCutoff.closedBadge') : t('staticIp.batch.nonRenewable') }}
-            </span>
+            <template v-else-if="pendingOpState(inst) === 'none' && !isStaticIPReleased(inst.status)">
+              <Button
+                v-if="showDisabledRenewButton(inst)"
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled
+                class="h-8 font-medium text-xs"
+                :aria-describedby="`static-ip-renew-reason-${inst.id}`"
+                data-testid="static-ip-renew-disabled-btn"
+              >
+                <RotateCw class="h-3.5 w-3.5" aria-hidden="true" />
+                {{ t('staticIp.actions.renew') }}
+              </Button>
+              <span
+                :id="`static-ip-renew-reason-${inst.id}`"
+                class="text-xs text-muted-foreground"
+                data-testid="static-ip-non-renewable"
+              >
+                {{ renewDisabledReasonLabel(inst) }}
+              </span>
+            </template>
           </div>
         </div>
 
@@ -838,6 +989,15 @@
               </div>
             </div>
 
+            <div
+              v-if="renewModalIsManual"
+              class="mt-4 flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning"
+              data-testid="static-ip-renew-modal-manual-hint"
+            >
+              <Clock class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t('staticIp.renewModal.manualRenewalHint') }}</span>
+            </div>
+
             <div class="mt-5 flex justify-end gap-2.5">
               <Button
                 type="button"
@@ -1101,6 +1261,7 @@
 
 <script lang="ts">
 export interface StaticIPExtendedCapabilities {
+  supports_catalog_sync?: boolean
   supports_renew?: boolean
   supports_change_password?: boolean
   supports_custom_password?: boolean
@@ -1117,6 +1278,9 @@ export interface StaticIPExtendedCapabilities {
 
 export interface StaticIPPanelInstanceLike {
   id: number
+  source_type?: string | null
+  manual_template_id?: number | null
+  has_custom_renew_plans?: boolean | null
   status?: string | null
   mbps?: number | null
   can_renew?: boolean
@@ -1125,6 +1289,9 @@ export interface StaticIPPanelInstanceLike {
   bandwidth_options?: number[] | null
   expire_at?: string | null
   renew_cutoff_at?: string | null
+  pending_operation_id?: number | null
+  pending_operation_status?: string | null
+  pending_operation_order_no?: string | null
   renew_plans?: Array<{ id: number }> | null
   capabilities?: StaticIPExtendedCapabilities | null
 }
@@ -1241,45 +1408,60 @@ export function resolveInstanceActions(
 
   const caps = inst.capabilities ?? {}
   const cutoff = resolveRenewCutoffStatus(inst, nowMs)
+  const isManual = String(inst.source_type ?? '').trim().toLowerCase() === 'manual'
   const status = String(inst.status ?? '').trim()
   const isReleased = status === 'released'
+  const pendingOpId = inst.pending_operation_id
+  const pendingOpStatus = String(inst.pending_operation_status ?? '').trim().toLowerCase()
+  const hasPendingOperation =
+    pendingOpId !== undefined && pendingOpId !== null
+      ? Number(pendingOpId) > 0
+      : pendingOpStatus === 'pending' || pendingOpStatus === 'paid'
+  const blocksExpiredRenew = isManual || caps.supports_expired_renew === false
   const statusRenewable = status !== 'failed'
     && !isReleased
-    && !(status === 'expired' && caps.supports_expired_renew === false)
+    && !(status === 'expired' && blocksExpiredRenew)
   const statusPasswordResettable = status === 'active' || status === 'expiring_soon'
   const expireRaw = String(inst.expire_at ?? '').trim()
   const expireMs = expireRaw ? Date.parse(expireRaw) : Number.NaN
   const notExpiredByClock = Number.isNaN(expireMs) || expireMs > nowMs
+  const notExpiredForRenew = !blocksExpiredRenew || notExpiredByClock
 
-  const canSync = !isReleased
+  const canSync = !isReleased && !isManual
   const canRenew = Boolean(
-    inst.can_renew
+    !hasPendingOperation
+    && inst.can_renew
     && caps.supports_renew
     && statusRenewable
+    && notExpiredForRenew
     && Array.isArray(inst.renew_plans)
     && inst.renew_plans.length > 0
     && cutoff.state !== 'closed',
   )
   const canChangePassword = Boolean(
-    caps.supports_change_password
+    !isManual
+    && caps.supports_change_password
     && statusPasswordResettable
     && notExpiredByClock,
   )
-  const canCustomPassword = Boolean(caps.supports_custom_password)
-  const canManageWhitelist = Boolean(caps.supports_per_ip_whitelist || caps.supports_ip_whitelist)
+  const canCustomPassword = Boolean(!isManual && caps.supports_custom_password)
+  const canManageWhitelist = Boolean(!isManual && (caps.supports_per_ip_whitelist || caps.supports_ip_whitelist))
   const canChangeBandwidth = Boolean(
-    caps.supports_change_bandwidth
+    !isManual
+    && caps.supports_change_bandwidth
     && statusPasswordResettable
     && notExpiredByClock
     && inst.can_change_bandwidth !== false,
   )
-  const canReplaceIp = Boolean(caps.supports_replace_ip)
+  const canReplaceIp = Boolean(!isManual && caps.supports_replace_ip)
 
   const visibleCapabilityKeys: string[] = []
-  if (caps.supports_renew) visibleCapabilityKeys.push('supports_renew')
-  if (caps.supports_change_password) visibleCapabilityKeys.push('supports_change_password')
+  if (caps.supports_renew && (!isManual || (Array.isArray(inst.renew_plans) && inst.renew_plans.length > 0))) {
+    visibleCapabilityKeys.push('supports_renew')
+  }
+  if (!isManual && caps.supports_change_password) visibleCapabilityKeys.push('supports_change_password')
   if (canCustomPassword) visibleCapabilityKeys.push('supports_custom_password')
-  if (caps.supports_change_bandwidth) visibleCapabilityKeys.push('supports_change_bandwidth')
+  if (!isManual && caps.supports_change_bandwidth) visibleCapabilityKeys.push('supports_change_bandwidth')
   if (canReplaceIp) visibleCapabilityKeys.push('supports_replace_ip')
   if (canManageWhitelist) visibleCapabilityKeys.push('supports_per_ip_whitelist')
 
@@ -1358,7 +1540,7 @@ import {
   StickyNote,
   X,
 } from 'lucide-vue-next'
-import { staticIPAPI, updateUserStaticIPNote, type StaticIPRenewPlanData } from '../api'
+import { staticIPAPI, updateUserStaticIPNote, userOrderAPI, type StaticIPRenewPlanData } from '../api'
 import { getActiveTemplate } from '../templates/registry'
 import type { StaticIPBandwidthChangeQuoteData, StaticIPInstanceViewData } from '../api/staticIp'
 import { pageAlertToneClass, pageAlertVariant, type PageAlert } from '../utils/alerts'
@@ -1370,6 +1552,7 @@ import {
   countUnicodeRunes,
   createStaticIPPostPaymentPoller,
   downloadTextFile,
+  evaluateStaticIPPostPaymentPoll,
   formatBatchProxyText,
   formatExpiryCountdown,
   formatProxyString,
@@ -1378,14 +1561,22 @@ import {
   formatStaticIPsCSV,
   getStaticIPStatusVariant,
   hasStaticIPCredentials,
+  isManualStaticIP,
   isProxyFormatProtocolMismatch,
   isStaticIPReleased,
   maskProxyString,
   normalizeStaticIPNoteInput,
   resolveBatchRenewEligibility,
   resolveInstanceProxyFormat,
+  resolveSingleRenewPlans,
+  resolveStaticIPPendingOperationState,
+  resolveStaticIPPostPaymentTimeoutState,
+  resolveStaticIPRenewCutoffHours,
+  resolveStaticIPRenewDisabledReason,
+  selectBatchRenewableGroup,
   type ProxyCopyFormatMode,
   type StaticIPBadgeVariant,
+  type StaticIPPostPaymentBannerState,
 } from '../utils/staticIp'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -1423,8 +1614,26 @@ const batchBarPositionClass = computed(() => resolveStaticIPBatchBarClass(active
 const panelBottomPaddingClass = computed(() =>
   resolveStaticIPPanelBottomPaddingClass(activeTemplate.value, selectedIds.value.length > 0),
 )
-const postPaymentStatus = ref<'syncing' | 'synced' | null>(null)
+const postPaymentStatus = ref<StaticIPPostPaymentBannerState>(null)
+const postPaymentOrderNo = ref('')
 let postPaymentPoller: ReturnType<typeof createStaticIPPostPaymentPoller> | null = null
+
+const postPaymentBannerText = computed(() => {
+  if (postPaymentStatus.value === 'manual_awaiting_fulfillment') {
+    return t('staticIp.messages.postPaymentManualAwaiting')
+  }
+  if (postPaymentStatus.value === 'syncing') {
+    return t('staticIp.messages.postPaymentSyncing')
+  }
+  return t('staticIp.messages.postPaymentSynced')
+})
+
+const postPaymentBannerClass = computed(() => {
+  if (postPaymentStatus.value === 'manual_awaiting_fulfillment') {
+    return 'border-amber-300/70 bg-amber-50/70 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200'
+  }
+  return 'border-emerald-300/70 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-200'
+})
 
 const loading = ref(true)
 const instances = ref<StaticIPInstanceViewData[]>([])
@@ -1438,6 +1647,7 @@ const revealedPasswords = ref<Record<number, boolean>>({})
 const expandedIds = ref<Record<number, boolean>>({})
 const syncingIds = ref<Record<number, boolean>>({})
 const resettingPasswordIds = ref<Record<number, boolean>>({})
+const cancelingOrderNos = ref<Record<string, boolean>>({})
 const copiedId = ref<number | null>(null)
 const batchCopiedCount = ref(0)
 const copyLiveAnnouncement = ref('')
@@ -1547,6 +1757,10 @@ const renewTotalAmount = computed(() => {
   if (!selectedRenewPlan.value) return '0.00'
   return calculateRenewTotalAmount(selectedRenewPlan.value.price_amount, renewModalInstances.value.length)
 })
+
+const renewModalIsManual = computed(
+  () => renewModalInstances.value.length > 0 && isManualStaticIP(renewModalInstances.value[0]),
+)
 
 const changeBandwidthOptions = computed(() => resolveBandwidthTargetOptions(changeBandwidthTarget.value))
 
@@ -1692,11 +1906,7 @@ const selectAllSelectableOnPage = () => {
 const selectAllSameConnectionRenewable = () => {
   const candidates = renewablePageInstances.value
   if (candidates.length === 0) return
-  const firstSelectedRenewable = selectedInstances.value.find((inst) => canRenewPanelInstance(inst))
-  const targetConnectionId = firstSelectedRenewable?.connection_id ?? candidates[0]!.connection_id
-  selectedIds.value = candidates
-    .filter((inst) => inst.connection_id === targetConnectionId)
-    .map((inst) => inst.id)
+  selectedIds.value = selectBatchRenewableGroup(candidates, selectedInstances.value)
 }
 
 const clearSelection = () => {
@@ -1884,6 +2094,43 @@ const displayProxyString = (inst: StaticIPInstanceViewData) => {
 const renewCutoffStatus = (inst: StaticIPInstanceViewData) =>
   resolveRenewCutoffStatus(inst, nowMs.value)
 
+const pendingOpState = (inst: StaticIPInstanceViewData) =>
+  resolveStaticIPPendingOperationState(inst)
+
+const renewDisabledReasonFor = (inst: StaticIPInstanceViewData) =>
+  resolveStaticIPRenewDisabledReason(inst, nowMs.value)
+
+const showDisabledRenewButton = (inst: StaticIPInstanceViewData) => {
+  const reason = renewDisabledReasonFor(inst)
+  return reason === 'renew_cutoff_passed' || reason === 'instance_expired'
+}
+
+const renewDisabledReasonLabel = (inst: StaticIPInstanceViewData) => {
+  const reason = renewDisabledReasonFor(inst)
+  if (reason === 'renew_cutoff_passed') {
+    const cutoffHours = resolveStaticIPRenewCutoffHours(inst)
+    if (isManualStaticIP(inst) && cutoffHours > 0) {
+      return t('staticIp.renewDisabled.cutoffPassedHours', { hours: cutoffHours })
+    }
+    return t('staticIp.renewCutoff.closedBadge')
+  }
+  if (reason === 'instance_expired') {
+    return t('staticIp.renewDisabled.instanceExpired')
+  }
+  return t('staticIp.batch.nonRenewable')
+}
+
+const renewCutoffClosedHintText = (inst: StaticIPInstanceViewData) => {
+  if (isManualStaticIP(inst)) {
+    const cutoffHours = resolveStaticIPRenewCutoffHours(inst)
+    if (cutoffHours > 0) {
+      return t('staticIp.renewCutoff.manualClosedHintHours', { hours: cutoffHours })
+    }
+    return t('staticIp.renewCutoff.manualClosedHint')
+  }
+  return t('staticIp.renewCutoff.closedHint')
+}
+
 const canSyncPanelInstance = (inst: StaticIPInstanceViewData) =>
   resolveInstanceActions(inst, nowMs.value).canSync
 
@@ -1898,15 +2145,42 @@ const canChangeBandwidthPanelInstance = (inst: StaticIPInstanceViewData) =>
 
 const renewCutoffWarningText = (inst: StaticIPInstanceViewData) => {
   const cutoff = renewCutoffStatus(inst)
-  if (cutoff.hours > 0) {
-    return t('staticIp.renewCutoff.warningHoursMinutes', {
+  const baseText = cutoff.hours > 0
+    ? t('staticIp.renewCutoff.warningHoursMinutes', {
       hours: cutoff.hours,
       minutes: cutoff.minutes,
     })
+    : t('staticIp.renewCutoff.warningMinutes', {
+      minutes: Math.max(1, cutoff.minutes),
+    })
+  if (isManualStaticIP(inst) || inst.capabilities?.supports_expired_renew === false) {
+    return `${baseText} ${t('staticIp.renewCutoff.noExpiredRenewHint')}`
   }
-  return t('staticIp.renewCutoff.warningMinutes', {
-    minutes: Math.max(1, cutoff.minutes),
-  })
+  return baseText
+}
+
+const handleCancelPendingRenewalOrder = async (inst: StaticIPInstanceViewData) => {
+  const orderNo = String(inst.pending_operation_order_no ?? '').trim()
+  if (!orderNo || cancelingOrderNos.value[orderNo]) return
+  cancelingOrderNos.value = { ...cancelingOrderNos.value, [orderNo]: true }
+  panelAlert.value = null
+  try {
+    await userOrderAPI.cancel(orderNo)
+    await loadInstances(pagination.value.page || 1, true, true)
+    panelAlert.value = {
+      level: 'success',
+      message: t('staticIp.messages.cancelRenewOrderSuccess'),
+    }
+  } catch (err: any) {
+    panelAlert.value = {
+      level: 'error',
+      message: err?.message || t('staticIp.messages.cancelRenewOrderFailed'),
+    }
+  } finally {
+    const next = { ...cancelingOrderNos.value }
+    delete next[orderNo]
+    cancelingOrderNos.value = next
+  }
 }
 
 const visibleCapabilities = (inst: StaticIPInstanceViewData): string[] =>
@@ -2066,9 +2340,10 @@ const openRenewModal = (targetInstances: StaticIPInstanceViewData[], plans: Stat
 }
 
 const openSingleRenewModal = (inst: StaticIPInstanceViewData) => {
-  const eligibility = resolveBatchRenewEligibility([inst])
-  if (!eligibility.eligible) return
-  openRenewModal([inst], eligibility.commonPlans)
+  if (!canRenewPanelInstance(inst)) return
+  const plans = resolveSingleRenewPlans(inst)
+  if (plans.length === 0) return
+  openRenewModal([inst], plans)
 }
 
 const openBatchRenewModal = () => {
@@ -2305,24 +2580,31 @@ const dismissPostPaymentBanner = () => {
   postPaymentPoller?.stop()
   postPaymentPoller = null
   postPaymentStatus.value = null
+  postPaymentOrderNo.value = ''
 }
 
 const startPostPaymentRefresh = (fromOrder: string) => {
   if (!fromOrder) return
   postPaymentPoller?.stop()
+  postPaymentOrderNo.value = fromOrder
   postPaymentStatus.value = 'syncing'
   const nextQuery = { ...route.query }
   delete nextQuery.from_order
   void router.replace({ path: route.path, query: nextQuery })
 
+  let settledState: StaticIPPostPaymentBannerState = 'synced'
   postPaymentPoller = createStaticIPPostPaymentPoller({
     poll: async () => {
       const ok = await loadInstances(pagination.value.page || 1, true, instances.value.length > 0)
       if (!ok) return false
-      return !instances.value.some((inst) => Number(inst.pending_operation_id || 0) > 0)
+      const evaluation = evaluateStaticIPPostPaymentPoll(instances.value, fromOrder)
+      settledState = evaluation.nextState
+      return evaluation.settled
     },
     onSettled: (completed) => {
-      postPaymentStatus.value = completed ? 'synced' : null
+      postPaymentStatus.value = completed
+        ? settledState
+        : resolveStaticIPPostPaymentTimeoutState(instances.value, fromOrder)
     },
   })
   postPaymentPoller.start()

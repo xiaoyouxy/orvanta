@@ -50,6 +50,8 @@ export type {
     CreatePaymentPayload,
     PaymentCreateResult,
     CaptchaPayload,
+    StaticIPSourceType,
+    StaticIPPendingOperationStatus,
     StaticIPStatus,
     StaticIPCapabilities,
     StaticIPRenewPlanData,

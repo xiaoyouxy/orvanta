@@ -59,13 +59,28 @@
     </div>
 
     <div
+      v-if="delivery.note"
+      class="mt-3 rounded-lg border border-border/70 bg-card px-3 py-2 text-xs text-foreground"
+      data-testid="static-ip-delivery-note"
+    >
+      <span class="font-semibold text-muted-foreground">{{ t('staticIp.delivery.noteLabel') }}: </span>
+      <span class="break-words">{{ delivery.note }}</span>
+    </div>
+
+    <div
       v-if="hasActiveItems"
       class="mt-3 flex flex-col gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
       data-testid="static-ip-delivery-password-notice"
     >
       <span class="inline-flex min-w-0 flex-1 items-start gap-1.5 leading-relaxed">
         <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-        <span>{{ t('staticIp.delivery.passwordChangedNotice') }}</span>
+        <span>
+          {{
+            delivery.sourceType === 'manual'
+              ? t('staticIp.delivery.manualCredentialNotice')
+              : t('staticIp.delivery.passwordChangedNotice')
+          }}
+        </span>
       </span>
       <Button as-child variant="outline" size="sm" class="self-start sm:self-auto shrink-0" :class="actionButtonClass">
         <RouterLink to="/me/static-ips" data-testid="static-ip-delivery-password-notice-link">
@@ -128,9 +143,19 @@
       >
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span class="inline-flex items-center gap-1 text-xs font-semibold text-foreground">
-              <MapPin class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span
+              v-if="formatStaticIPRegion(item) !== '-'"
+              class="inline-flex items-center gap-1 text-xs font-semibold text-foreground"
+            >
+              <MapPin class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               {{ formatStaticIPRegion(item) }}
+            </span>
+            <span
+              v-else-if="item.exit_ip || hostPortText(item) || item.external_instance_id"
+              class="inline-flex items-center gap-1 font-mono text-xs font-semibold text-foreground"
+            >
+              <Globe class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              {{ item.exit_ip || hostPortText(item) || item.external_instance_id }}
             </span>
             <Badge v-if="item.protocol" variant="neutral" size="xs" class="uppercase font-mono">
               {{ item.protocol }}

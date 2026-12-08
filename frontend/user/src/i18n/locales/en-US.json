@@ -1932,6 +1932,9 @@
       "manageMyStaticIps": "Manage My Static IPs",
       "buyStaticIp": "Buy Static IPs",
       "viewOrder": "View Order",
+      "goToPay": "Pay Now",
+      "cancelRenewOrder": "Cancel Renewal Order",
+      "cancelingRenewOrder": "Canceling...",
       "browseProducts": "Browse Products"
     },
     "capabilities": {
@@ -1952,7 +1955,23 @@
       "cutoffAt": "Cutoff: {time}",
       "cutoffLabel": "Renewal Cutoff",
       "closedHint": "Past upstream renewal cutoff window; online renewal is closed for this cycle",
+      "manualClosedHintHours": "Renewal closed within {hours} hours of expiry (expired renewals are not supported; please renew in advance)",
+      "manualClosedHint": "Past renewal cutoff window; online renewal is closed for this cycle",
+      "noExpiredRenewHint": "Expired renewals are not supported; please renew early.",
       "closedBadge": "Renewal Closed"
+    },
+    "renewDisabled": {
+      "cutoffPassedHours": "Closed within {hours}h of expiry",
+      "instanceExpired": "Expired — cannot renew",
+      "expiredHint": "This instance has expired. Expired renewals are not supported; please renew ahead of expiry."
+    },
+    "pendingOperation": {
+      "manualProcessingBadge": "Manual Renewal Processing",
+      "manualProcessingHint": "Renewal order paid. Waiting for the administrator to process the renewal manually; your expiry date and credentials will update automatically once completed.",
+      "pendingPaymentBadge": "Renewal Unpaid",
+      "pendingPaymentHint": "A renewal order is awaiting payment. Complete payment or cancel it before creating a new renewal.",
+      "processingBadge": "Renewal Processing",
+      "processingHint": "Renewal order is being processed. Your asset details will refresh automatically once completed."
     },
     "delivery": {
       "title": "Static IP Delivery",
@@ -1964,6 +1983,8 @@
       "renewSummary": "Renewed {count} instance(s) for +{days} days",
       "changeBandwidthSummary": "Bandwidth upgraded from {from} Mbps to {to} Mbps ({from} → {to} Mbps)",
       "emptyItems": "No static IP items available to display",
+      "noteLabel": "Delivery Note",
+      "manualCredentialNotice": "If the administrator updates credentials or expiry dates during future renewals, always use the latest details in My Static IPs.",
       "passwordChangedNotice": "If you reset the random password in My Static IPs, the initial password in this order snapshot will become invalid. Always use the latest password in My Static IPs."
     },
     "batch": {
@@ -1972,7 +1993,10 @@
       "reasons": {
         "empty": "Select at least one instance to renew",
         "not_renewable": "Selection includes non-renewable or inactive instances",
+        "mixed_source": "Batch renewal cannot mix managed and upstream static IPs; please renew them separately",
         "mixed_connection": "Batch renewal only supports instances from the same upstream connection",
+        "mixed_manual_template": "Batch renewal only supports instances sharing the same renewal template",
+        "manual_custom_plans": "Selection includes instances with custom renewal pricing; please renew them individually",
         "no_common_plan": "Selected instances do not share a common renewal plan"
       }
     },
@@ -1986,6 +2010,7 @@
       "quantity": "Quantity",
       "totalAmount": "Total Payable",
       "priceSummary": "{quantity} × {unitPrice} = {total}",
+      "manualRenewalHint": "After payment, the administrator will process your renewal manually and your expiry date and credentials will update automatically.",
       "cancel": "Cancel",
       "confirm": "Create Order & Pay",
       "submitting": "Creating order..."
@@ -2082,6 +2107,9 @@
       "renewCreateFailed": "Failed to create renewal order. Please try again.",
       "postPaymentSyncing": "Payment succeeded. Syncing updated expiry and bandwidth status...",
       "postPaymentSynced": "Payment succeeded. Your static IP list is up to date.",
+      "postPaymentManualAwaiting": "Renewal order paid. Waiting for the administrator to process the renewal manually; your expiry date and credentials will update automatically once completed.",
+      "cancelRenewOrderSuccess": "Renewal order canceled. You can start a new renewal now.",
+      "cancelRenewOrderFailed": "Failed to cancel renewal order. Please try again.",
       "empty": "No static IP instances yet",
       "emptyDesc": "Your delivered static IP proxy assets will appear here for management and renewal.",
       "emptyFiltered": "No matching static IP instances",

@@ -1932,6 +1932,9 @@
       "manageMyStaticIps": "管理我的静态 IP",
       "buyStaticIp": "选购静态 IP",
       "viewOrder": "查看订单",
+      "goToPay": "去支付",
+      "cancelRenewOrder": "取消续费单",
+      "cancelingRenewOrder": "取消中...",
       "browseProducts": "浏览商品"
     },
     "capabilities": {
@@ -1952,7 +1955,23 @@
       "cutoffAt": "停续截止：{time}",
       "cutoffLabel": "停续截止时间",
       "closedHint": "已过上游停续截止时间，当前周期内无法在线续费",
+      "manualClosedHintHours": "距到期不足 {hours} 小时，已停止续费（不支持过期续费，请提前续费）",
+      "manualClosedHint": "已过续费截止时间，当前周期内无法在线续费",
+      "noExpiredRenewHint": "不支持过期续费，请提前续费。",
       "closedBadge": "已停续"
+    },
+    "renewDisabled": {
+      "cutoffPassedHours": "距到期不足 {hours} 小时，已停止续费",
+      "instanceExpired": "已过期，无法续费",
+      "expiredHint": "该实例已过期，不支持过期续费，请提前续费"
+    },
+    "pendingOperation": {
+      "manualProcessingBadge": "人工续费处理中",
+      "manualProcessingHint": "续费订单已支付，正在等待管理员人工处理续期，完成后到期时间与凭据将自动更新",
+      "pendingPaymentBadge": "待支付续费单",
+      "pendingPaymentHint": "存在待支付的续费订单，请先完成支付或取消后再发起新续费",
+      "processingBadge": "续费处理中",
+      "processingHint": "续费订单正在处理中，完成后资产状态将自动刷新"
     },
     "delivery": {
       "title": "静态 IP 交付信息",
@@ -1964,6 +1983,8 @@
       "renewSummary": "本次续费 {count} 个实例，延长 {days} 天",
       "changeBandwidthSummary": "带宽已从 {from} Mbps 升级至 {to} Mbps（{from} → {to} Mbps）",
       "emptyItems": "暂无可展示的静态 IP 明细",
+      "noteLabel": "交付备注",
+      "manualCredentialNotice": "若管理员在后续续期中更新了连接凭据或到期时间，请以“我的静态 IP”中的最新信息为准。",
       "passwordChangedNotice": "若您已重置过随机密码，订单快照中的初始密码将失效，请以“我的静态 IP”中的最新密码为准。"
     },
     "batch": {
@@ -1972,7 +1993,10 @@
       "reasons": {
         "empty": "请先选择需要续费的实例",
         "not_renewable": "所选实例包含不可续费或已失效的资产，请取消勾选后再试",
+        "mixed_source": "单次批量续费不可混选不同托管来源的静态 IP，请分批操作",
         "mixed_connection": "单次批量续费仅支持同一上游连接的实例，请分批操作",
+        "mixed_manual_template": "单次批量续费仅支持同一续费模板的实例，请分批操作",
+        "manual_custom_plans": "所选实例包含自定义续费方案，仅支持单条续费，请取消勾选后单独续费",
         "no_common_plan": "所选实例没有共同可用的续费方案，请分别续费"
       }
     },
@@ -1986,6 +2010,7 @@
       "quantity": "数量",
       "totalAmount": "应付总额",
       "priceSummary": "{quantity} × {unitPrice} = {total}",
+      "manualRenewalHint": "支付完成后将由管理员为您人工处理续期，完成后到期时间与凭据将自动更新。",
       "cancel": "取消",
       "confirm": "创建续费订单并去支付",
       "submitting": "正在创建订单..."
@@ -2082,6 +2107,9 @@
       "renewCreateFailed": "创建续费订单失败，请稍后重试",
       "postPaymentSyncing": "支付成功，正在同步最新到期时间与带宽状态…",
       "postPaymentSynced": "支付成功，静态 IP 资产状态已刷新",
+      "postPaymentManualAwaiting": "续费订单已支付，正在等待管理员人工处理续期，完成后到期时间与凭据将自动更新",
+      "cancelRenewOrderSuccess": "续费订单已取消，您现在可以重新发起续费",
+      "cancelRenewOrderFailed": "取消续费订单失败，请稍后重试",
       "empty": "暂无静态 IP 实例",
       "emptyDesc": "购买静态 IP 商品并完成交付后，所有代理资产将集中显示在这里",
       "emptyFiltered": "未找到匹配的静态 IP 实例",

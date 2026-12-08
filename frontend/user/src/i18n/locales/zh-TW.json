@@ -1932,6 +1932,9 @@
       "manageMyStaticIps": "管理我的靜態 IP",
       "buyStaticIp": "選購靜態 IP",
       "viewOrder": "查看訂單",
+      "goToPay": "去支付",
+      "cancelRenewOrder": "取消續費單",
+      "cancelingRenewOrder": "取消中...",
       "browseProducts": "瀏覽商品"
     },
     "capabilities": {
@@ -1952,7 +1955,23 @@
       "cutoffAt": "停續截止：{time}",
       "cutoffLabel": "停續截止時間",
       "closedHint": "已過上游停續截止時間，目前週期內無法線上續費",
+      "manualClosedHintHours": "距到期不足 {hours} 小時，已停止續費（不支援過期續費，請提前續費）",
+      "manualClosedHint": "已過續費截止時間，目前週期內無法線上續費",
+      "noExpiredRenewHint": "不支援過期續費，請提前續費。",
       "closedBadge": "已停續"
+    },
+    "renewDisabled": {
+      "cutoffPassedHours": "距到期不足 {hours} 小時，已停止續費",
+      "instanceExpired": "已過期，無法續費",
+      "expiredHint": "該實例已過期，不支援過期續費，請提前續費"
+    },
+    "pendingOperation": {
+      "manualProcessingBadge": "人工續費處理中",
+      "manualProcessingHint": "續費訂單已支付，正在等待管理員人工處理續期，完成後到期時間與憑證將自動更新",
+      "pendingPaymentBadge": "待支付續費單",
+      "pendingPaymentHint": "存在待支付的續費訂單，請先完成支付或取消後再發起新續費",
+      "processingBadge": "續費處理中",
+      "processingHint": "續費訂單正在處理中，完成後資產狀態將自動重新整理"
     },
     "delivery": {
       "title": "靜態 IP 交付資訊",
@@ -1964,6 +1983,8 @@
       "renewSummary": "本次續費 {count} 個實例，延長 {days} 天",
       "changeBandwidthSummary": "頻寬已從 {from} Mbps 升級至 {to} Mbps（{from} → {to} Mbps）",
       "emptyItems": "暫無可展示的靜態 IP 明細",
+      "noteLabel": "交付備註",
+      "manualCredentialNotice": "若管理員在後續續期中更新了連線憑證或到期時間，請以「我的靜態 IP」中的最新資訊為準。",
       "passwordChangedNotice": "若您已重設過隨機密碼，訂單快照中的初始密碼將失效，請以「我的靜態 IP」中的最新密碼為準。"
     },
     "batch": {
@@ -1972,7 +1993,10 @@
       "reasons": {
         "empty": "請先選擇需要續費的實例",
         "not_renewable": "所選實例包含不可續費或已失效的資產，請取消勾選後再試",
+        "mixed_source": "單次批次續費不可混選不同託管來源的靜態 IP，請分批操作",
         "mixed_connection": "單次批次續費僅支援同一上游連線的實例，請分批操作",
+        "mixed_manual_template": "單次批次續費僅支援同一續費範本的實例，請分批操作",
+        "manual_custom_plans": "所選實例包含自訂續費方案，僅支援單筆續費，請取消勾選後單獨續費",
         "no_common_plan": "所選實例沒有共同可用的續費方案，請分別續費"
       }
     },
@@ -1986,6 +2010,7 @@
       "quantity": "數量",
       "totalAmount": "應付總額",
       "priceSummary": "{quantity} × {unitPrice} = {total}",
+      "manualRenewalHint": "支付完成後將由管理員為您人工處理續期，完成後到期時間與憑證將自動更新。",
       "cancel": "取消",
       "confirm": "建立續費訂單並去支付",
       "submitting": "正在建立訂單..."
@@ -2082,6 +2107,9 @@
       "renewCreateFailed": "建立續費訂單失敗，請稍後重試",
       "postPaymentSyncing": "支付成功，正在同步最新到期時間與頻寬狀態…",
       "postPaymentSynced": "支付成功，靜態 IP 資產狀態已重新整理",
+      "postPaymentManualAwaiting": "續費訂單已支付，正在等待管理員人工處理續期，完成後到期時間與憑證將自動更新",
+      "cancelRenewOrderSuccess": "續費訂單已取消，您現在可以重新發起續費",
+      "cancelRenewOrderFailed": "取消續費訂單失敗，請稍後重試",
       "empty": "暫無靜態 IP 實例",
       "emptyDesc": "購買靜態 IP 商品並完成交付後，所有代理資產將集中顯示在這裡",
       "emptyFiltered": "未找到符合條件的靜態 IP 實例",

@@ -948,6 +948,7 @@ test('StaticIPPanel disables sync, password reset, bandwidth upgrade, and renew 
     expire_at: '2026-06-10T12:00:00Z',
     renew_plans: [{ id: 1 }],
     capabilities: {
+      supports_catalog_sync: true,
       supports_renew: true,
       supports_change_password: true,
       supports_change_bandwidth: true,
@@ -957,6 +958,75 @@ test('StaticIPPanel disables sync, password reset, bandwidth upgrade, and renew 
   assert.equal(activeActions.canRenew, true)
   assert.equal(activeActions.canChangePassword, true)
   assert.equal(activeActions.canChangeBandwidth, true)
+
+  const upstreamNoCatalogSyncActions = panel.resolveInstanceActions({
+    id: 14,
+    source_type: 'upstream',
+    status: 'active',
+    can_renew: true,
+    expire_at: '2026-06-10T12:00:00Z',
+    renew_plans: [{ id: 1 }],
+    capabilities: {
+      supports_catalog_sync: false,
+      supports_renew: true,
+      supports_change_password: true,
+      supports_change_bandwidth: true,
+    },
+  }, nowMs)
+  assert.equal(upstreamNoCatalogSyncActions.canSync, true)
+  assert.equal(upstreamNoCatalogSyncActions.canChangePassword, true)
+
+  const manualActions = panel.resolveInstanceActions({
+    id: 15,
+    source_type: 'manual',
+    status: 'active',
+    can_renew: true,
+    can_change_bandwidth: true,
+    expire_at: '2026-06-10T12:00:00Z',
+    renew_cutoff_at: '2026-06-10T00:00:00Z',
+    renew_plans: [{ id: 1 }],
+    capabilities: {
+      supports_catalog_sync: false,
+      supports_renew: true,
+      supports_expired_renew: false,
+      supports_change_password: false,
+      supports_change_bandwidth: false,
+      renew_cutoff_minutes: 720,
+    },
+  }, nowMs)
+  assert.equal(manualActions.canSync, false)
+  assert.equal(manualActions.canChangePassword, false)
+  assert.equal(manualActions.canChangeBandwidth, false)
+  assert.equal(manualActions.canRenew, true)
+
+  const manualPaidPendingActions = panel.resolveInstanceActions({
+    id: 16,
+    source_type: 'manual',
+    status: 'active',
+    can_renew: true,
+    pending_operation_id: 77,
+    pending_operation_status: 'paid',
+    pending_operation_order_no: 'DJ-MAN-77',
+    expire_at: '2026-06-10T12:00:00Z',
+    renew_cutoff_at: '2026-06-10T00:00:00Z',
+    renew_plans: [{ id: 1 }],
+    capabilities: {
+      supports_catalog_sync: false,
+      supports_renew: true,
+      supports_expired_renew: false,
+      renew_cutoff_minutes: 720,
+    },
+  }, nowMs)
+  assert.equal(manualPaidPendingActions.canRenew, false)
+  assert.equal(manualPaidPendingActions.canSync, false)
+
+  const panelSrcCheck = readFileSync(resolve(__dirname, '../src/components/StaticIPPanel.vue'), 'utf8')
+  assert.ok(panelSrcCheck.includes('data-testid="static-ip-manual-renewal-processing-badge"'))
+  assert.ok(panelSrcCheck.includes('data-testid="static-ip-manual-renewal-notice"'))
+  assert.ok(panelSrcCheck.includes('data-testid="static-ip-pay-pending-order-btn"'))
+  assert.ok(panelSrcCheck.includes('data-testid="static-ip-cancel-pending-order-btn"'))
+  assert.ok(panelSrcCheck.includes('data-testid="static-ip-renew-disabled-btn"'))
+  assert.ok(panelSrcCheck.includes('aria-live="polite"'))
 
   const staticIpUtils = await import('../src/utils/staticIp.ts')
   const provisioningRenewable = {

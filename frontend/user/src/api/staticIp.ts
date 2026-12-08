@@ -9,11 +9,18 @@ import type {
     CreateStaticIPRenewOrderPayload,
     StaticIPCapabilities,
     StaticIPInstanceData,
+    StaticIPPendingOperationStatus,
     StaticIPRenewOrderData,
     StaticIPListParams,
+    StaticIPSourceType,
 } from './types'
 
-export type { StaticIPCapabilities, StaticIPInstanceData }
+export type {
+    StaticIPCapabilities,
+    StaticIPInstanceData,
+    StaticIPPendingOperationStatus,
+    StaticIPSourceType,
+}
 
 export type StaticIPLocalizedText = Record<string, string>
 

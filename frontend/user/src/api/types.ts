@@ -533,6 +533,16 @@ export interface CaptchaPayload {
     turnstile_token?: string
 }
 
+export type StaticIPSourceType = 'upstream' | 'manual'
+
+export type StaticIPPendingOperationStatus =
+    | 'pending'
+    | 'paid'
+    | 'completed'
+    | 'failed'
+    | 'canceled'
+    | string
+
 export type StaticIPStatus =
     | 'provisioning'
     | 'active'
@@ -571,6 +581,9 @@ export interface StaticIPRenewPlanData {
 
 export interface StaticIPInstanceData {
     id: number
+    source_type?: StaticIPSourceType | string
+    manual_template_id?: number
+    has_custom_renew_plans?: boolean
     user_id: number
     order_id: number
     order_no: string
@@ -595,7 +608,11 @@ export interface StaticIPInstanceData {
     protocol: string
     status: StaticIPStatus | string
     user_note?: string
-  pending_operation_id?: number
+    pending_operation_id?: number
+    pending_operation_status?: StaticIPPendingOperationStatus
+    pending_operation_order_no?: string
+    pending_operation_action?: string
+    renew_disabled_reason?: string
     native_type: number
     mbps: number
     is_special_offer: boolean
