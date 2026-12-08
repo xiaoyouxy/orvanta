@@ -18,6 +18,7 @@ import (
 	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 	resellerdomain "github.com/dujiao-next/internal/modules/reseller/domain"
 	settingsstore "github.com/dujiao-next/internal/modules/settings/infrastructure/gormstore"
+	staticipdomain "github.com/dujiao-next/internal/modules/staticip/domain"
 	"github.com/dujiao-next/internal/persistence/gormutil"
 	"github.com/dujiao-next/internal/platform/database/gormdb"
 	"github.com/dujiao-next/internal/shared/jsonmap"
@@ -771,5 +772,64 @@ func TestAutoMigrateSQLiteEnforcesForeignKeys(t *testing.T) {
 	}
 	if err := db.Create(rawCommission).Error; err == nil {
 		t.Fatalf("expected foreign key failure for Commission with dangling AffiliateProfileID/OrderID, got nil")
+	}
+}
+
+func TestEnsureStaticIPManualSchemaMigrationBackfillsUpstreamIdempotently(t *testing.T) {
+	db := setupRegistryMigrationTestDB(t)
+	if err := AutoMigrate(); err != nil {
+		t.Fatalf("AutoMigrate failed: %v", err)
+	}
+	for _, table := range []string{
+		"static_ip_manual_renew_templates",
+		"static_ip_manual_renew_template_plans",
+	} {
+		if !db.Migrator().HasTable(table) {
+			t.Fatalf("AutoMigrate did not create table %s", table)
+		}
+	}
+
+	legacy := &staticipdomain.Instance{
+		ConnectionID:       1,
+		ProviderProtocol:   constants.ConnectionProtocolIPDeep,
+		ExternalInstanceID: "legacy-ext-1",
+		Status:             constants.StaticIPStatusActive,
+	}
+	if err := db.Create(legacy).Error; err != nil {
+		t.Fatalf("create legacy instance: %v", err)
+	}
+	if err := db.Exec("UPDATE static_ip_instances SET source_type = '' WHERE id = ?", legacy.ID).Error; err != nil {
+		t.Fatalf("clear source_type: %v", err)
+	}
+	manual := &staticipdomain.Instance{
+		SourceType:         constants.StaticIPSourceManual,
+		ConnectionID:       0,
+		ProviderProtocol:   constants.StaticIPSourceManual,
+		ExternalInstanceID: "manual-ext-1",
+		Status:             constants.StaticIPStatusInStock,
+	}
+	if err := db.Create(manual).Error; err != nil {
+		t.Fatalf("create manual instance: %v", err)
+	}
+
+	if err := ensureStaticIPManualSchemaMigration(db); err != nil {
+		t.Fatalf("first backfill failed: %v", err)
+	}
+	if err := ensureStaticIPManualSchemaMigration(db); err != nil {
+		t.Fatalf("second backfill failed: %v", err)
+	}
+
+	var gotLegacy, gotManual staticipdomain.Instance
+	if err := db.First(&gotLegacy, legacy.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&gotManual, manual.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotLegacy.SourceType != constants.StaticIPSourceUpstream {
+		t.Fatalf("legacy source_type want upstream got %q", gotLegacy.SourceType)
+	}
+	if gotManual.SourceType != constants.StaticIPSourceManual {
+		t.Fatalf("manual source_type must remain manual, got %q", gotManual.SourceType)
 	}
 }

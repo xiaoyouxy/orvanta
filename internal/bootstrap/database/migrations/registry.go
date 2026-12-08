@@ -96,6 +96,8 @@ func AutoMigrate() error {
 		&staticipdomain.Instance{},
 		&staticipdomain.RenewPlan{},
 		&staticipdomain.Operation{},
+		&staticipdomain.ManualRenewTemplate{},
+		&staticipdomain.ManualRenewTemplatePlan{},
 		&staticipsupplydomain.ProductLine{},
 		&staticipsupplydomain.SKURoute{},
 		&downstreamcallbackdomain.OrderRef{},
@@ -162,6 +164,9 @@ func AutoMigrate() error {
 	if err := ensureProcurementOrderForeignKeyConstraint(); err != nil {
 		return err
 	}
+	if err := ensureStaticIPManualSchemaMigration(db); err != nil {
+		return err
+	}
 	if db.Migrator().HasColumn(&productdomain.Product{}, "price_currency") {
 		if err := db.Migrator().DropColumn(&productdomain.Product{}, "price_currency"); err != nil {
 			return err
@@ -197,4 +202,23 @@ func backfillPendingOrderRiskIPs(db *gorm.DB) error {
 		}
 		return nil
 	})
+}
+
+func ensureStaticIPManualSchemaMigration(db *gorm.DB) error {
+	if err := db.Model(&staticipdomain.Instance{}).
+		Where("source_type IS NULL OR source_type = ''").
+		UpdateColumn("source_type", constants.StaticIPSourceUpstream).Error; err != nil {
+		return err
+	}
+	if err := db.Model(&staticipdomain.Operation{}).
+		Where("source_type IS NULL OR source_type = ''").
+		UpdateColumn("source_type", constants.StaticIPSourceUpstream).Error; err != nil {
+		return err
+	}
+	if db.Dialector.Name() == "postgres" {
+		if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uniq_static_ip_manual_active_cred ON static_ip_instances (host, port, username) WHERE source_type = 'manual' AND status <> 'released' AND deleted_at IS NULL`).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

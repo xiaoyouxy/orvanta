@@ -64,6 +64,10 @@ type SKUMappingMeta struct {
 
 // InstanceListFilter 静态 IP 实例分页筛选条件。
 type InstanceListFilter struct {
+	SourceType         string
+	ManualTemplateID   uint
+	LocalProductID     uint
+	Protocol           string
 	UserID             uint
 	UserEmail          string
 	ConnectionID       uint
@@ -75,6 +79,7 @@ type InstanceListFilter struct {
 	Status             string
 	ExitIP             string
 	Keyword            string
+	ExcludeExpired     bool
 	Page               int
 	PageSize           int
 }
@@ -193,6 +198,8 @@ type CreateRenewOrderInput struct {
 	InstanceIDs         []uint
 	RenewPlanID         uint
 	ClientIP            string
+	ResellerID          *uint
+	ResellerDomain      string
 	AffiliateCode       string
 	AffiliateVisitorKey string
 	SkipAffiliate       bool
@@ -200,6 +207,8 @@ type CreateRenewOrderInput struct {
 
 // CreateRenewOrderCommand 是经应用层校验与计价后的续费/升配操作订单落库命令。
 type CreateRenewOrderCommand struct {
+	SourceType          string
+	FulfillmentType     string
 	UserID              uint
 	ConnectionID        uint
 	ActionType          string
@@ -217,6 +226,9 @@ type CreateRenewOrderCommand struct {
 	TotalAmount         money.Amount
 	Currency            string
 	ClientIP            string
+	ResellerID          *uint
+	ResellerDomain      string
+	MaxExpiresAt        *time.Time
 	AffiliateCode       string
 	AffiliateVisitorKey string
 	SkipAffiliate       bool

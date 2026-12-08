@@ -2910,3 +2910,60 @@ func TestUserInstanceViewPendingOperationIDAndAdminOperationFilters(t *testing.T
 		t.Fatalf("filter by initial buy order_no want inst1, got total=%d items=%+v err=%v", total, byBuyOrder, err)
 	}
 }
+
+func TestManualRenewPlanOptionListAndCapabilities(t *testing.T) {
+	list := staticipdomain.ManualRenewPlanOptionList{
+		{
+			ID:           1,
+			Name:         "30天",
+			DurationDays: 30,
+			PriceAmount:  money.FromDecimal(decimal.RequireFromString("25.50")),
+			Currency:     "CNY",
+			IsActive:     true,
+			SortOrder:    1,
+		},
+	}
+
+	raw, err := list.Value()
+	if err != nil {
+		t.Fatalf("Value() failed: %v", err)
+	}
+
+	var fromString staticipdomain.ManualRenewPlanOptionList
+	if err := fromString.Scan(raw); err != nil {
+		t.Fatalf("Scan(string) failed: %v", err)
+	}
+	if len(fromString) != 1 || fromString[0].DurationDays != 30 || fromString[0].PriceAmount.String() != "25.50" {
+		t.Fatalf("unexpected decoded list from string: %#v", fromString)
+	}
+
+	var fromBytes staticipdomain.ManualRenewPlanOptionList
+	if err := fromBytes.Scan([]byte(raw.(string))); err != nil {
+		t.Fatalf("Scan([]byte) failed: %v", err)
+	}
+	if len(fromBytes) != 1 || fromBytes[0].Currency != "CNY" {
+		t.Fatalf("unexpected decoded list from bytes: %#v", fromBytes)
+	}
+
+	var invalid staticipdomain.ManualRenewPlanOptionList
+	if err := invalid.Scan(12345); err == nil {
+		t.Fatal("expected error scanning unsupported int type")
+	}
+
+	caps := staticipdomain.ManualCapabilities(12)
+	if !caps.SupportsRenew || caps.SupportsExpiredRenew || caps.SupportsCatalogSync || caps.SupportsChangePassword || caps.SupportsChangeBandwidth {
+		t.Fatalf("unexpected manual capabilities: %#v", caps)
+	}
+	if caps.RenewCutoffMinutes != 720 {
+		t.Fatalf("RenewCutoffMinutes want 720 got %d", caps.RenewCutoffMinutes)
+	}
+	if zero := staticipdomain.ManualCapabilities(-3); zero.RenewCutoffMinutes != 0 {
+		t.Fatalf("negative cutoff hours should clamp to 0 minutes, got %d", zero.RenewCutoffMinutes)
+	}
+	if (staticipdomain.Instance{SourceType: ""}).EffectiveSourceType() != constants.StaticIPSourceUpstream {
+		t.Fatal("empty source_type must resolve to upstream")
+	}
+	if !(staticipdomain.Instance{SourceType: constants.StaticIPSourceManual}).IsManual() {
+		t.Fatal("manual source_type must report IsManual() == true")
+	}
+}

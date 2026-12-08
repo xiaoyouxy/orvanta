@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/dujiao-next/internal/shared/staticippricing"
@@ -15,52 +16,94 @@ import (
 
 // Instance 表示一条已开通并归属于注册会员的静态 IP 资产实例（供应商无关）。
 type Instance struct {
-	ID                 uint         `gorm:"primarykey" json:"id"`
-	UserID             uint         `gorm:"index;not null" json:"user_id"`
-	OrderID            uint         `gorm:"index;not null" json:"order_id"`
-	OrderNo            string       `gorm:"type:varchar(64);index;not null" json:"order_no"`
-	ProcurementOrderID uint         `gorm:"index;not null" json:"procurement_order_id"`
-	PendingOperationID uint         `gorm:"index;not null;default:0" json:"pending_operation_id"`
-	ConnectionID       uint         `gorm:"uniqueIndex:uniq_static_ip_conn_ext;index;not null" json:"connection_id"`
-	ProviderProtocol   string       `gorm:"type:varchar(32);not null" json:"provider_protocol"`
-	LocalProductID     uint         `gorm:"index;not null" json:"local_product_id"`
-	LocalSKUID         uint         `gorm:"column:local_sku_id;index;not null" json:"local_sku_id"`
-	ProductLineID      uint         `gorm:"index;not null;default:0" json:"product_line_id"`
-	UpstreamOrderNo    string       `gorm:"type:varchar(64);index;not null;default:''" json:"upstream_order_no"`
-	SpecKey            string       `gorm:"type:varchar(160);index;not null;default:''" json:"spec_key"`
-	ExternalInstanceID string       `gorm:"type:varchar(128);uniqueIndex:uniq_static_ip_conn_ext;not null" json:"external_instance_id"`
-	ProxyType          string       `gorm:"type:varchar(32);not null;default:''" json:"proxy_type"`
-	AreaCode           string       `gorm:"type:varchar(64);not null;default:''" json:"area_code"`
-	AreaName           string       `gorm:"type:varchar(120);not null;default:''" json:"area_name"`
-	CountryCode        string       `gorm:"type:varchar(64);not null;default:''" json:"country_code"`
-	CountryName        string       `gorm:"type:varchar(120);not null;default:''" json:"country_name"`
-	CityCode           string       `gorm:"type:varchar(64);not null;default:''" json:"city_code"`
-	CityName           string       `gorm:"type:varchar(120);not null;default:''" json:"city_name"`
-	Host               string       `gorm:"type:varchar(255);not null;default:''" json:"host"`
-	ExitIP             string       `gorm:"type:varchar(64);index;not null;default:''" json:"exit_ip"`
-	Port               string       `gorm:"type:varchar(16);not null;default:''" json:"port"`
-	Username           string       `gorm:"type:varchar(128);not null;default:''" json:"username"`
-	Password           string       `gorm:"type:varchar(128);not null;default:''" json:"password"`
-	AuthMode           string       `gorm:"type:varchar(32);not null;default:''" json:"auth_mode"`
-	Protocol           string       `gorm:"type:varchar(32);not null;default:''" json:"protocol"`
-	Status             string       `gorm:"type:varchar(32);index;not null;default:'active'" json:"status"`
-	UserNote           string       `gorm:"type:varchar(255);not null;default:''" json:"user_note"`
-	NativeType         int          `gorm:"not null;default:0" json:"native_type"`
-	Mbps               int          `gorm:"not null;default:0" json:"mbps"`
-	IsSpecialOffer     bool         `gorm:"not null;default:false" json:"is_special_offer"`
-	ActivatedAt        *time.Time   `json:"activated_at,omitempty"`
-	ExpireAt           *time.Time   `gorm:"index" json:"expire_at,omitempty"`
-	RenewCutoffAt      *time.Time   `gorm:"index" json:"renew_cutoff_at,omitempty"`
-	LastSyncedAt       *time.Time   `json:"last_synced_at,omitempty"`
-	RemindedTierDays   int          `gorm:"not null;default:0" json:"reminded_tier_days"`
-	RemindedExpireAt   *time.Time   `json:"reminded_expire_at,omitempty"`
-	ProviderMeta       jsonmap.JSON `gorm:"type:json" json:"provider_meta,omitempty"`
-	CreatedAt          time.Time    `gorm:"index" json:"created_at"`
-	UpdatedAt          time.Time    `gorm:"index" json:"updated_at"`
-	DeletedAt          *time.Time   `gorm:"index" json:"-"`
+	ID                 uint                      `gorm:"primarykey" json:"id"`
+	SourceType         string                    `gorm:"type:varchar(32);index;not null;default:'upstream'" json:"source_type"`
+	ManualTemplateID   uint                      `gorm:"index;not null;default:0" json:"manual_template_id"`
+	AllowRenew         bool                      `gorm:"not null;default:false" json:"allow_renew"`
+	CustomRenewPlans   ManualRenewPlanOptionList `gorm:"type:json" json:"custom_renew_plans,omitempty"`
+	AdminNote          string                    `gorm:"type:varchar(255);not null;default:''" json:"admin_note"`
+	UserID             uint                      `gorm:"index;not null" json:"user_id"`
+	OrderID            uint                      `gorm:"index;not null" json:"order_id"`
+	OrderNo            string                    `gorm:"type:varchar(64);index;not null" json:"order_no"`
+	ProcurementOrderID uint                      `gorm:"index;not null" json:"procurement_order_id"`
+	PendingOperationID uint                      `gorm:"index;not null;default:0" json:"pending_operation_id"`
+	ConnectionID       uint                      `gorm:"uniqueIndex:uniq_static_ip_conn_ext;index;not null" json:"connection_id"`
+	ProviderProtocol   string                    `gorm:"type:varchar(32);not null" json:"provider_protocol"`
+	LocalProductID     uint                      `gorm:"index;not null" json:"local_product_id"`
+	LocalSKUID         uint                      `gorm:"column:local_sku_id;index;not null" json:"local_sku_id"`
+	ProductLineID      uint                      `gorm:"index;not null;default:0" json:"product_line_id"`
+	UpstreamOrderNo    string                    `gorm:"type:varchar(64);index;not null;default:''" json:"upstream_order_no"`
+	SpecKey            string                    `gorm:"type:varchar(160);index;not null;default:''" json:"spec_key"`
+	ExternalInstanceID string                    `gorm:"type:varchar(128);uniqueIndex:uniq_static_ip_conn_ext;not null" json:"external_instance_id"`
+	ProxyType          string                    `gorm:"type:varchar(32);not null;default:''" json:"proxy_type"`
+	AreaCode           string                    `gorm:"type:varchar(64);not null;default:''" json:"area_code"`
+	AreaName           string                    `gorm:"type:varchar(120);not null;default:''" json:"area_name"`
+	CountryCode        string                    `gorm:"type:varchar(64);not null;default:''" json:"country_code"`
+	CountryName        string                    `gorm:"type:varchar(120);not null;default:''" json:"country_name"`
+	CityCode           string                    `gorm:"type:varchar(64);not null;default:''" json:"city_code"`
+	CityName           string                    `gorm:"type:varchar(120);not null;default:''" json:"city_name"`
+	Host               string                    `gorm:"type:varchar(255);not null;default:''" json:"host"`
+	ExitIP             string                    `gorm:"type:varchar(64);index;not null;default:''" json:"exit_ip"`
+	Port               string                    `gorm:"type:varchar(16);not null;default:''" json:"port"`
+	Username           string                    `gorm:"type:varchar(128);not null;default:''" json:"username"`
+	Password           string                    `gorm:"type:varchar(128);not null;default:''" json:"password"`
+	AuthMode           string                    `gorm:"type:varchar(32);not null;default:''" json:"auth_mode"`
+	Protocol           string                    `gorm:"type:varchar(32);not null;default:''" json:"protocol"`
+	Status             string                    `gorm:"type:varchar(32);index;not null;default:'active'" json:"status"`
+	UserNote           string                    `gorm:"type:varchar(255);not null;default:''" json:"user_note"`
+	NativeType         int                       `gorm:"not null;default:0" json:"native_type"`
+	Mbps               int                       `gorm:"not null;default:0" json:"mbps"`
+	IsSpecialOffer     bool                      `gorm:"not null;default:false" json:"is_special_offer"`
+	ActivatedAt        *time.Time                `json:"activated_at,omitempty"`
+	ExpireAt           *time.Time                `gorm:"index" json:"expire_at,omitempty"`
+	RenewCutoffAt      *time.Time                `gorm:"index" json:"renew_cutoff_at,omitempty"`
+	LastSyncedAt       *time.Time                `json:"last_synced_at,omitempty"`
+	RemindedTierDays   int                       `gorm:"not null;default:0" json:"reminded_tier_days"`
+	RemindedExpireAt   *time.Time                `json:"reminded_expire_at,omitempty"`
+	ProviderMeta       jsonmap.JSON              `gorm:"type:json" json:"provider_meta,omitempty"`
+	CreatedAt          time.Time                 `gorm:"index" json:"created_at"`
+	UpdatedAt          time.Time                 `gorm:"index" json:"updated_at"`
+	DeletedAt          *time.Time                `gorm:"index" json:"-"`
 }
 
 func (Instance) TableName() string { return "static_ip_instances" }
+
+// IsManual 判断实例是否为商户自有托管静态 IP。
+func (i Instance) IsManual() bool {
+	return strings.TrimSpace(i.SourceType) == constants.StaticIPSourceManual
+}
+
+// EffectiveSourceType 返回实例规范化后的托管来源，空值按存量上游处理。
+func (i Instance) EffectiveSourceType() string {
+	if i.IsManual() {
+		return constants.StaticIPSourceManual
+	}
+	return constants.StaticIPSourceUpstream
+}
+
+// ManualCapabilities 返回自有静态 IP 实例的能力矩阵，截止分钟数按系统设置动态计算。
+func ManualCapabilities(cutoffHours int) Capabilities {
+	if cutoffHours < 0 {
+		cutoffHours = 0
+	}
+	return Capabilities{
+		SupportsCatalogSync:     false,
+		SupportsRenew:           true,
+		SupportsChangePassword:  false,
+		SupportsChangeBandwidth: false,
+		SupportsReplaceIP:       false,
+		SupportsPerIPWhitelist:  false,
+		SupportsCancelOrder:     false,
+		SupportsWebhook:         false,
+		IdempotentOnReqOrderNo:  false,
+		SupportsLiveQuote:       false,
+		SupportsLiveStock:       false,
+		SupportsExpiredRenew:    false,
+		RenewCutoffMinutes:      cutoffHours * 60,
+		RenewScope:              "instance",
+		SupportsCustomPassword:  false,
+	}
+}
 
 // RenewPlan 表示方案 2A 下按连接与 SKU/规格配置的站内多周期续费价。
 type RenewPlan struct {
@@ -286,47 +329,52 @@ type UserRenewPlanView struct {
 
 // UserInstanceView 是前台会员“我的静态 IP”返回的实例视图。
 type UserInstanceView struct {
-	ID                 uint                `json:"id"`
-	UserID             uint                `json:"user_id"`
-	OrderID            uint                `json:"order_id"`
-	OrderNo            string              `json:"order_no"`
-	ConnectionID       uint                `json:"connection_id"`
-	ProviderProtocol   string              `json:"provider_protocol"`
-	LocalProductID     uint                `json:"local_product_id"`
-	LocalSKUID         uint                `json:"local_sku_id"`
-	SpecKey            string              `json:"spec_key"`
-	ExternalInstanceID string              `json:"external_instance_id"`
-	ProxyType          string              `json:"proxy_type"`
-	AreaCode           string              `json:"area_code"`
-	AreaName           string              `json:"area_name"`
-	CountryCode        string              `json:"country_code"`
-	CountryName        string              `json:"country_name"`
-	CityCode           string              `json:"city_code"`
-	CityName           string              `json:"city_name"`
-	Host               string              `json:"host"`
-	ExitIP             string              `json:"exit_ip"`
-	Port               string              `json:"port"`
-	Username           string              `json:"username"`
-	Password           string              `json:"password"`
-	Protocol           string              `json:"protocol"`
-	Status             string              `json:"status"`
-	PendingOperationID uint                `json:"pending_operation_id"`
-	UserNote           string              `json:"user_note"`
-	NativeType         int                 `json:"native_type"`
-	Mbps               int                 `json:"mbps"`
-	IsSpecialOffer     bool                `json:"is_special_offer"`
-	ActivatedAt        *time.Time          `json:"activated_at,omitempty"`
-	ExpireAt           *time.Time          `json:"expire_at,omitempty"`
-	RenewCutoffAt      *time.Time          `json:"renew_cutoff_at,omitempty"`
-	LastSyncedAt       *time.Time          `json:"last_synced_at,omitempty"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
-	Capabilities       Capabilities        `json:"capabilities"`
-	CanRenew           bool                `json:"can_renew"`
-	RenewPlans         []UserRenewPlanView `json:"renew_plans"`
-	CanChangeBandwidth bool                `json:"can_change_bandwidth"`
-	BandwidthStepMbps  int                 `json:"bandwidth_step_mbps,omitempty"`
-	BandwidthOptions   []int               `json:"bandwidth_options,omitempty"`
+	ID                      uint                `json:"id"`
+	SourceType              string              `json:"source_type"`
+	ManualTemplateID        uint                `json:"manual_template_id"`
+	HasCustomRenewPlans     bool                `json:"has_custom_renew_plans"`
+	UserID                  uint                `json:"user_id"`
+	OrderID                 uint                `json:"order_id"`
+	OrderNo                 string              `json:"order_no"`
+	ConnectionID            uint                `json:"connection_id"`
+	ProviderProtocol        string              `json:"provider_protocol"`
+	LocalProductID          uint                `json:"local_product_id"`
+	LocalSKUID              uint                `json:"local_sku_id"`
+	SpecKey                 string              `json:"spec_key"`
+	ExternalInstanceID      string              `json:"external_instance_id"`
+	ProxyType               string              `json:"proxy_type"`
+	AreaCode                string              `json:"area_code"`
+	AreaName                string              `json:"area_name"`
+	CountryCode             string              `json:"country_code"`
+	CountryName             string              `json:"country_name"`
+	CityCode                string              `json:"city_code"`
+	CityName                string              `json:"city_name"`
+	Host                    string              `json:"host"`
+	ExitIP                  string              `json:"exit_ip"`
+	Port                    string              `json:"port"`
+	Username                string              `json:"username"`
+	Password                string              `json:"password"`
+	Protocol                string              `json:"protocol"`
+	Status                  string              `json:"status"`
+	PendingOperationID      uint                `json:"pending_operation_id"`
+	PendingOperationStatus  string              `json:"pending_operation_status,omitempty"`
+	PendingOperationOrderNo string              `json:"pending_operation_order_no,omitempty"`
+	UserNote                string              `json:"user_note"`
+	NativeType              int                 `json:"native_type"`
+	Mbps                    int                 `json:"mbps"`
+	IsSpecialOffer          bool                `json:"is_special_offer"`
+	ActivatedAt             *time.Time          `json:"activated_at,omitempty"`
+	ExpireAt                *time.Time          `json:"expire_at,omitempty"`
+	RenewCutoffAt           *time.Time          `json:"renew_cutoff_at,omitempty"`
+	LastSyncedAt            *time.Time          `json:"last_synced_at,omitempty"`
+	CreatedAt               time.Time           `json:"created_at"`
+	UpdatedAt               time.Time           `json:"updated_at"`
+	Capabilities            Capabilities        `json:"capabilities"`
+	CanRenew                bool                `json:"can_renew"`
+	RenewPlans              []UserRenewPlanView `json:"renew_plans"`
+	CanChangeBandwidth      bool                `json:"can_change_bandwidth"`
+	BandwidthStepMbps       int                 `json:"bandwidth_step_mbps,omitempty"`
+	BandwidthOptions        []int               `json:"bandwidth_options,omitempty"`
 }
 
 // AdminInstanceView 是后台管理返回的静态 IP 实例视图。

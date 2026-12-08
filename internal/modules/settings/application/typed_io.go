@@ -91,6 +91,22 @@ func (s *Service) GetUpstreamSyncInterval(fallbackInterval string) (time.Duratio
 	return time.Duration(config.IntervalMinutes) * time.Minute, nil
 }
 
+// GetStaticIPManualSetting 获取自有静态 IP 托管配置（优先 settings，空时回退默认）。
+func (s *Service) GetStaticIPManualSetting() (settingsintegration.StaticIPManualSetting, error) {
+	fallback := settingsintegration.DefaultStaticIPManualSetting()
+	if s == nil {
+		return fallback, nil
+	}
+	value, err := s.GetByKey(constants.SettingKeyStaticIPManualConfig)
+	if err != nil {
+		return fallback, err
+	}
+	if value == nil {
+		return fallback, nil
+	}
+	return settingsintegration.DecodeStaticIPManualSetting(value, fallback), nil
+}
+
 // GetNotificationCenterSetting 获取通知中心配置（优先 settings，空时回退默认）。
 func (s *Service) GetNotificationCenterSetting() (settingsmessaging.NotificationCenterSetting, error) {
 	fallback := settingsmessaging.NotificationCenterDefaultSetting()

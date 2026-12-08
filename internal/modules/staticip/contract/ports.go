@@ -98,3 +98,8 @@ type OrderReader interface {
 type CurrencyProvider interface {
 	GetSiteCurrency(defaultValue string) (string, error)
 }
+
+// ManualConfigReader 读取自有静态 IP 托管系统配置（在开启事务前调用）。
+type ManualConfigReader interface {
+	GetManualRenewCutoffHours() int
+}

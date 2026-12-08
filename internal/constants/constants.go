@@ -454,8 +454,14 @@ const (
 	ProcurementActionChangeBandwidth = "change_bandwidth"
 )
 
+const (
+	StaticIPSourceUpstream = "upstream"
+	StaticIPSourceManual   = "manual"
+)
+
 // 静态 IP 实例状态常量
 const (
+	StaticIPStatusInStock      = "in_stock"
 	StaticIPStatusProvisioning = "provisioning"
 	StaticIPStatusActive       = "active"
 	StaticIPStatusExpiringSoon = "expiring_soon"
@@ -467,6 +473,7 @@ const (
 // 静态 IP 操作单状态常量
 const (
 	StaticIPOperationStatusPending   = "pending"
+	StaticIPOperationStatusPaid      = "paid"
 	StaticIPOperationStatusCompleted = "completed"
 	StaticIPOperationStatusFailed    = "failed"
 	StaticIPOperationStatusCanceled  = "canceled"
@@ -542,6 +549,9 @@ const (
 	SettingFieldUpstreamSyncPageSize    = "sync_page_size"
 	SettingFieldUpstreamSyncMaxPages    = "sync_max_pages"
 	SettingFieldUpstreamSyncConcurrency = "sync_conn_concurrency"
+
+	SettingKeyStaticIPManualConfig       = "static_ip_manual_config"
+	SettingFieldStaticIPRenewCutoffHours = "renew_cutoff_hours"
 
 	SettingKeyCallbackRoutesConfig = "callback_routes_config"
 

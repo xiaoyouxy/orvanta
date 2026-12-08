@@ -22,6 +22,7 @@ func TestDefaultSettingRegistryCoversLegacyNormalizedKeys(t *testing.T) {
 		constants.SettingKeyPaymentConfig,
 		constants.SettingKeyRegistrationConfig,
 		constants.SettingKeySiteConfig,
+		constants.SettingKeyStaticIPManualConfig,
 		constants.SettingKeyTelegramAuthConfig,
 		constants.SettingKeyTelegramBotConfig,
 		constants.SettingKeyUpstreamSyncConfig,
@@ -137,4 +138,41 @@ func TestPaymentFeeConfigDefaultsSafeAndNormalizesSwitches(t *testing.T) {
 	if got := service.GetPaymentFeeConfig(); got != (PaymentFeeConfig{CustomerFeeEnabled: true, ReuseLegacyOrderFeePayment: true}) {
 		t.Fatalf("payment fee config mismatch: %#v", got)
 	}
+}
+
+func TestGetStaticIPManualSettingDefaultAndUpdate(t *testing.T) {
+	repo := newMockSettingRepo()
+	svc := NewService(repo)
+
+	def, err := svc.GetStaticIPManualSetting()
+	if err != nil {
+		t.Fatalf("GetStaticIPManualSetting default failed: %v", err)
+	}
+	if def.RenewCutoffHours != 12 {
+		t.Fatalf("default renew_cutoff_hours want 12 got %d", def.RenewCutoffHours)
+	}
+
+	updated, err := svc.Update(constants.SettingKeyStaticIPManualConfig, map[string]interface{}{
+		constants.SettingFieldStaticIPRenewCutoffHours: 6,
+	})
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	assertSettingIntValue(t, updated, constants.SettingFieldStaticIPRenewCutoffHours, 6)
+
+	got, err := svc.GetStaticIPManualSetting()
+	if err != nil {
+		t.Fatalf("GetStaticIPManualSetting after update failed: %v", err)
+	}
+	if got.RenewCutoffHours != 6 {
+		t.Fatalf("updated renew_cutoff_hours want 6 got %d", got.RenewCutoffHours)
+	}
+
+	clamped, err := svc.Update(constants.SettingKeyStaticIPManualConfig, map[string]interface{}{
+		constants.SettingFieldStaticIPRenewCutoffHours: 999,
+	})
+	if err != nil {
+		t.Fatalf("Update clamp failed: %v", err)
+	}
+	assertSettingIntValue(t, clamped, constants.SettingFieldStaticIPRenewCutoffHours, 720)
 }

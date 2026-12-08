@@ -72,6 +72,10 @@ var defaultSettingRegistry = MustNewRegistry(
 		Normalize: settingsintegration.NormalizeUpstreamSyncConfigJSON,
 	},
 	Definition{
+		Key:       constants.SettingKeyStaticIPManualConfig,
+		Normalize: settingsintegration.NormalizeStaticIPManualSettingJSON,
+	},
+	Definition{
 		Key:       constants.SettingKeyCallbackRoutesConfig,
 		Normalize: settingsintegration.NormalizeCallbackRoutesSettingJSON,
 		Effects:   []Effect{EffectInvalidateCallbackRoutesCache},
