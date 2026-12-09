@@ -24,3 +24,4 @@ internal/web/dist/
 .openidea/
 *.iml
 skills-lock.json
+docs/
