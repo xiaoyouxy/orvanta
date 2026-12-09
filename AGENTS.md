@@ -6,7 +6,7 @@
 
 ## 项目速览
 
-- Go 1.26 后端（Gin + GORM，SQLite / PostgreSQL）+ 两个 Vue 3 SPA：`frontend/user/`（前台 :5173）、`frontend/admin/`（后台 :5174）。
+- Go 1.26 后端（Gin + GORM，以 PostgreSQL 为唯一目标数据库）+ 两个 Vue 3 SPA：`frontend/user/`（前台 :5173）、`frontend/admin/`（后台 :5174）。
 - 生产是 **单二进制**：前端产物经 `go:embed`（`-tags fullstack`）打进后端，一个进程一个端口。不带 tag 编译只有 API，本地开发默认走这条。
 - 后端是模块化单体：`internal/modules/<name>/{domain,application,infrastructure,transport,contract}`，装配在 `internal/bootstrap/`，跨模块用例在 `internal/workflows/`。
 
@@ -15,7 +15,7 @@
 - 动手前先读相关代码，沿真实调用链走一遍；修 bug 找根因，改共享函数前先查全部调用方。
 - **只做任务要求的改动**：不顺手重构、不改无关格式、不升级依赖、不新增依赖（确需新增先说明理由）。
 - 优先复用仓库里已有的模块、工具函数和组件，不要重复造轮子。
-- **代码自解释，克制写注释**：禁止写复述代码的函数体步骤旁白（如 `// 1. 校验参数`）、测试步骤编号注释、Vue 模板分区横幅（如 `<!-- Empty State -->`）和为未收口规避写法辩护的注释；仅保留导出契约 GoDoc 与外部依赖/平台硬约束说明（如 SQLite `MaxOpenConns=1` 死锁边界）。
+- **代码自解释，克制写注释**：禁止写复述代码的函数体步骤旁白（如 `// 1. 校验参数`）、测试步骤编号注释、Vue 模板分区横幅（如 `<!-- Empty State -->`）和为未收口规避写法辩护的注释；仅保留导出契约 GoDoc 与外部依赖/平台硬约束说明（如 PostgreSQL 外键父表锁边界）。
 - 不确定的事实（接口、字段、配置项）去代码里查，不要猜，不要编造不存在的函数或路径。
 - 不要创建设计文档、审计报告、计划、AI 过程记录等文件提交进仓库；这类内容放在 PR 描述里。
 
@@ -26,12 +26,11 @@
    - 模块之间只能通过对方的 `contract/` 交互，禁止 import 其他模块内部包。
    - `internal/shared` 不依赖任何模块 / GORM / Gin；`internal/platform` 不依赖业务模块。
    - 测试失败时修代码，**不要改 architecture 测试去放行**。
-2. **SQLite 自锁死锁（极其重要）**：SQLite 的写连接运行在 `MaxOpenConns=1`；非事务的读走独立的只读连接池（`gormdb.useSQLiteReadPool`）。
-   因此事务内经全局 DB 的**写**会永久卡死，**读**不会卡死但读不到本事务未提交的数据——两者都是 bug。事务闭包（`WithinTransaction` / `WithTx(tx)`）内：
-   - 所有查询必须走事务句柄或绑定到它的 store，禁止触碰全局 DB 连接——包括间接调用会自己查库的 service（如读取设置）。
+2. **目标数据库与事务边界（极其重要）**：所有新功能设计、SQL、迁移与实跑验收统一以 **PostgreSQL** 为唯一目标数据库，不再新增 SQLite 兼容设计、SQLite 实跑或 SQLite 性能基线。事务闭包（`WithinTransaction` / `WithTx(tx)`）内：
+   - 所有读写必须走事务句柄或绑定到它的 store，禁止触碰全局 DB 连接（`gormdb.DB` / 外层 `.db`）或间接调用会自己查库的 service（如读取设置），否则读不到本事务未提交数据且触发 `service_transaction_boundary_test.go` 失败。
    - 需要的配置、设置 **在开启事务前读好**，以变量传入闭包。
    - 禁止在事务内发外部 HTTP 请求（支付网关等），提交后再调用。
-   - 同时兼容 SQLite 和 PostgreSQL：不要写只有一种数据库支持的 SQL，注意 SQLite 不支持并发写。
+   - 仓库存量单测中仍保留部分历史 SQLite 测试（如 `sku_migration_test.go`），在 `AutoMigrate` 新增 PostgreSQL 专有 DDL 时按 `db.Dialector.Name() == "postgres"` 门控，确保 `go test ./...` 持续通过。
 3. **后台 RBAC**：所有 `/api/v1/admin/...` 路由经过 Casbin。新增 / 删除 / 重命名 admin 路由时，必须同步更新
    `internal/authz/bootstrap.go` 的 `BuiltinRoleSeeds()`，否则只有超级管理员能访问。按职责归入角色：
    - 商品 / 分类 / 卡密 / 会员等级 → `operations`
@@ -93,15 +92,15 @@
 | 规则 | 自动化守卫 / 唯一入口 |
 | --- | --- |
 | 模块分层、禁止跨层/遗留包导入、单包文件预算 | `internal/architecture/dependencies_test.go`、`internal/architecture/*_structure_test.go`、`internal/architecture/complete_migration_guard_test.go` |
-| SQLite 事务闭包禁触 `gormdb.DB` / 外层 `.db`、应用层禁调 GORM | `internal/architecture/service_transaction_boundary_test.go` |
+| 事务闭包禁触 `gormdb.DB` / 外层 `.db`、应用层禁调 GORM | `internal/architecture/service_transaction_boundary_test.go` |
 | 领域层 `*SKUID` 显式 `column:...sku_id`、禁增 `bool` + `default:true` | `internal/persistence/gormutil/query_test.go`（存量 `default:true` 统一走 `gormutil.CreatePreservingFalseBools`） |
 | PostgreSQL 外键父表禁加 `FOR UPDATE` 行锁（避免与子表 `FOR KEY SHARE` 死锁） | `internal/persistence/gormutil/query_test.go`（`TestNoForUpdateOnFKReferencedParentTables`，统一走 `gormutil.LockForNoKeyUpdate()`） |
-| SQLite 测试与全量迁移显式启用并校验外键约束 | `internal/persistence/gormutil/query.go`（`EnableSQLiteForeignKeys`）、`internal/bootstrap/database/migrations/sku_migration_test.go`（`TestAutoMigrateSQLiteEnforcesForeignKeys`）、`internal/modules/staticipsupply/integrationtest/supply_test.go` |
+| 存量迁移与外键约束守卫（历史 SQLite 单测，非新增支持要求） | `internal/persistence/gormutil/query.go`（`EnableSQLiteForeignKeys`）、`internal/bootstrap/database/migrations/sku_migration_test.go`、`internal/modules/staticipsupply/integrationtest/supply_test.go` |
 | `gormstore` 联表查询（`Joins`）不得遗漏软删表 `deleted_at IS NULL` 过滤 | `internal/persistence/gormutil/query_test.go`（`TestStoreJoinsSoftDeleteRatchet`，`LEFT JOIN` 须写在 `ON` 子句） |
 | 渠道/Bot 推广访客键命名空间唯一真源与公开端保留前缀隔离 | `internal/shared/affiliatekey/visitor_key.go`、`internal/shared/affiliatekey/visitor_key_test.go`（禁在 `internal/modules/` 硬编码 `"channel:tg:"` / `"channel:"`） |
 | 后台 RBAC 预置角色路由全覆盖 | `internal/app/httpserver/rbac_coverage_test.go` |
 | 后端默认 CORS 允许 `X-Lang` | `internal/app/httpserver/middleware/middleware_test.go`（`defaultCORSAllowedHeaders`） |
-| `jsonmap` / `jsonslice` 兼容 SQLite `TEXT` 且非法类型显式报错 | `internal/shared/jsonmap/json_test.go`、`internal/shared/jsonslice/jsonslice_test.go` |
+| `jsonmap` / `jsonslice` 兼容文本扫描且非法类型显式报错 | `internal/shared/jsonmap/json_test.go`、`internal/shared/jsonslice/jsonslice_test.go` |
 | 后端 / 后台 / 前台三语 i18n key、非空与占位符一致 | `internal/i18n/messages_test.go`、`frontend/admin/src/i18n/i18n.test.ts`、`frontend/user/tests/i18nParity.test.ts` |
 | Admin 运行时路径（禁拼 `/admin/` 前缀、原生跳转走 `adminUrl()`） | `frontend/admin/src/utils/adminBase.test.ts` |
 | 前端禁止新增空 `catch` 吞错（预期 404 走 `silentStatuses` + `err.statusCode`） | `frontend/admin/src/api/emptyCatchGuard.test.ts`、`frontend/user/tests/emptyCatchGuard.test.ts` |
