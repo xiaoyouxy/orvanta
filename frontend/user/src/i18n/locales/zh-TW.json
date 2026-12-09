@@ -2200,6 +2200,13 @@
     "orderGuide": {
       "orderDetailHint": "靜態 IP 交付完成後，可前往個人中心「我的靜態 IP」複製連線字串、同步狀態或線上續費",
       "paymentHint": "支付完成後可在個人中心「我的靜態 IP」查看已開通的代理連線與續費管理"
+    },
+    "walletConfirm": {
+      "title": "確認使用錢包餘額支付",
+      "walletOnlyMessage": "本次訂單（含靜態 IP）總額 {totalAmount}，將從錢包餘額扣除 {walletAmount} 並立即提交處理，支付完成後不支援自助取消。確認繼續支付嗎？",
+      "mixedMessage": "本次訂單（含靜態 IP）總額 {totalAmount}，將先扣除錢包餘額 {walletAmount}，剩餘 {onlineAmount} 需透過線上渠道支付；未完成支付時預扣餘額可退回，支付完成後不支援自助取消。確認繼續嗎？",
+      "amountChanged": "訂單金額或錢包可用餘額已變化，請確認最新金額後重新提交",
+      "confirmButton": "確認扣款並支付"
     }
   }
 }

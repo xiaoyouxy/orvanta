@@ -1244,3 +1244,208 @@ test('StaticIPBuy duration cards render duration discount badges and reference p
   assert.ok(buySrc.includes("t('staticIpBuy.durationReferencePriceSr')"))
   assert.ok(buySrc.includes("t('staticIpBuy.originalPriceSr')"))
 })
+
+test('isStaticIPCartItem and hasStaticIPCartItems distinguish static IP cart items from regular products', async () => {
+  const { isStaticIPCartItem, hasStaticIPCartItems } = await import('../src/utils/staticIp.ts')
+
+  assert.equal(isStaticIPCartItem(null), false)
+  assert.equal(isStaticIPCartItem(undefined), false)
+  assert.equal(isStaticIPCartItem({}), false)
+  assert.equal(
+    isStaticIPCartItem({
+      productRoute: '/products/regular-card',
+      skuSpecValues: { edition: 'pro' },
+    }),
+    false,
+  )
+  assert.equal(
+    isStaticIPCartItem({
+      skuSpecValues: { country_code: 'US', city_code: 'LAX' },
+    }),
+    false,
+  )
+
+  assert.equal(isStaticIPCartItem({ productRoute: '/static-ips/buy' }), true)
+  assert.equal(isStaticIPCartItem({ productRoute: '  /static-ips/buy  ' }), true)
+  assert.equal(
+    isStaticIPCartItem({
+      skuSpecValues: { country_code: 'US', city_code: 'LAX', duration_days: 30 },
+    }),
+    true,
+  )
+  assert.equal(
+    isStaticIPCartItem({
+      skuSpecValues: { proxy_type: 'residential' },
+    }),
+    true,
+  )
+  assert.equal(
+    isStaticIPCartItem({
+      skuSpecValues: { area_code: 'us-lax' },
+    }),
+    true,
+  )
+  assert.equal(
+    isStaticIPCartItem({
+      skuSpecValues: { renew_spec_key: 'res_pro_bw:US:LAX:30d' },
+    }),
+    true,
+  )
+
+  assert.equal(hasStaticIPCartItems(null), false)
+  assert.equal(hasStaticIPCartItems(undefined), false)
+  assert.equal(hasStaticIPCartItems([]), false)
+  assert.equal(
+    hasStaticIPCartItems([
+      { productRoute: '/products/regular-a', skuSpecValues: { tier: 'basic' } },
+      { productRoute: '/products/regular-b', skuSpecValues: null },
+    ]),
+    false,
+  )
+  assert.equal(
+    hasStaticIPCartItems([
+      { productRoute: '/products/regular-a', skuSpecValues: { tier: 'basic' } },
+      { productRoute: '/static-ips/buy' },
+    ]),
+    true,
+  )
+  assert.equal(
+    hasStaticIPCartItems([
+      { productRoute: '/products/regular-a' },
+      { skuSpecValues: { country_code: 'JP', city_code: 'TYO', duration_days: 90 } },
+    ]),
+    true,
+  )
+})
+
+test('resolveStaticIPWalletConfirmPlan requires confirmation only for authenticated static IP wallet deductions', async () => {
+  const { resolveStaticIPWalletConfirmPlan } = await import('../src/utils/staticIp.ts')
+
+  assert.deepEqual(
+    resolveStaticIPWalletConfirmPlan({
+      isStaticIP: false,
+      isAuthenticated: true,
+      useBalance: true,
+      walletPaidCents: 3000,
+      onlinePayCents: 0,
+    }),
+    { required: false },
+  )
+
+  assert.deepEqual(
+    resolveStaticIPWalletConfirmPlan({
+      isStaticIP: true,
+      isAuthenticated: false,
+      useBalance: true,
+      walletPaidCents: 3000,
+      onlinePayCents: 0,
+    }),
+    { required: false },
+  )
+
+  assert.deepEqual(
+    resolveStaticIPWalletConfirmPlan({
+      isStaticIP: true,
+      isAuthenticated: true,
+      useBalance: false,
+      walletPaidCents: 3000,
+      onlinePayCents: 0,
+    }),
+    { required: false },
+  )
+
+  assert.deepEqual(
+    resolveStaticIPWalletConfirmPlan({
+      isStaticIP: true,
+      isAuthenticated: true,
+      useBalance: true,
+      walletPaidCents: 0,
+      onlinePayCents: 3000,
+    }),
+    { required: false },
+  )
+
+  assert.deepEqual(
+    resolveStaticIPWalletConfirmPlan({
+      isStaticIP: true,
+      isAuthenticated: true,
+      useBalance: true,
+      walletPaidCents: -100,
+      onlinePayCents: 3000,
+    }),
+    { required: false },
+  )
+
+  assert.deepEqual(
+    resolveStaticIPWalletConfirmPlan({
+      isStaticIP: true,
+      isAuthenticated: true,
+      useBalance: true,
+      walletPaidCents: Number.NaN,
+      onlinePayCents: 0,
+    }),
+    { required: false },
+  )
+
+  assert.deepEqual(
+    resolveStaticIPWalletConfirmPlan({
+      isStaticIP: true,
+      isAuthenticated: true,
+      useBalance: true,
+      walletPaidCents: 3000,
+      onlinePayCents: 0,
+    }),
+    { required: true, mode: 'wallet_only' },
+  )
+
+  assert.deepEqual(
+    resolveStaticIPWalletConfirmPlan({
+      isStaticIP: true,
+      isAuthenticated: true,
+      useBalance: true,
+      walletPaidCents: 1000,
+      onlinePayCents: 2000,
+    }),
+    { required: true, mode: 'wallet_and_online' },
+  )
+})
+
+test('buildStaticIPWalletConfirmOptions maps wallet_only and wallet_and_online copy keys with amounts', async () => {
+  const { buildStaticIPWalletConfirmOptions } = await import('../src/utils/staticIp.ts')
+  const calls: Array<{ key: string; params?: Record<string, unknown> }> = []
+  const fakeT = (key: string, params?: Record<string, unknown>) => {
+    calls.push({ key, params })
+    return params ? `${key}:${JSON.stringify(params)}` : key
+  }
+
+  const walletOnly = buildStaticIPWalletConfirmOptions({
+    t: fakeT,
+    mode: 'wallet_only',
+    walletAmount: '¥30.00',
+    onlineAmount: '¥0.00',
+    totalAmount: '¥30.00',
+  })
+  assert.equal(walletOnly.title, 'staticIpBuy.walletConfirm.title')
+  assert.equal(walletOnly.confirmText, 'staticIpBuy.walletConfirm.confirmButton')
+  assert.equal(walletOnly.cancelText, 'common.cancel')
+  assert.ok(walletOnly.message.startsWith('staticIpBuy.walletConfirm.walletOnlyMessage:'))
+  assert.deepEqual(calls.find((c) => c.key === 'staticIpBuy.walletConfirm.walletOnlyMessage')?.params, {
+    walletAmount: '¥30.00',
+    totalAmount: '¥30.00',
+  })
+
+  calls.length = 0
+  const mixed = buildStaticIPWalletConfirmOptions({
+    t: fakeT,
+    mode: 'wallet_and_online',
+    walletAmount: '¥10.00',
+    onlineAmount: '¥20.00',
+    totalAmount: '¥30.00',
+  })
+  assert.ok(mixed.message.startsWith('staticIpBuy.walletConfirm.mixedMessage:'))
+  assert.deepEqual(calls.find((c) => c.key === 'staticIpBuy.walletConfirm.mixedMessage')?.params, {
+    walletAmount: '¥10.00',
+    onlineAmount: '¥20.00',
+    totalAmount: '¥30.00',
+  })
+})

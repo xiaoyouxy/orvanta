@@ -329,17 +329,87 @@ export function isStaticIPFulfillment(fulfillment: unknown): boolean {
     return parseStaticIPDelivery(fulfillment) !== null
 }
 
+function hasStaticIPSpecFields(specValues: unknown): boolean {
+    if (!specValues || typeof specValues !== 'object') return false
+    const record = specValues as Record<string, unknown>
+    if (record.renew_spec_key) return true
+    if (record.proxy_type || record.area_code) return true
+    return Boolean(record.country_code && record.city_code && record.duration_days)
+}
+
 export function isStaticIPOrderItem(item: any): boolean {
     const snapshot = item?.sku_snapshot
     if (!snapshot || typeof snapshot !== 'object') return false
     if (snapshot.action === 'change_bandwidth' || snapshot.action === 'renew') return true
     if (snapshot.instance_id && snapshot.next_spec_key) return true
     if (snapshot.renew_plan_id || Array.isArray(snapshot.target_instance_ids)) return true
-    const specValues = snapshot.spec_values
-    if (!specValues || typeof specValues !== 'object') return false
-    if (specValues.renew_spec_key) return true
-    if (specValues.proxy_type || specValues.area_code) return true
-    return Boolean(specValues.country_code && specValues.city_code && specValues.duration_days)
+    return hasStaticIPSpecFields(snapshot.spec_values)
+}
+
+export function isStaticIPCartItem(
+    item: { productRoute?: string | null; skuSpecValues?: Record<string, any> | null } | null | undefined,
+): boolean {
+    if (!item) return false
+    if (cleanStr(item.productRoute) === '/static-ips/buy') return true
+    return hasStaticIPSpecFields(item.skuSpecValues)
+}
+
+export function hasStaticIPCartItems(
+    items: ReadonlyArray<{ productRoute?: string | null; skuSpecValues?: Record<string, any> | null }> | null | undefined,
+): boolean {
+    return Array.isArray(items) && items.some(isStaticIPCartItem)
+}
+
+export type StaticIPWalletConfirmPlan =
+    | { required: false }
+    | { required: true; mode: 'wallet_only' | 'wallet_and_online' }
+
+export function resolveStaticIPWalletConfirmPlan(input: {
+    isStaticIP: boolean
+    isAuthenticated: boolean
+    useBalance: boolean
+    walletPaidCents: number
+    onlinePayCents: number
+}): StaticIPWalletConfirmPlan {
+    if (!input.isStaticIP || !input.isAuthenticated || !input.useBalance || !(input.walletPaidCents > 0)) {
+        return { required: false }
+    }
+    return {
+        required: true,
+        mode: input.onlinePayCents > 0 ? 'wallet_and_online' : 'wallet_only',
+    }
+}
+
+export interface StaticIPWalletConfirmDialogOptions {
+    title: string
+    message: string
+    confirmText: string
+    cancelText: string
+}
+
+export function buildStaticIPWalletConfirmOptions(input: {
+    t: (key: string, params?: Record<string, unknown>) => string
+    mode: 'wallet_only' | 'wallet_and_online'
+    walletAmount: string
+    onlineAmount: string
+    totalAmount: string
+}): StaticIPWalletConfirmDialogOptions {
+    const { t, mode, walletAmount, onlineAmount, totalAmount } = input
+    return {
+        title: t('staticIpBuy.walletConfirm.title'),
+        message: mode === 'wallet_and_online'
+            ? t('staticIpBuy.walletConfirm.mixedMessage', {
+                walletAmount,
+                onlineAmount,
+                totalAmount,
+            })
+            : t('staticIpBuy.walletConfirm.walletOnlyMessage', {
+                walletAmount,
+                totalAmount,
+            }),
+        confirmText: t('staticIpBuy.walletConfirm.confirmButton'),
+        cancelText: t('common.cancel'),
+    }
 }
 
 export function isStaticIPFulfillmentContext(fulfillment: unknown, items?: any[]): boolean {

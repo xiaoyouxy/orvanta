@@ -2200,6 +2200,13 @@
     "orderGuide": {
       "orderDetailHint": "After delivery, manage your proxies, copy credentials, sync status, and renew in Personal Center > My Static IPs.",
       "paymentHint": "Once paid, view your delivered proxies and manage renewals in Personal Center > My Static IPs."
+    },
+    "walletConfirm": {
+      "title": "Confirm Wallet Balance Payment",
+      "walletOnlyMessage": "This order (with static IP items) totals {totalAmount}. {walletAmount} will be deducted from your wallet balance to submit it immediately, and paid orders cannot be self-canceled. Continue?",
+      "mixedMessage": "This order (with static IP items) totals {totalAmount}. {walletAmount} will be reserved from your wallet balance first, with the remaining {onlineAmount} paid online. Unpaid wallet holds are refundable, and paid orders cannot be self-canceled. Continue?",
+      "amountChanged": "The order total or wallet deduction has changed. Please review the updated amounts and submit again.",
+      "confirmButton": "Confirm & Pay"
     }
   }
 }

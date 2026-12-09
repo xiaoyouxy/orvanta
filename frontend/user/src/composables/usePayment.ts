@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NavigationFailureType, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { guestOrderAPI, paymentAPI, userOrderAPI, walletAPI } from '../api'
@@ -24,7 +24,8 @@ import {
 import QRCode from 'qrcode'
 import { type PageAlert } from '../utils/alerts'
 import { loadGuestOrderAuth, saveGuestOrderAuth } from '../utils/guestOrderAuth'
-import { resolveStaticIPPaymentNavigation } from '../utils/staticIp'
+import { buildStaticIPWalletConfirmOptions, isStaticIPOrderRecord, resolveStaticIPPaymentNavigation, resolveStaticIPWalletConfirmPlan } from '../utils/staticIp'
+import { useConfirmDialog } from './useConfirmDialog'
 
 /**
  * 支付页共享逻辑（classic + vault 双模板共用）。
@@ -36,6 +37,8 @@ export function usePayment() {
   const appStore = useAppStore()
   const telegramMiniAppStore = useTelegramMiniAppStore()
   const { t } = useI18n()
+  const { confirm, handleCancel: cancelConfirm } = useConfirmDialog()
+  let activeWalletConfirm = false
 
   const loading = ref(true)
   const submitting = ref(false)
@@ -514,6 +517,16 @@ export function usePayment() {
     if (!isChannelDisabledForAmount(channel)) return ''
     return channelAmountLimitHint(channel)
   })
+  const paymentBlockedReason = () => {
+    if (!orderNoResolved.value) return t('payment.orderNotFound')
+    if (orderCanceled.value) return t('payment.orderCanceled')
+    if (orderExpired.value) return t('payment.orderExpired')
+    if (walletOnlyPayment.value && expectedOnlinePayCents.value > 0) return t('payment.walletInsufficientHint')
+    if (!walletOnlyPayment.value && requiresOnlineChannel.value && !selectedChannelId.value) return t('payment.selectChannelError')
+    if (requiresOnlineChannel.value && selectedChannelAmountHint.value) return selectedChannelAmountHint.value
+    return ''
+  }
+
   const canSubmitPayment = computed(() => {
     if (submitting.value) return false
     if (walletOnlyPayment.value && expectedOnlinePayCents.value > 0) return false
@@ -1014,6 +1027,60 @@ export function usePayment() {
         startPolling()
         void captureCurrentPayment({ silent: true })
       } else {
+        await loadWallet()
+        debouncedLoadOrderPaymentChannels.cancel()
+        await loadOrderPaymentChannels()
+        await nextTick()
+        const refreshedBlockedReason = paymentBlockedReason()
+        if (refreshedBlockedReason) {
+          error.value = refreshedBlockedReason
+          return
+        }
+
+        const confirmPlan = resolveStaticIPWalletConfirmPlan({
+          isStaticIP: isStaticIPOrderRecord(order.value, orderItems.value),
+          isAuthenticated: true,
+          useBalance: useBalance.value,
+          walletPaidCents: expectedWalletPaidCents.value,
+          onlinePayCents: expectedOnlinePayCents.value,
+        })
+        if (confirmPlan.required) {
+          const snapshot = {
+            walletPaidCents: expectedWalletPaidCents.value,
+            onlinePayCents: expectedOnlinePayCents.value,
+            orderTotal: String(order.value?.total_amount ?? ''),
+          }
+          const totalAmount = formatMoney(snapshot.orderTotal, order.value?.currency)
+          activeWalletConfirm = true
+          let confirmed = false
+          try {
+            confirmed = await confirm(
+              buildStaticIPWalletConfirmOptions({
+                t,
+                mode: confirmPlan.mode,
+                walletAmount: expectedWalletPaidDisplay.value,
+                onlineAmount: expectedOnlinePayDisplay.value,
+                totalAmount,
+              }),
+            )
+          } finally {
+            activeWalletConfirm = false
+          }
+          if (!confirmed) return
+          const postConfirmBlockedReason = paymentBlockedReason()
+          if (postConfirmBlockedReason) {
+            error.value = postConfirmBlockedReason
+            return
+          }
+          if (
+            expectedWalletPaidCents.value !== snapshot.walletPaidCents
+            || expectedOnlinePayCents.value !== snapshot.onlinePayCents
+            || String(order.value?.total_amount ?? '') !== snapshot.orderTotal
+          ) {
+            error.value = t('staticIpBuy.walletConfirm.amountChanged')
+            return
+          }
+        }
         const payload: any = {
           order_no: orderNoResolved.value,
           use_balance: useBalance.value,
@@ -1326,6 +1393,10 @@ export function usePayment() {
   })
 
   onUnmounted(() => {
+    if (activeWalletConfirm) {
+      activeWalletConfirm = false
+      cancelConfirm()
+    }
     stopPolling()
     stopCountdown()
     if (redirectTimer.value) {

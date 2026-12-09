@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useCartStore, type CartItem } from '../stores/cart'
@@ -17,6 +17,8 @@ import { saveGuestOrderAuth } from '../utils/guestOrderAuth'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
 import { useLocalized, useProductLabels } from './useProduct'
+import { useConfirmDialog } from './useConfirmDialog'
+import { buildStaticIPWalletConfirmOptions, hasStaticIPCartItems, resolveStaticIPWalletConfirmPlan } from '../utils/staticIp'
 
 interface ManualFormField {
   key: string
@@ -51,6 +53,8 @@ export function useCheckout() {
   const appStore = useAppStore()
   const userAuthStore = useUserAuthStore()
   const { t } = useI18n()
+  const { confirm, handleCancel: cancelConfirm } = useConfirmDialog()
+  let activeWalletConfirm = false
 
   const { getLocalizedText, siteCurrency, formatPrice } = useLocalized()
   const { resolveWholesalePriceAmount } = useProductLabels()
@@ -587,9 +591,8 @@ export function useCheckout() {
     guestTurnstileToken.value = ''
   }
 
-  const canSubmit = computed(() => {
+  const isReadyToSubmit = computed(() => {
     if (syncingStock.value) return false
-    if (submitting.value) return false
     if (cartItems.value.length === 0) return false
     if (!manualFormValidation.value.valid) return false
     if (cartItems.value.some((item) => itemStockExceeded(item))) return false
@@ -609,6 +612,8 @@ export function useCheckout() {
     }
     return false
   })
+
+  const canSubmit = computed(() => !submitting.value && isReadyToSubmit.value)
 
   const submitBlockedReason = computed(() => {
     if (syncingStock.value) return t('checkout.stockSyncing')
@@ -820,10 +825,65 @@ export function useCheckout() {
 
     submitting.value = true
     try {
-      await loadPreviewNow()
+      await Promise.all([loadPreviewNow(), loadWalletBalance()])
+      debouncedLoadOrderPaymentChannels.cancel()
+      await loadOrderPaymentChannels()
+      await nextTick()
       if (previewError.value) {
         error.value = previewError.value
         return
+      }
+      if (!isReadyToSubmit.value) {
+        error.value = submitBlockedReason.value || t('checkout.errors.submitFailed')
+        return
+      }
+
+      const confirmPlan = resolveStaticIPWalletConfirmPlan({
+        isStaticIP: hasStaticIPCartItems(cartItems.value),
+        isAuthenticated: userAuthStore.isAuthenticated,
+        useBalance: useBalance.value,
+        walletPaidCents: expectedWalletPaidCents.value,
+        onlinePayCents: expectedOnlinePayCents.value,
+      })
+      if (confirmPlan.required) {
+        const snapshot = {
+          walletPaidCents: expectedWalletPaidCents.value,
+          onlinePayCents: expectedOnlinePayCents.value,
+          previewTotal: String(previewTotal.value ?? ''),
+        }
+        const totalAmount = formatPrice(previewTotal.value, previewCurrency.value)
+        activeWalletConfirm = true
+        let confirmed = false
+        try {
+          confirmed = await confirm(
+            buildStaticIPWalletConfirmOptions({
+              t,
+              mode: confirmPlan.mode,
+              walletAmount: expectedWalletPaidDisplay.value,
+              onlineAmount: expectedOnlinePayDisplay.value,
+              totalAmount,
+            }),
+          )
+        } finally {
+          activeWalletConfirm = false
+        }
+        if (!confirmed) return
+        if (previewError.value) {
+          error.value = previewError.value
+          return
+        }
+        if (!isReadyToSubmit.value) {
+          error.value = submitBlockedReason.value || t('checkout.errors.submitFailed')
+          return
+        }
+        if (
+          expectedWalletPaidCents.value !== snapshot.walletPaidCents
+          || expectedOnlinePayCents.value !== snapshot.onlinePayCents
+          || String(previewTotal.value ?? '') !== snapshot.previewTotal
+        ) {
+          error.value = t('staticIpBuy.walletConfirm.amountChanged')
+          return
+        }
       }
 
       const payload = {
@@ -937,6 +997,10 @@ export function useCheckout() {
   })
 
   onUnmounted(() => {
+    if (activeWalletConfirm) {
+      activeWalletConfirm = false
+      cancelConfirm()
+    }
     debouncedLoadPreview.cancel()
     debouncedLoadOrderPaymentChannels.cancel()
   })
