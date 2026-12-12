@@ -10,6 +10,7 @@ import type {
     StaticIPCapabilities,
     StaticIPInstanceData,
     StaticIPPendingOperationStatus,
+    StaticIPPorts,
     StaticIPRenewOrderData,
     StaticIPListParams,
     StaticIPSourceType,
@@ -19,6 +20,7 @@ export type {
     StaticIPCapabilities,
     StaticIPInstanceData,
     StaticIPPendingOperationStatus,
+    StaticIPPorts,
     StaticIPSourceType,
 }
 
@@ -81,6 +83,7 @@ export interface PublicStaticIPProductLine {
     name: StaticIPLocalizedText
     description?: StaticIPLocalizedText
     capability_contract: Record<string, unknown>
+    renew_cutoff_minutes?: number
     purchase_type: string
     min_purchase_quantity: number
     max_purchase_quantity: number

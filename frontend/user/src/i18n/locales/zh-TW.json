@@ -1873,6 +1873,11 @@
       "exitIp": "出口 IP",
       "hostPort": "主機與連接埠",
       "port": "連接埠",
+      "ports": "可用連接埠",
+      "httpPort": "HTTP 連接埠",
+      "httpsPort": "HTTPS 連接埠",
+      "socks5Port": "SOCKS5 連接埠",
+      "isp": "電信業者 (ISP)",
       "username": "使用者名稱",
       "password": "密碼",
       "httpUrl": "HTTP 連結",
@@ -1994,6 +1999,8 @@
         "empty": "請先選擇需要續費的實例",
         "not_renewable": "所選實例包含不可續費或已失效的資產，請取消勾選後再試",
         "mixed_source": "單次批次續費不可混選不同託管來源的靜態 IP，請分批操作",
+        "single_renew_only": "該線路僅支援逐筆續費，請點擊單筆實例的續費按鈕",
+        "batch_limit_exceeded": "該線路單次批次續費最多支援 {max} 個實例，請減少勾選數量後重試",
         "mixed_connection": "單次批次續費僅支援同一上游連線的實例，請分批操作",
         "mixed_manual_template": "單次批次續費僅支援同一續費範本的實例，請分批操作",
         "manual_custom_plans": "所選實例包含自訂續費方案，僅支援單筆續費，請取消勾選後單獨續費",
@@ -2017,8 +2024,8 @@
     },
     "resetPasswordModal": {
       "title": "確認重設隨機密碼",
-      "subtitle": "將向代理供應商同步申請一個新的隨機密碼，此操作免費且立即生效。",
-      "warning": "舊密碼將立即失效，已設定的代理用戶端需更新為新密碼後才能繼續連線。同一實例 60 秒內僅可重設一次。",
+      "subtitle": "將向代理供應商同步申請新的連線憑證，此操作免費且立即生效，部分線路可能同時更換使用者名稱與密碼。",
+      "warning": "重設將使目前連線立即失效，且可能同時更換使用者名稱與密碼，已設定的代理用戶端需更新為最新憑證後才能繼續連線。同一實例 60 秒內僅可重設一次。",
       "targetInstance": "目標實例",
       "cancel": "取消",
       "confirm": "確認重設密碼",
@@ -2096,7 +2103,7 @@
       "loadFailed": "載入靜態 IP 列表失敗，請稍後重試",
       "syncSuccess": "實例狀態已同步",
       "syncFailed": "同步失敗，請稍後重試",
-      "resetPasswordSuccess": "隨機密碼已重設，目前明文密碼與複製字串已更新",
+      "resetPasswordSuccess": "連線憑證已重設，目前帳號密碼與複製字串已更新",
       "resetPasswordFailed": "重設密碼失敗，請稍後重試",
       "bandwidthQuoteFailed": "試算頻寬差價失敗，請檢查目標檔位或稍後重試",
       "bandwidthOrderCreateFailed": "建立升級頻寬訂單失敗，請稍後重試",
@@ -2133,6 +2140,9 @@
     "cityDelta": "+{price}/月",
     "durationLabel": "{days} 天",
     "monthlyAvgText": "折合 {price}/月",
+    "bandwidthFrom": "{mbps} Mbps 起步",
+    "highBandwidthDefaultLabel": "高速頻寬 · 不限速",
+    "bandwidthStandardFallback": "獨享靜態頻寬",
     "regions": {
       "all": "全部地區",
       "hot": "熱門國家"
@@ -2143,10 +2153,28 @@
       "mobile": "靜態行動"
     },
     "capabilityTags": {
+      "highBandwidth": "高頻寬",
       "udp": "支援 UDP",
       "whitelist": "IP 白名單",
       "adjustableBandwidth": "可選頻寬",
       "passwordReset": "支援改密"
+    },
+    "compare": {
+      "toggle": "線路參數對比",
+      "collapse": "收起參數對比",
+      "dimension": "核心維度",
+      "bandwidth": "頻寬速率",
+      "protocols": "支援協定",
+      "category": "IP 類型",
+      "renewCutoff": "續費截止",
+      "renewCutoffValue": "到期前 {hours} 小時",
+      "useCase": "推薦情境",
+      "startingPrice": "起步價"
+    },
+    "bandwidthCallout": {
+      "specPrefix": "頻寬規格：{label}",
+      "defaultDesc": "已包含高速獨享頻寬，無需額外加購頻寬檔位。",
+      "includedBadge": "已預設包含"
     },
     "sections": {
       "productLine": "業務線路",
@@ -2169,16 +2197,23 @@
     "purchaseNotice": {
       "title": "買前須知",
       "renewRuleLabel": "續費截止規則：",
-      "renewRuleDesc": "到期前 12 小時停止續費，過期後不可續費，請提前於「我的靜態 IP」完成續費（以北京時間 UTC+8 為準）。",
+      "renewRuleDesc": "目前線路在到期前 {hours} 小時停止續費，過期後不可續費，請提前於「我的靜態 IP」完成續費（以北京時間 UTC+8 為準）。",
       "billingRuleLabel": "計費與取消規則：",
       "billingRuleDesc": "獨享靜態 IP 支付後自動開通即開始計費，上游已開通訂單不支援取消。",
       "manageRuleLabel": "購買與管理方式：",
-      "manageRuleDesc": "僅限註冊會員購買，交付憑證與續費入口統一於個人中心「我的靜態 IP」查看。"
+      "manageRuleDesc": "支付完成後自動歸入個人中心「我的靜態 IP」，支援{actions}。",
+      "manageActionCopySync": "一鍵複製連線字串與同步狀態",
+      "manageActionPasswordReset": "重設連線憑證",
+      "manageActionChangeBandwidth": "依需求升級頻寬",
+      "manageActionWhitelist": "設定 IP 白名單",
+      "actionSeparator": "、"
     },
     "summary": {
       "title": "配置摘要",
+      "highBandwidthBadge": "高頻寬",
       "line": "業務線路",
       "location": "目標節點",
+      "protocols": "支援協定",
       "duration": "購買週期",
       "quantity": "購買數量",
       "decreaseQty": "減少數量",

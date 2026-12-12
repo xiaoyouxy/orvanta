@@ -168,7 +168,7 @@
             size="sm"
             class="h-9 text-xs"
             data-testid="static-ip-select-renewable-btn"
-            :disabled="renewablePageInstances.length === 0"
+            :disabled="batchRenewablePageInstances.length === 0"
             @click="selectAllSameConnectionRenewable"
           >
             {{ t('staticIp.actions.selectRenewableOnly') }}
@@ -289,6 +289,32 @@
                     {{ t('staticIp.fields.bandwidthValue', { mbps: inst.mbps }) }}
                   </span>
                 </template>
+                <template v-if="inst.isp_name">
+                  <span
+                    v-if="formatStaticIPRegion(inst) !== '-' || inst.protocol || inst.mbps > 0"
+                    aria-hidden="true"
+                    class="opacity-40"
+                  >·</span>
+                  <span data-testid="static-ip-instance-isp">
+                    {{ inst.isp_name }}
+                  </span>
+                </template>
+              </div>
+
+              <div
+                v-if="!isStaticIPReleased(inst.status) && availableInstancePorts(inst).length > 1"
+                class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]"
+                data-testid="static-ip-instance-ports"
+              >
+                <Badge
+                  v-for="entry in availableInstancePorts(inst)"
+                  :key="entry.protocol"
+                  variant="neutral"
+                  size="xs"
+                  class="font-mono tabular-nums"
+                >
+                  {{ entry.label }}:{{ entry.port }}
+                </Badge>
               </div>
 
               <div v-if="editingNoteId !== inst.id" class="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -458,7 +484,7 @@
           </div>
 
           <p
-            v-if="isProxyFormatProtocolMismatch(selectedFormatMode, inst.protocol)"
+            v-if="isProxyFormatProtocolMismatch(selectedFormatMode, inst.protocol, inst.ports)"
             class="mt-1.5 flex items-center gap-1.5 text-[11px] text-warning"
           >
             <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
@@ -728,9 +754,13 @@
           />
 
           <div
-            v-if="inst.last_synced_at || renewCutoffStatus(inst).cutoffAtIso || (!hasProxyString(inst) && hostPortText(inst))"
+            v-if="inst.isp_name || inst.last_synced_at || renewCutoffStatus(inst).cutoffAtIso || (!hasProxyString(inst) && hostPortText(inst))"
             class="flex flex-wrap items-center gap-x-5 gap-y-1 text-muted-foreground"
           >
+            <span v-if="inst.isp_name">
+              {{ t('staticIp.fields.isp') }}:
+              <span class="text-foreground">{{ inst.isp_name }}</span>
+            </span>
             <span v-if="!hasProxyString(inst) && hostPortText(inst)">
               {{ t('staticIp.fields.hostPort') }}:
               <span class="font-mono text-foreground">{{ hostPortText(inst) }}</span>
@@ -849,7 +879,7 @@
               size="sm"
               class="h-8 font-semibold text-xs"
               :disabled="!batchEligibility.eligible"
-              :title="!batchEligibility.eligible && batchEligibility.reason ? t(`staticIp.batch.reasons.${batchEligibility.reason}`) : undefined"
+              :title="batchIneligibleReasonText || undefined"
               data-testid="static-ip-batch-renew-btn"
               @click="openBatchRenewModal"
             >
@@ -860,10 +890,11 @@
         </div>
 
         <div
-          v-if="!batchEligibility.eligible && batchEligibility.reason"
+          v-if="batchIneligibleReasonText"
+          data-testid="static-ip-batch-ineligible-reason"
           class="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs font-medium text-warning"
         >
-          {{ t(`staticIp.batch.reasons.${batchEligibility.reason}`) }}
+          {{ batchIneligibleReasonText }}
         </div>
       </div>
     </Transition>
@@ -1272,6 +1303,10 @@ export interface StaticIPExtendedCapabilities {
   supports_live_quote?: boolean
   supports_live_stock?: boolean
   supports_expired_renew?: boolean
+  max_renew_batch_size?: number
+  supports_upstream_refund?: boolean
+  supports_change_protocol?: boolean
+  supports_auth_mode_switch?: boolean
   renew_cutoff_minutes?: number
   renew_scope?: string
 }
@@ -1559,6 +1594,7 @@ import {
   formatStaticIPHostPort,
   formatStaticIPRegion,
   formatStaticIPsCSV,
+  getAvailableStaticIPPorts,
   getStaticIPStatusVariant,
   hasStaticIPCredentials,
   isManualStaticIP,
@@ -1731,6 +1767,10 @@ const selectablePageInstances = computed(() => instances.value.filter((i) => isS
 
 const renewablePageInstances = computed(() => instances.value.filter((i) => canRenewPanelInstance(i)))
 
+const batchRenewablePageInstances = computed(() =>
+  selectBatchRenewableGroup(renewablePageInstances.value, selectedInstances.value),
+)
+
 const selectedInstances = computed(() => {
   const idSet = new Set(selectedIds.value)
   return instances.value.filter((inst) => idSet.has(inst.id))
@@ -1748,6 +1788,13 @@ const batchEligibility = computed(() =>
     })),
   ),
 )
+
+const batchIneligibleReasonText = computed(() => {
+  if (batchEligibility.value.eligible || !batchEligibility.value.reason) return ''
+  return t(`staticIp.batch.reasons.${batchEligibility.value.reason}`, {
+    max: batchEligibility.value.maxBatchSize ?? 0,
+  })
+})
 
 const selectedRenewPlan = computed(
   () => renewModalPlans.value.find((p) => p.id === selectedRenewPlanId.value) || null,
@@ -2020,6 +2067,8 @@ const statusLabel = (status?: string) => {
 }
 
 const hostPortText = (inst: StaticIPInstanceViewData) => formatStaticIPHostPort(inst)
+
+const availableInstancePorts = (inst: StaticIPInstanceViewData) => getAvailableStaticIPPorts(inst.ports)
 
 const formatDate = (raw?: string | null) => {
   if (!raw) return '-'

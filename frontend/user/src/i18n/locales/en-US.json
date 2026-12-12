@@ -1873,6 +1873,11 @@
       "exitIp": "Exit IP",
       "hostPort": "Host & Port",
       "port": "Port",
+      "ports": "Ports",
+      "httpPort": "HTTP Port",
+      "httpsPort": "HTTPS Port",
+      "socks5Port": "SOCKS5 Port",
+      "isp": "ISP",
       "username": "Username",
       "password": "Password",
       "httpUrl": "HTTP URL",
@@ -1994,6 +1999,8 @@
         "empty": "Select at least one instance to renew",
         "not_renewable": "Selection includes non-renewable or inactive instances",
         "mixed_source": "Batch renewal cannot mix managed and upstream static IPs; please renew them separately",
+        "single_renew_only": "This line only supports individual renewals. Please use the Renew button on each instance.",
+        "batch_limit_exceeded": "This line supports renewing up to {max} instances per batch. Please reduce your selection and try again.",
         "mixed_connection": "Batch renewal only supports instances from the same upstream connection",
         "mixed_manual_template": "Batch renewal only supports instances sharing the same renewal template",
         "manual_custom_plans": "Selection includes instances with custom renewal pricing; please renew them individually",
@@ -2017,8 +2024,8 @@
     },
     "resetPasswordModal": {
       "title": "Confirm Password Reset",
-      "subtitle": "A new random password will be generated synchronously by the provider. This action is free and takes effect immediately.",
-      "warning": "The previous password will stop working immediately and all proxy clients must be updated. Each instance can be reset once every 60 seconds.",
+      "subtitle": "New connection credentials will be generated synchronously by the provider. This action is free, takes effect immediately, and may rotate both username and password.",
+      "warning": "Resetting immediately invalidates active connections and may rotate both username and password. All proxy clients must be updated with the new credentials. Each instance can be reset once every 60 seconds.",
       "targetInstance": "Target Instance",
       "cancel": "Cancel",
       "confirm": "Reset Password",
@@ -2096,7 +2103,7 @@
       "loadFailed": "Failed to load static IPs. Please try again.",
       "syncSuccess": "Instance synced successfully",
       "syncFailed": "Failed to sync instance. Please try again.",
-      "resetPasswordSuccess": "Password reset successfully. Plaintext password and copy string have been updated.",
+      "resetPasswordSuccess": "Credentials reset successfully. Username, password, and copy strings have been updated.",
       "resetPasswordFailed": "Failed to reset password. Please try again.",
       "bandwidthQuoteFailed": "Failed to quote bandwidth upgrade. Please check the target tier or try again.",
       "bandwidthOrderCreateFailed": "Failed to create bandwidth upgrade order. Please try again.",
@@ -2133,6 +2140,9 @@
     "cityDelta": "+{price}/mo",
     "durationLabel": "{days} Days",
     "monthlyAvgText": "{price}/mo avg",
+    "bandwidthFrom": "From {mbps} Mbps",
+    "highBandwidthDefaultLabel": "High-Speed Unthrottled",
+    "bandwidthStandardFallback": "Dedicated Bandwidth",
     "regions": {
       "all": "All Regions",
       "hot": "Popular"
@@ -2143,10 +2153,28 @@
       "mobile": "Mobile"
     },
     "capabilityTags": {
+      "highBandwidth": "High Bandwidth",
       "udp": "UDP",
       "whitelist": "IP Whitelist",
       "adjustableBandwidth": "Bandwidth Tiers",
       "passwordReset": "Password Reset"
+    },
+    "compare": {
+      "toggle": "Compare Lines",
+      "collapse": "Hide Comparison",
+      "dimension": "Spec",
+      "bandwidth": "Bandwidth",
+      "protocols": "Protocols",
+      "category": "IP Category",
+      "renewCutoff": "Renewal Cutoff",
+      "renewCutoffValue": "{hours}h before expiry",
+      "useCase": "Best For",
+      "startingPrice": "Starting Price"
+    },
+    "bandwidthCallout": {
+      "specPrefix": "Bandwidth: {label}",
+      "defaultDesc": "Includes dedicated high-speed bandwidth with no bandwidth add-on needed.",
+      "includedBadge": "Included"
     },
     "sections": {
       "productLine": "Product Line",
@@ -2169,16 +2197,23 @@
     "purchaseNotice": {
       "title": "Before You Buy",
       "renewRuleLabel": "Renewal Cutoff: ",
-      "renewRuleDesc": "Renewals close 12 hours before expiry and expired instances cannot be renewed. Please renew ahead of time in My Static IPs (Beijing Time UTC+8).",
+      "renewRuleDesc": "Renewals for this line close {hours} hour(s) before expiry and expired instances cannot be renewed. Please renew ahead of time in My Static IPs (Beijing Time UTC+8).",
       "billingRuleLabel": "Billing & Cancellation: ",
       "billingRuleDesc": "Dedicated static IPs begin billing immediately after automatic provisioning and cannot be canceled once provisioned upstream.",
       "manageRuleLabel": "Account & Management: ",
-      "manageRuleDesc": "Registered members only. Credentials and renewal controls live in Personal Center > My Static IPs."
+      "manageRuleDesc": "After payment, instances appear in Personal Center > My Static IPs, where you can {actions}.",
+      "manageActionCopySync": "copy proxy strings and sync status",
+      "manageActionPasswordReset": "reset credentials",
+      "manageActionChangeBandwidth": "upgrade bandwidth",
+      "manageActionWhitelist": "configure IP whitelists",
+      "actionSeparator": ", "
     },
     "summary": {
       "title": "Order Summary",
+      "highBandwidthBadge": "High Bandwidth",
       "line": "Product Line",
       "location": "Location",
+      "protocols": "Protocols",
       "duration": "Duration",
       "quantity": "Quantity",
       "decreaseQty": "Decrease quantity",

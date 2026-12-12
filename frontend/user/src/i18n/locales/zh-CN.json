@@ -1873,6 +1873,11 @@
       "exitIp": "出口 IP",
       "hostPort": "主机与端口",
       "port": "端口",
+      "ports": "可用端口",
+      "httpPort": "HTTP 端口",
+      "httpsPort": "HTTPS 端口",
+      "socks5Port": "SOCKS5 端口",
+      "isp": "运营商 (ISP)",
       "username": "用户名",
       "password": "密码",
       "httpUrl": "HTTP 链接",
@@ -1994,6 +1999,8 @@
         "empty": "请先选择需要续费的实例",
         "not_renewable": "所选实例包含不可续费或已失效的资产，请取消勾选后再试",
         "mixed_source": "单次批量续费不可混选不同托管来源的静态 IP，请分批操作",
+        "single_renew_only": "该线路仅支持逐条续费，请点击单条实例的续费按钮",
+        "batch_limit_exceeded": "该线路单次批量续费最多支持 {max} 个实例，请减少勾选数量后重试",
         "mixed_connection": "单次批量续费仅支持同一上游连接的实例，请分批操作",
         "mixed_manual_template": "单次批量续费仅支持同一续费模板的实例，请分批操作",
         "manual_custom_plans": "所选实例包含自定义续费方案，仅支持单条续费，请取消勾选后单独续费",
@@ -2017,8 +2024,8 @@
     },
     "resetPasswordModal": {
       "title": "确认重置随机密码",
-      "subtitle": "将向代理供应商同步申请一个新的随机密码，此操作免费且立即生效。",
-      "warning": "旧密码将立即失效，已配置的代理客户端需更新为新密码后才能继续连接。同一实例 60 秒内仅可重置一次。",
+      "subtitle": "将向代理供应商同步申请新的连接凭据，此操作免费且立即生效，部分线路可能同时更换用户名与密码。",
+      "warning": "重置将使当前连接立即失效，且可能同时更换用户名与密码，已配置的代理客户端需更新为最新凭据后才能继续连接。同一实例 60 秒内仅可重置一次。",
       "targetInstance": "目标实例",
       "cancel": "取消",
       "confirm": "确认重置密码",
@@ -2096,7 +2103,7 @@
       "loadFailed": "加载静态 IP 列表失败，请稍后重试",
       "syncSuccess": "实例状态已同步",
       "syncFailed": "同步失败，请稍后重试",
-      "resetPasswordSuccess": "随机密码已重置，当前明文密码与复制串已更新",
+      "resetPasswordSuccess": "连接凭据已重置，当前账号密码与复制串已更新",
       "resetPasswordFailed": "重置密码失败，请稍后重试",
       "bandwidthQuoteFailed": "试算带宽差价失败，请检查目标档位或稍后重试",
       "bandwidthOrderCreateFailed": "创建升级带宽订单失败，请稍后重试",
@@ -2133,6 +2140,9 @@
     "cityDelta": "+{price}/月",
     "durationLabel": "{days} 天",
     "monthlyAvgText": "折合 {price}/月",
+    "bandwidthFrom": "{mbps} Mbps 起步",
+    "highBandwidthDefaultLabel": "高速带宽 · 不限速",
+    "bandwidthStandardFallback": "独享静态带宽",
     "regions": {
       "all": "全部地区",
       "hot": "热门国家"
@@ -2143,10 +2153,28 @@
       "mobile": "静态移动"
     },
     "capabilityTags": {
+      "highBandwidth": "高带宽",
       "udp": "支持 UDP",
       "whitelist": "IP 白名单",
       "adjustableBandwidth": "可选带宽",
       "passwordReset": "支持改密"
+    },
+    "compare": {
+      "toggle": "线路参数对比",
+      "collapse": "收起参数对比",
+      "dimension": "核心维度",
+      "bandwidth": "带宽速率",
+      "protocols": "支持协议",
+      "category": "IP 类型",
+      "renewCutoff": "续费截止",
+      "renewCutoffValue": "到期前 {hours} 小时",
+      "useCase": "推荐场景",
+      "startingPrice": "起步价"
+    },
+    "bandwidthCallout": {
+      "specPrefix": "带宽规格：{label}",
+      "defaultDesc": "已包含高速独享带宽，无需额外加购带宽档位。",
+      "includedBadge": "已默认包含"
     },
     "sections": {
       "productLine": "业务线路",
@@ -2169,16 +2197,23 @@
     "purchaseNotice": {
       "title": "买前须知",
       "renewRuleLabel": "续费截止规则：",
-      "renewRuleDesc": "到期前 12 小时停止续费，过期后不可续费，请提前在「我的静态 IP」完成续费（以北京时间 UTC+8 为准）。",
+      "renewRuleDesc": "当前线路在到期前 {hours} 小时停止续费，过期后不可续费，请提前在「我的静态 IP」完成续费（以北京时间 UTC+8 为准）。",
       "billingRuleLabel": "计费与取消规则：",
       "billingRuleDesc": "独享静态 IP 支付后自动开通即开始计费，上游已开通订单不支持取消。",
       "manageRuleLabel": "购买与管理方式：",
-      "manageRuleDesc": "仅限注册会员购买，交付凭证与续费入口统一在个人中心「我的静态 IP」查看。"
+      "manageRuleDesc": "支付完成后自动归入个人中心「我的静态 IP」，支持{actions}。",
+      "manageActionCopySync": "一键复制连接串与同步状态",
+      "manageActionPasswordReset": "重置连接凭据",
+      "manageActionChangeBandwidth": "按需升级带宽",
+      "manageActionWhitelist": "配置 IP 白名单",
+      "actionSeparator": "、"
     },
     "summary": {
       "title": "配置摘要",
+      "highBandwidthBadge": "高带宽",
       "line": "业务线路",
       "location": "目标节点",
+      "protocols": "支持协议",
       "duration": "购买周期",
       "quantity": "购买数量",
       "decreaseQty": "减少数量",

@@ -1056,11 +1056,11 @@ test('StaticIPBuy renders purchase notice card with localized renewal cutoff and
     'StaticIPBuy.vue must render static-ip-purchase-notice section',
   )
   assert.ok(
-    buyViewSrc.includes("t('staticIpBuy.purchaseNotice.renewRuleDesc')"),
-    'StaticIPBuy.vue must render localized renew cutoff rule description',
+    buyViewSrc.includes("t('staticIpBuy.purchaseNotice.renewRuleDesc', { hours: activeLineMeta.renewCutoffHours })"),
+    'StaticIPBuy.vue must render dynamic parameterized renew cutoff rule description',
   )
   const zhCN = JSON.parse(readFileSync(resolve(__dirname, '../src/i18n/locales/zh-CN.json'), 'utf8'))
-  assert.ok(zhCN.staticIpBuy.purchaseNotice.renewRuleDesc.includes('12 小时'))
+  assert.ok(zhCN.staticIpBuy.purchaseNotice.renewRuleDesc.includes('{hours} 小时'))
   assert.ok(zhCN.staticIpBuy.purchaseNotice.renewRuleDesc.includes('北京时间'))
 })
 
@@ -1448,4 +1448,153 @@ test('buildStaticIPWalletConfirmOptions maps wallet_only and wallet_and_online c
     onlineAmount: '¥20.00',
     totalAmount: '¥30.00',
   })
+})
+
+test('resolveLineMinMonthlyPrice computes O(N) minimum available country price with unavailable fallback', async () => {
+  const buy = await loadSfcModuleExports('../src/views/StaticIPBuy.vue')
+
+  assert.equal(buy.resolveLineMinMonthlyPrice(null), null)
+  assert.equal(buy.resolveLineMinMonthlyPrice({ countries: [] }), null)
+
+  assert.equal(
+    buy.resolveLineMinMonthlyPrice({
+      countries: [
+        { available: false, min_monthly_price: '12.00' },
+        { available: true, min_monthly_price: '48.50' },
+        { available: true, min_monthly_price: '36.00' },
+        { available: true, min_monthly_price: null },
+      ],
+    }),
+    '36.00',
+  )
+
+  assert.equal(
+    buy.resolveLineMinMonthlyPrice({
+      countries: [
+        { available: false, min_monthly_price: '28.00' },
+        { available: false, min_monthly_price: '19.50' },
+      ],
+    }),
+    '19.50',
+  )
+
+  assert.equal(
+    buy.resolveLineMinMonthlyPrice({
+      countries: [
+        { available: true, min_monthly_price: '0' },
+        { available: true, min_monthly_price: 'invalid' },
+      ],
+    }),
+    null,
+  )
+})
+
+test('resolveProductLineDisplayMeta extracts localized metadata, renew cutoff hours, and graceful legacy fallbacks', async () => {
+  const buy = await loadSfcModuleExports('../src/views/StaticIPBuy.vue')
+
+  const highSpeedLine = {
+    description: { 'zh-CN': '旧描述', 'en-US': 'Legacy description' },
+    renew_cutoff_minutes: 60,
+    capability_contract: {
+      badge_text: { 'zh-CN': '高速推荐', 'zh-TW': '高速推薦', 'en-US': 'High Speed' },
+      badge_style: 'primary',
+      bandwidth_label: { 'zh-CN': '高速带宽 · 不限速', 'zh-TW': '高速頻寬 · 不限速', 'en-US': 'High-Speed Unthrottled' },
+      bandwidth_desc: {
+        'zh-CN': '原生独享 ISP 住宅网络，无 10 Mbps 限速瓶颈。',
+        'en-US': 'Dedicated ISP link with no 10 Mbps cap.',
+      },
+      use_case: {
+        'zh-CN': '适合直播推流、高清视频',
+        'en-US': 'Built for live streaming and HD video',
+      },
+      protocols: ['http', 'https', 'socks5', 'HTTP'],
+      high_bandwidth: true,
+      supports_change_password: true,
+      supports_change_bandwidth: false,
+      whitelist: false,
+      supports_udp: false,
+    },
+    countries: [
+      {
+        cities: [{ skus: [{ bandwidth_mbps: 0 }] }],
+      },
+    ],
+  }
+
+  const zhMeta = buy.resolveProductLineDisplayMeta(highSpeedLine, 'zh-CN')
+  assert.deepEqual(zhMeta, {
+    badgeText: '高速推荐',
+    badgeStyle: 'primary',
+    bandwidthLabel: '高速带宽 · 不限速',
+    bandwidthDesc: '原生独享 ISP 住宅网络，无 10 Mbps 限速瓶颈。',
+    useCase: '适合直播推流、高清视频',
+    highBandwidth: true,
+    protocols: ['HTTP', 'HTTPS', 'SOCKS5'],
+    renewCutoffHours: 1,
+    minBandwidthMbps: null,
+    supportsChangePassword: true,
+    supportsChangeBandwidth: false,
+    whitelist: false,
+    supportsUdp: false,
+  })
+
+  const enMeta = buy.resolveProductLineDisplayMeta(highSpeedLine, 'en-US')
+  assert.equal(enMeta.badgeText, 'High Speed')
+  assert.equal(enMeta.bandwidthLabel, 'High-Speed Unthrottled')
+  assert.equal(enMeta.useCase, 'Built for live streaming and HD video')
+
+  const legacyLine = {
+    description: { 'zh-CN': '标准住宅描述', 'en-US': 'Standard residential' },
+    capability_contract: {
+      supports_udp: true,
+      supports_change_bandwidth: true,
+    },
+    countries: [
+      {
+        cities: [
+          {
+            skus: [{ bandwidth_mbps: 20 }, { bandwidth_mbps: 10 }],
+          },
+        ],
+      },
+    ],
+  }
+
+  const legacyMeta = buy.resolveProductLineDisplayMeta(legacyLine, 'zh-CN')
+  assert.deepEqual(legacyMeta, {
+    badgeText: '',
+    badgeStyle: 'neutral',
+    bandwidthLabel: '',
+    bandwidthDesc: '',
+    useCase: '标准住宅描述',
+    highBandwidth: false,
+    protocols: ['SOCKS5', 'HTTP(S)'],
+    renewCutoffHours: 12,
+    minBandwidthMbps: 10,
+    supportsChangePassword: false,
+    supportsChangeBandwidth: true,
+    whitelist: false,
+    supportsUdp: true,
+  })
+
+  const partialHourLine = { renew_cutoff_minutes: 90, capability_contract: {}, countries: [] }
+  assert.equal(buy.resolveProductLineDisplayMeta(partialHourLine, 'zh-CN').renewCutoffHours, 2)
+})
+
+test('shouldShowLineComparisonToggle enables comparison only when >= 2 lines exist and StaticIPBuy wires redesign hooks cleanly', async () => {
+  const buy = await loadSfcModuleExports('../src/views/StaticIPBuy.vue')
+
+  assert.equal(buy.shouldShowLineComparisonToggle(null), false)
+  assert.equal(buy.shouldShowLineComparisonToggle([]), false)
+  assert.equal(buy.shouldShowLineComparisonToggle([{ id: 1 }]), false)
+  assert.equal(buy.shouldShowLineComparisonToggle([{ id: 1 }, { id: 2 }]), true)
+
+  const buySrc = readFileSync(resolve(__dirname, '../src/views/StaticIPBuy.vue'), 'utf8')
+  assert.ok(buySrc.includes('data-testid="static-ip-line-compare-toggle"'))
+  assert.ok(buySrc.includes('data-testid="static-ip-line-compare-table"'))
+  assert.ok(buySrc.includes('data-testid="static-ip-high-bandwidth-banner"'))
+  assert.ok(buySrc.includes('data-testid="static-ip-summary-high-bandwidth-badge"'))
+  assert.ok(buySrc.includes('data-testid="static-ip-info-strip-bandwidth"'))
+  assert.ok(!buySrc.includes('proxy-cheap'), 'StaticIPBuy.vue must never hardcode supplier slug proxy-cheap')
+  assert.ok(!buySrc.includes('service_tier'), 'StaticIPBuy.vue must never reference internal matching key service_tier')
 })

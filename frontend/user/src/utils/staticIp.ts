@@ -4,6 +4,7 @@ import type {
     StaticIPDeliveryItem,
     StaticIPInstanceData,
     StaticIPPendingOperationStatus,
+    StaticIPPorts,
     StaticIPRenewPlanData,
     StaticIPRenewReceipt,
     StaticIPSourceType,
@@ -48,15 +49,26 @@ export interface ProxyEndpointLike {
     host?: string | null
     exit_ip?: string | null
     port?: string | number | null
+    ports?: StaticIPPorts | null
+    auth_mode?: string | null
+    isp_name?: string | null
     username?: string | null
     password?: string | null
     status?: string | null
+}
+
+export interface StaticIPPortEntry {
+    protocol: 'http' | 'https' | 'socks5'
+    label: 'HTTP' | 'HTTPS' | 'SOCKS5'
+    port: string
 }
 
 export type BatchRenewIneligibleReason =
     | 'empty'
     | 'not_renewable'
     | 'mixed_source'
+    | 'single_renew_only'
+    | 'batch_limit_exceeded'
     | 'mixed_connection'
     | 'mixed_manual_template'
     | 'manual_custom_plans'
@@ -68,6 +80,7 @@ export interface BatchRenewEligibility {
     sourceType?: StaticIPSourceType
     connectionId?: number
     manualTemplateId?: number
+    maxBatchSize?: number
     commonPlans: StaticIPRenewPlanData[]
 }
 
@@ -152,6 +165,45 @@ function detectInstanceProtocol(protocol?: string | null): DetectedProtocol {
     return 'unknown'
 }
 
+export function normalizeStaticIPPorts(raw: unknown): StaticIPPorts | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const record = raw as Record<string, unknown>
+    const http = cleanStr(record.http)
+    const https = cleanStr(record.https)
+    const socks5 = cleanStr(record.socks5)
+    const normalized: StaticIPPorts = {}
+    if (http && http !== '0') normalized.http = http
+    if (https && https !== '0') normalized.https = https
+    if (socks5 && socks5 !== '0') normalized.socks5 = socks5
+    return Object.keys(normalized).length > 0 ? normalized : undefined
+}
+
+export function getAvailableStaticIPPorts(ports?: StaticIPPorts | null): StaticIPPortEntry[] {
+    const normalized = normalizeStaticIPPorts(ports)
+    if (!normalized) return []
+    const entries: StaticIPPortEntry[] = []
+    if (normalized.http) entries.push({ protocol: 'http', label: 'HTTP', port: normalized.http })
+    if (normalized.https) entries.push({ protocol: 'https', label: 'HTTPS', port: normalized.https })
+    if (normalized.socks5) entries.push({ protocol: 'socks5', label: 'SOCKS5', port: normalized.socks5 })
+    return entries
+}
+
+export function resolvePortForFormat(
+    item: Pick<ProxyEndpointLike, 'port' | 'ports'> | null | undefined,
+    format: ProxyFormat,
+): string {
+    if (!item) return ''
+    const fallback = cleanStr(item.port)
+    const ports = normalizeStaticIPPorts(item.ports)
+    if (format === 'http') {
+        return ports?.http || fallback
+    }
+    if (format === 'socks5') {
+        return ports?.socks5 || fallback
+    }
+    return fallback
+}
+
 export function resolveInstanceProxyFormat(mode: ProxyCopyFormatMode, protocol?: string | null): ProxyFormat {
     if (mode !== 'auto') return mode
     const detected = detectInstanceProtocol(protocol)
@@ -160,8 +212,15 @@ export function resolveInstanceProxyFormat(mode: ProxyCopyFormatMode, protocol?:
     return 'colon'
 }
 
-export function isProxyFormatProtocolMismatch(mode: ProxyCopyFormatMode, protocol?: string | null): boolean {
+export function isProxyFormatProtocolMismatch(
+    mode: ProxyCopyFormatMode,
+    protocol?: string | null,
+    ports?: StaticIPPorts | null,
+): boolean {
     if (mode !== 'http' && mode !== 'socks5') return false
+    const normalizedPorts = normalizeStaticIPPorts(ports)
+    if (mode === 'http' && normalizedPorts?.http) return false
+    if (mode === 'socks5' && normalizedPorts?.socks5) return false
     const detected = detectInstanceProtocol(protocol)
     return (mode === 'http' && detected === 'socks5') || (mode === 'socks5' && detected === 'http')
 }
@@ -187,7 +246,7 @@ export function formatProxyString(item: ProxyEndpointLike | null | undefined, fo
     if (!item || isStaticIPReleased(item.status)) return ''
     const host = cleanStr(item.host) || cleanStr(item.exit_ip)
     if (!host) return ''
-    const port = cleanStr(item.port)
+    const port = resolvePortForFormat(item, format)
     const username = cleanStr(item.username)
     const password = cleanStr(item.password)
 
@@ -220,7 +279,7 @@ export function maskProxyString(item: ProxyEndpointLike | null | undefined, form
     }
     const host = cleanStr(item.host) || cleanStr(item.exit_ip)
     if (!host) return ''
-    const port = cleanStr(item.port)
+    const port = resolvePortForFormat(item, format)
     const username = cleanStr(item.username)
     const mask = '••••••••'
 
@@ -266,9 +325,12 @@ function normalizeDeliveryItem(raw: unknown): ParsedStaticIPDeliveryItem | null 
         host: host || undefined,
         exit_ip: exitIp || undefined,
         port: cleanStr(obj.port) || undefined,
+        ports: normalizeStaticIPPorts(obj.ports),
         username: cleanStr(obj.username) || undefined,
         password: cleanStr(obj.password) || undefined,
         protocol: cleanStr(obj.protocol) || undefined,
+        auth_mode: cleanStr(obj.auth_mode) || undefined,
+        isp_name: cleanStr(obj.isp_name) || undefined,
         status: status || undefined,
         mbps,
         previous_mbps: rawPrevMbps > 0 ? rawPrevMbps : undefined,
@@ -650,6 +712,19 @@ type BatchRenewCandidate = Pick<
     | 'pending_operation_status'
 >
 
+function resolveMaxRenewBatchSize(
+    inst: Pick<BatchRenewCandidate, 'capabilities'> | null | undefined,
+): number {
+    const raw = Math.trunc(Number(inst?.capabilities?.max_renew_batch_size ?? 0))
+    return Number.isFinite(raw) && raw > 0 ? raw : 0
+}
+
+function isSingleRenewOnlyInstance(
+    inst: Pick<BatchRenewCandidate, 'capabilities'> | null | undefined,
+): boolean {
+    return resolveMaxRenewBatchSize(inst) === 1
+}
+
 export function resolveBatchRenewEligibility(
     selectedInstances: ReadonlyArray<BatchRenewCandidate>,
 ): BatchRenewEligibility {
@@ -667,6 +742,38 @@ export function resolveBatchRenewEligibility(
     for (let i = 1; i < selectedInstances.length; i += 1) {
         if (getStaticIPSourceType(selectedInstances[i]!) !== firstSourceType) {
             return { eligible: false, reason: 'mixed_source', commonPlans: [] }
+        }
+    }
+
+    if (selectedInstances.length > 1) {
+        let minLimit = 0
+        for (const inst of selectedInstances) {
+            const limit = resolveMaxRenewBatchSize(inst)
+            if (limit > 0 && (minLimit === 0 || limit < minLimit)) {
+                minLimit = limit
+            }
+        }
+        if (minLimit > 0 && selectedInstances.length > minLimit) {
+            const sameConnection =
+                firstSourceType === 'upstream'
+                && selectedInstances.every((inst) => inst.connection_id === selectedInstances[0]!.connection_id)
+            if (minLimit === 1) {
+                return {
+                    eligible: false,
+                    reason: 'single_renew_only',
+                    sourceType: firstSourceType,
+                    ...(sameConnection ? { connectionId: selectedInstances[0]!.connection_id } : {}),
+                    commonPlans: [],
+                }
+            }
+            return {
+                eligible: false,
+                reason: 'batch_limit_exceeded',
+                sourceType: firstSourceType,
+                ...(sameConnection ? { connectionId: selectedInstances[0]!.connection_id } : {}),
+                maxBatchSize: minLimit,
+                commonPlans: [],
+            }
         }
     }
 
@@ -807,7 +914,9 @@ export function selectBatchRenewableGroup<T extends { id: number } & BatchRenewC
     currentlySelected: ReadonlyArray<T> = [],
 ): number[] {
     if (!renewableCandidates || renewableCandidates.length === 0) return []
-    const candidateIds = new Set(renewableCandidates.map((item) => item.id))
+    const batchCapableCandidates = renewableCandidates.filter((item) => !isSingleRenewOnlyInstance(item))
+    if (batchCapableCandidates.length === 0) return []
+    const candidateIds = new Set(batchCapableCandidates.map((item) => item.id))
     const selectedRenewable = currentlySelected.filter((item) => candidateIds.has(item.id))
     const isBatchEligibleCandidate = (item: T) => {
         if (isManualStaticIP(item)) {
@@ -819,15 +928,15 @@ export function selectBatchRenewableGroup<T extends { id: number } & BatchRenewC
     const anchor =
         selectedRenewable.find(isBatchEligibleCandidate)
         ?? selectedRenewable[0]
-        ?? renewableCandidates.find(isBatchEligibleCandidate)
-        ?? renewableCandidates[0]!
+        ?? batchCapableCandidates.find(isBatchEligibleCandidate)
+        ?? batchCapableCandidates[0]!
 
     if (isManualStaticIP(anchor)) {
         const templateId = Math.trunc(Number(anchor.manual_template_id ?? 0))
         if (anchor.has_custom_renew_plans || templateId <= 0) {
             return [anchor.id]
         }
-        return renewableCandidates
+        return batchCapableCandidates
             .filter(
                 (item) =>
                     isManualStaticIP(item)
@@ -837,9 +946,11 @@ export function selectBatchRenewableGroup<T extends { id: number } & BatchRenewC
             .map((item) => item.id)
     }
 
-    return renewableCandidates
+    const group = batchCapableCandidates
         .filter((item) => !isManualStaticIP(item) && item.connection_id === anchor.connection_id)
         .map((item) => item.id)
+    const anchorLimit = resolveMaxRenewBatchSize(anchor)
+    return anchorLimit > 0 ? group.slice(0, anchorLimit) : group
 }
 
 export function evaluateStaticIPPostPaymentPoll(
@@ -1030,6 +1141,9 @@ export type StaticIPCopyFieldKey =
     | 'host'
     | 'exit-ip'
     | 'port'
+    | 'http-port'
+    | 'https-port'
+    | 'socks5-port'
     | 'username'
     | 'password'
     | 'http-url'
@@ -1173,7 +1287,7 @@ export function formatStaticIPsCSV(
                 cleanStr(item.protocol),
                 host,
                 cleanStr(item.exit_ip),
-                cleanStr(item.port),
+                resolvePortForFormat(item, format),
                 cleanStr(item.username),
                 cleanStr(item.password),
                 proxyUri,
@@ -1193,6 +1307,10 @@ export function buildStaticIPCopyFields(
     const host = cleanStr(item.host) || cleanStr(item.exit_ip)
     const exitIp = cleanStr(item.exit_ip)
     const port = cleanStr(item.port)
+    const availablePorts = getAvailableStaticIPPorts(item.ports)
+    const hasMultiPorts =
+        availablePorts.length > 1
+        || (availablePorts.length === 1 && Boolean(port) && availablePorts[0]!.port !== port)
     const username = cleanStr(item.username)
     const password = cleanStr(item.password)
     const httpUrl = formatProxyString(item, 'http')
@@ -1220,12 +1338,30 @@ export function buildStaticIPCopyFields(
             fullWidth: false,
         })
     }
-    if (port) {
+    if (hasMultiPorts) {
+        const portFieldMeta: Record<StaticIPPortEntry['protocol'], { key: StaticIPCopyFieldKey; labelKey: string }> = {
+            http: { key: 'http-port', labelKey: 'staticIp.fields.httpPort' },
+            https: { key: 'https-port', labelKey: 'staticIp.fields.httpsPort' },
+            socks5: { key: 'socks5-port', labelKey: 'staticIp.fields.socks5Port' },
+        }
+        for (const entry of availablePorts) {
+            const meta = portFieldMeta[entry.protocol]
+            rows.push({
+                key: meta.key,
+                labelKey: meta.labelKey,
+                value: entry.port,
+                maskedValue: entry.port,
+                isSecret: false,
+                fullWidth: false,
+            })
+        }
+    } else if (port || availablePorts.length === 1) {
+        const resolvedPort = port || availablePorts[0]!.port
         rows.push({
             key: 'port',
             labelKey: 'staticIp.fields.port',
-            value: port,
-            maskedValue: port,
+            value: resolvedPort,
+            maskedValue: resolvedPort,
             isSecret: false,
             fullWidth: false,
         })
@@ -1359,15 +1495,17 @@ export function buildProxyClientGuideSnippets(
     const host = cleanStr(item.host) || cleanStr(item.exit_ip)
     const bracketedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
     const exitIp = cleanStr(item.exit_ip)
-    const port = cleanStr(item.port)
     const username = cleanStr(item.username)
     const password = cleanStr(item.password)
     const hasPassword = Boolean(password)
 
     const detected = detectInstanceProtocol(item.protocol)
+    const availablePorts = getAvailableStaticIPPorts(item.ports)
+    const hasBothHttpAndSocks = Boolean(item.ports?.http && item.ports?.socks5)
     const protocol: 'http' | 'socks5' = detected === 'http' ? 'http' : 'socks5'
     const protocolLabel = protocol === 'http' ? 'HTTP' : 'SOCKS5'
-    const fingerprintProxyType = detected === 'mixed' ? 'SOCKS5 / HTTP' : protocolLabel
+    const fingerprintProxyType = detected === 'mixed' || hasBothHttpAndSocks ? 'SOCKS5 / HTTP' : protocolLabel
+    const port = resolvePortForFormat(item, protocol)
 
     const region = formatStaticIPRegion(item)
     const rawNodeName = cleanStr(item.user_note) || (region !== '-' ? region : '') || exitIp || host
@@ -1382,18 +1520,21 @@ export function buildProxyClientGuideSnippets(
 
     const makeFieldsBlock = (kind: 'fingerprint' | 'extension', masked: boolean): string => {
         const renderedPassword = password ? (masked ? PASSWORD_MASK : password) : ''
+        const portLines = availablePorts.length > 1
+            ? availablePorts.map((entry) => `${entry.label} Port: ${entry.port}`)
+            : (port ? [`Port: ${port}`] : [])
         const rows = kind === 'fingerprint'
             ? [
                 `Type: ${fingerprintProxyType}`,
                 `Host: ${host}`,
-                port ? `Port: ${port}` : '',
+                ...portLines,
                 username ? `Username: ${username}` : '',
                 renderedPassword ? `Password: ${renderedPassword}` : '',
             ]
             : [
                 `Protocol: ${protocolLabel}`,
                 `Server: ${host}`,
-                port ? `Port: ${port}` : '',
+                ...portLines,
                 username ? `Username: ${username}` : '',
                 renderedPassword ? `Password: ${renderedPassword}` : '',
             ]

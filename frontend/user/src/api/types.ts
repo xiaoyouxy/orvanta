@@ -551,6 +551,12 @@ export type StaticIPStatus =
     | 'failed'
     | 'released'
 
+export interface StaticIPPorts {
+    http?: string
+    https?: string
+    socks5?: string
+}
+
 export interface StaticIPCapabilities {
     supports_catalog_sync: boolean
     supports_renew: boolean
@@ -561,6 +567,10 @@ export interface StaticIPCapabilities {
     supports_cancel_order: boolean
     supports_webhook: boolean
     idempotent_on_req_order_no: boolean
+    max_renew_batch_size?: number
+    supports_upstream_refund?: boolean
+    supports_change_protocol?: boolean
+    supports_auth_mode_switch?: boolean
     supports_live_quote?: boolean
     supports_live_stock?: boolean
     supports_expired_renew?: boolean
@@ -603,9 +613,12 @@ export interface StaticIPInstanceData {
     host: string
     exit_ip: string
     port: string
+    ports?: StaticIPPorts | null
     username: string
     password: string
     protocol: string
+    auth_mode?: string
+    isp_name?: string
     status: StaticIPStatus | string
     user_note?: string
     pending_operation_id?: number
@@ -672,9 +685,12 @@ export interface StaticIPDeliveryItem {
     host?: string
     exit_ip?: string
     port?: string
+    ports?: StaticIPPorts | null
     username?: string
     password?: string
     protocol?: string
+    auth_mode?: string
+    isp_name?: string
     status?: StaticIPStatus | string
     mbps?: number
     activated_at?: string | null

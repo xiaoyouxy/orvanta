@@ -81,59 +81,227 @@
       <div v-else class="space-y-6">
         <section
           v-if="showProductLineSwitcher"
-          class="theme-float rounded-[22px] bg-card p-4 md:p-5"
+          class="theme-float rounded-[22px] bg-card p-4 md:p-5 space-y-4"
           data-testid="static-ip-line-switcher"
         >
-          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-sm font-bold text-foreground">
-              {{ t('staticIpBuy.sections.productLine') }}
-            </h2>
-            <span class="text-xs text-muted-foreground">
-              {{ t('staticIpBuy.sections.productLineHint') }}
-            </span>
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="min-w-0">
+              <h2 class="text-sm sm:text-base font-bold text-foreground">
+                {{ t('staticIpBuy.sections.productLine') }}
+              </h2>
+              <p class="mt-0.5 text-xs text-muted-foreground">
+                {{ t('staticIpBuy.sections.productLineHint') }}
+              </p>
+            </div>
+
+            <button
+              v-if="showCompareToggle"
+              type="button"
+              :aria-expanded="compareOpen"
+              aria-controls="static-ip-line-compare-panel"
+              data-testid="static-ip-line-compare-toggle"
+              class="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-secondary cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              @click="compareOpen = !compareOpen"
+            >
+              <SlidersHorizontal class="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span>{{ compareOpen ? t('staticIpBuy.compare.collapse') : t('staticIpBuy.compare.toggle') }}</span>
+              <ChevronDown
+                class="h-3.5 w-3.5 text-muted-foreground transition-transform"
+                :class="compareOpen ? 'rotate-180' : ''"
+                aria-hidden="true"
+              />
+            </button>
           </div>
 
-          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="grid gap-3" :class="lineGridClass">
             <button
-              v-for="line in catalog.product_lines"
-              :key="line.id"
+              v-for="entry in productLineCards"
+              :key="entry.line.id"
               type="button"
-              :aria-pressed="activeLine?.id === line.id"
-              :data-testid="`static-ip-line-btn-${line.code}`"
-              class="flex min-w-0 flex-col items-start gap-1.5 rounded-2xl border p-3.5 text-left transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              :class="activeLine?.id === line.id
+              :aria-pressed="activeLine?.id === entry.line.id"
+              :data-testid="`static-ip-line-btn-${entry.line.code}`"
+              class="flex min-w-0 flex-col justify-between gap-2.5 rounded-2xl border p-4 text-left transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              :class="activeLine?.id === entry.line.id
                 ? 'border-primary bg-primary/10 ring-1 ring-primary'
                 : 'border-border bg-background hover:border-primary/50 hover:bg-secondary/40'"
-              @click="selectProductLine(line.id)"
+              @click="selectProductLine(entry.line.id)"
             >
-              <div class="flex w-full min-w-0 items-center justify-between gap-2">
-                <span class="truncate text-sm font-bold text-foreground">
-                  {{ getLocalizedText(line.name) || line.code }}
-                </span>
-                <Badge variant="neutral" size="xs" class="shrink-0">
-                  {{ categoryLabel(line.proxy_category) }}
-                </Badge>
+              <div class="w-full min-w-0 space-y-2.5">
+                <div class="flex w-full min-w-0 items-center justify-between gap-2">
+                  <span class="truncate text-sm font-bold text-foreground">
+                    {{ getLocalizedText(entry.line.name) || entry.line.code }}
+                  </span>
+                  <div class="flex shrink-0 items-center gap-1">
+                    <Badge
+                      v-if="entry.meta.badgeText"
+                      :variant="entry.meta.badgeStyle === 'primary' ? 'accent' : 'neutral'"
+                      size="xs"
+                      class="rounded-full"
+                    >
+                      {{ entry.meta.badgeText }}
+                    </Badge>
+                    <Badge variant="neutral" size="xs" class="rounded-full">
+                      {{ categoryLabel(entry.line.proxy_category) }}
+                    </Badge>
+                  </div>
+                </div>
+
+                <div
+                  class="flex items-baseline justify-between gap-2 rounded-xl border px-2.5 py-2"
+                  :class="entry.meta.highBandwidth
+                    ? 'border-primary/30 bg-primary/10 text-primary'
+                    : 'border-transparent bg-secondary/70 text-foreground'"
+                >
+                  <span class="inline-flex min-w-0 items-center gap-1.5 text-xs font-bold">
+                    <Gauge class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span class="truncate">{{ entry.bandwidthText }}</span>
+                  </span>
+                  <span
+                    v-if="entry.minMonthlyPrice"
+                    class="shrink-0 font-mono text-xs font-extrabold tabular-nums"
+                    :data-testid="`static-ip-line-min-price-${entry.line.code}`"
+                  >
+                    {{ formatMonthlyFromText(entry.minMonthlyPrice) }}
+                  </span>
+                </div>
+
+                <p
+                  v-if="entry.meta.useCase"
+                  class="line-clamp-2 text-xs leading-relaxed text-muted-foreground"
+                >
+                  {{ entry.meta.useCase }}
+                </p>
               </div>
-              <p
-                v-if="getLocalizedText(line.description)"
-                class="line-clamp-2 text-xs text-muted-foreground"
-              >
-                {{ getLocalizedText(line.description) }}
-              </p>
+
               <div
-                v-if="lineCapabilityBadges(line).length > 0"
-                class="mt-0.5 flex flex-wrap gap-1"
+                v-if="entry.capabilityTags.length > 0"
+                class="flex flex-wrap gap-1.5 pt-0.5"
               >
                 <Badge
-                  v-for="badgeKey in lineCapabilityBadges(line)"
+                  v-for="badgeKey in entry.capabilityTags"
                   :key="badgeKey"
-                  variant="info"
+                  :variant="badgeKey === 'highBandwidth' ? 'accent' : 'neutral'"
                   size="xs"
                 >
                   {{ t(`staticIpBuy.capabilityTags.${badgeKey}`) }}
                 </Badge>
               </div>
             </button>
+          </div>
+
+          <div
+            v-if="showCompareToggle && compareOpen"
+            id="static-ip-line-compare-panel"
+            class="border-t border-border pt-3"
+          >
+            <div
+              class="overflow-x-auto rounded-2xl border border-border bg-background"
+              data-testid="static-ip-line-compare-table"
+            >
+              <table class="w-full min-w-[540px] border-collapse text-left text-xs">
+                <thead>
+                  <tr class="border-b border-border bg-secondary/60">
+                    <th class="w-28 px-3.5 py-2.5 font-semibold text-muted-foreground">
+                      {{ t('staticIpBuy.compare.dimension') }}
+                    </th>
+                    <th
+                      v-for="entry in productLineCards"
+                      :key="entry.line.id"
+                      class="px-3.5 py-2.5 font-bold"
+                      :class="entry.meta.highBandwidth ? 'text-primary' : 'text-foreground'"
+                    >
+                      <span class="inline-flex flex-wrap items-center gap-1.5">
+                        <span>{{ getLocalizedText(entry.line.name) || entry.line.code }}</span>
+                        <Badge
+                          v-if="entry.meta.badgeText"
+                          :variant="entry.meta.badgeStyle === 'primary' ? 'accent' : 'neutral'"
+                          size="xs"
+                          class="rounded-full"
+                        >
+                          {{ entry.meta.badgeText }}
+                        </Badge>
+                      </span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-border">
+                  <tr>
+                    <td class="px-3.5 py-2.5 font-medium text-muted-foreground">
+                      {{ t('staticIpBuy.compare.bandwidth') }}
+                    </td>
+                    <td
+                      v-for="entry in productLineCards"
+                      :key="entry.line.id"
+                      class="px-3.5 py-2.5"
+                      :class="entry.meta.highBandwidth ? 'font-semibold text-primary' : 'text-foreground'"
+                    >
+                      {{ entry.bandwidthText }}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="px-3.5 py-2.5 font-medium text-muted-foreground">
+                      {{ t('staticIpBuy.compare.protocols') }}
+                    </td>
+                    <td
+                      v-for="entry in productLineCards"
+                      :key="entry.line.id"
+                      class="px-3.5 py-2.5 text-foreground"
+                    >
+                      {{ entry.meta.protocols.join(' / ') }}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="px-3.5 py-2.5 font-medium text-muted-foreground">
+                      {{ t('staticIpBuy.compare.category') }}
+                    </td>
+                    <td
+                      v-for="entry in productLineCards"
+                      :key="entry.line.id"
+                      class="px-3.5 py-2.5 text-foreground"
+                    >
+                      {{ categoryLabel(entry.line.proxy_category) }}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="px-3.5 py-2.5 font-medium text-muted-foreground">
+                      {{ t('staticIpBuy.compare.renewCutoff') }}
+                    </td>
+                    <td
+                      v-for="entry in productLineCards"
+                      :key="entry.line.id"
+                      class="px-3.5 py-2.5 text-foreground"
+                    >
+                      {{ t('staticIpBuy.compare.renewCutoffValue', { hours: entry.meta.renewCutoffHours }) }}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="px-3.5 py-2.5 font-medium text-muted-foreground">
+                      {{ t('staticIpBuy.compare.useCase') }}
+                    </td>
+                    <td
+                      v-for="entry in productLineCards"
+                      :key="entry.line.id"
+                      class="px-3.5 py-2.5 text-muted-foreground"
+                    >
+                      {{ entry.meta.useCase || '-' }}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="px-3.5 py-2.5 font-medium text-muted-foreground">
+                      {{ t('staticIpBuy.compare.startingPrice') }}
+                    </td>
+                    <td
+                      v-for="entry in productLineCards"
+                      :key="entry.line.id"
+                      class="px-3.5 py-2.5 font-mono font-bold tabular-nums"
+                      :class="entry.meta.highBandwidth ? 'text-primary' : 'text-foreground'"
+                    >
+                      {{ entry.minMonthlyPrice ? formatMonthlyFromText(entry.minMonthlyPrice) : '-' }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </section>
 
@@ -291,40 +459,63 @@
               </div>
 
               <div
-                v-if="showBandwidthSelector"
+                v-if="showBandwidthSection"
                 class="border-t pt-5 space-y-3"
                 data-testid="static-ip-bandwidth-section"
               >
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h2 class="text-base font-bold text-foreground">
-                    {{ t('staticIpBuy.sections.bandwidth') }}
-                  </h2>
-                  <span class="text-xs text-muted-foreground">
-                    {{ t('staticIpBuy.sections.bandwidthHint') }}
-                  </span>
-                </div>
+                <template v-if="showBandwidthSelector">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="text-base font-bold text-foreground">
+                      {{ t('staticIpBuy.sections.bandwidth') }}
+                    </h2>
+                    <span class="text-xs text-muted-foreground">
+                      {{ t('staticIpBuy.sections.bandwidthHint') }}
+                    </span>
+                  </div>
 
-                <div class="flex flex-wrap gap-2">
-                  <button
-                    v-for="bw in bandwidthOptions"
-                    :key="bw.mbps"
-                    type="button"
-                    :disabled="!bw.available"
-                    :aria-pressed="selection.bandwidthMbps === bw.mbps"
-                    :data-testid="`static-ip-bandwidth-chip-${bw.mbps}`"
-                    class="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 font-mono text-xs font-semibold tabular-nums transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    :class="[
-                      !bw.available
-                        ? 'cursor-not-allowed border-dashed border-border bg-secondary/40 text-muted-foreground opacity-55'
-                        : selection.bandwidthMbps === bw.mbps
-                          ? 'cursor-pointer border-primary bg-primary/10 text-primary ring-1 ring-primary'
-                          : 'cursor-pointer border-border bg-background text-foreground hover:border-primary/50 hover:bg-secondary/40',
-                    ]"
-                    @click="selectBandwidth(bw.mbps)"
-                  >
-                    <Gauge class="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                    <span>{{ t('staticIp.fields.bandwidthValue', { mbps: bw.mbps }) }}</span>
-                  </button>
+                  <div class="flex flex-wrap gap-2">
+                    <button
+                      v-for="bw in bandwidthOptions"
+                      :key="bw.mbps"
+                      type="button"
+                      :disabled="!bw.available"
+                      :aria-pressed="selection.bandwidthMbps === bw.mbps"
+                      :data-testid="`static-ip-bandwidth-chip-${bw.mbps}`"
+                      class="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 font-mono text-xs font-semibold tabular-nums transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                      :class="[
+                        !bw.available
+                          ? 'cursor-not-allowed border-dashed border-border bg-secondary/40 text-muted-foreground opacity-55'
+                          : selection.bandwidthMbps === bw.mbps
+                            ? 'cursor-pointer border-primary bg-primary/10 text-primary ring-1 ring-primary'
+                            : 'cursor-pointer border-border bg-background text-foreground hover:border-primary/50 hover:bg-secondary/40',
+                      ]"
+                      @click="selectBandwidth(bw.mbps)"
+                    >
+                      <Gauge class="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                      <span>{{ t('staticIp.fields.bandwidthValue', { mbps: bw.mbps }) }}</span>
+                    </button>
+                  </div>
+                </template>
+
+                <div
+                  v-else
+                  class="flex flex-col gap-2.5 rounded-2xl border border-primary/30 bg-primary/10 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  data-testid="static-ip-high-bandwidth-banner"
+                >
+                  <div class="flex min-w-0 items-start gap-2.5">
+                    <Zap class="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                    <div class="min-w-0 space-y-0.5">
+                      <div class="text-xs font-bold text-foreground">
+                        {{ t('staticIpBuy.bandwidthCallout.specPrefix', { label: activeBandwidthDisplay }) }}
+                      </div>
+                      <p class="text-xs leading-relaxed text-muted-foreground">
+                        {{ activeLineMeta.bandwidthDesc || t('staticIpBuy.bandwidthCallout.defaultDesc') }}
+                      </p>
+                    </div>
+                  </div>
+                  <Badge variant="accent" size="sm" class="self-start rounded-full shrink-0 sm:self-center">
+                    {{ t('staticIpBuy.bandwidthCallout.includedBadge') }}
+                  </Badge>
                 </div>
               </div>
 
@@ -422,6 +613,14 @@
                 class="rounded-2xl bg-secondary/60 px-4 py-3 text-xs text-muted-foreground flex flex-wrap items-center gap-x-5 gap-y-2"
                 data-testid="static-ip-info-strip"
               >
+                <span
+                  v-if="activeBandwidthDisplay"
+                  class="inline-flex items-center gap-1.5 font-semibold text-foreground"
+                  data-testid="static-ip-info-strip-bandwidth"
+                >
+                  <Gauge class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                  <span>{{ activeBandwidthDisplay }}</span>
+                </span>
                 <span class="inline-flex items-center gap-1.5">
                   <ShieldCheck class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
                   <span>{{ t('staticIpBuy.infoStrip.protocols', { protocols: protocolDisplayText }) }}</span>
@@ -429,13 +628,6 @@
                 <span class="inline-flex items-center gap-1.5">
                   <Lock class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
                   <span>{{ t('staticIpBuy.infoStrip.dedicatedLicense') }}</span>
-                </span>
-                <span
-                  v-if="!showBandwidthSelector && selectedSKU && selectedSKU.bandwidth_mbps > 0"
-                  class="inline-flex items-center gap-1.5"
-                >
-                  <Gauge class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-                  <span>{{ t('staticIp.fields.bandwidthValue', { mbps: selectedSKU.bandwidth_mbps }) }}</span>
                 </span>
                 <span v-if="isMemberOnlyLine" class="inline-flex items-center gap-1.5">
                   <UserCheck class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
@@ -459,7 +651,7 @@
                   <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" aria-hidden="true" />
                   <span>
                     <strong class="font-semibold text-foreground">{{ t('staticIpBuy.purchaseNotice.renewRuleLabel') }}</strong>
-                    {{ t('staticIpBuy.purchaseNotice.renewRuleDesc') }}
+                    {{ t('staticIpBuy.purchaseNotice.renewRuleDesc', { hours: activeLineMeta.renewCutoffHours }) }}
                   </span>
                 </li>
                 <li class="flex items-start gap-2">
@@ -473,7 +665,7 @@
                   <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" aria-hidden="true" />
                   <span>
                     <strong class="font-semibold text-foreground">{{ t('staticIpBuy.purchaseNotice.manageRuleLabel') }}</strong>
-                    {{ t('staticIpBuy.purchaseNotice.manageRuleDesc') }}
+                    {{ activeManageRuleText }}
                   </span>
                 </li>
               </ul>
@@ -489,9 +681,20 @@
               <h2 class="text-[17px] font-bold text-foreground">
                 {{ t('staticIpBuy.summary.title') }}
               </h2>
-              <Badge v-if="activeLine" variant="neutral" size="xs">
-                {{ categoryLabel(activeLine.proxy_category) }}
-              </Badge>
+              <div v-if="activeLine" class="flex shrink-0 items-center gap-1.5">
+                <Badge
+                  v-if="activeLineMeta.highBandwidth"
+                  variant="accent"
+                  size="xs"
+                  class="rounded-full"
+                  data-testid="static-ip-summary-high-bandwidth-badge"
+                >
+                  {{ t('staticIpBuy.summary.highBandwidthBadge') }}
+                </Badge>
+                <Badge variant="neutral" size="xs" class="rounded-full">
+                  {{ categoryLabel(activeLine.proxy_category) }}
+                </Badge>
+              </div>
             </div>
 
             <dl class="space-y-2.5 rounded-2xl bg-secondary/60 p-4 text-xs">
@@ -508,12 +711,24 @@
                 </dd>
               </div>
               <div
-                v-if="selectedSKU && selectedSKU.bandwidth_mbps > 0"
+                v-if="activeBandwidthDisplay"
                 class="flex items-center justify-between gap-3"
+                data-testid="static-ip-summary-bandwidth"
               >
                 <dt class="text-muted-foreground">{{ t('staticIp.fields.bandwidth') }}</dt>
-                <dd class="font-mono font-semibold text-foreground">
-                  {{ t('staticIp.fields.bandwidthValue', { mbps: selectedSKU.bandwidth_mbps }) }}
+                <dd
+                  class="truncate font-semibold"
+                  :class="activeLineMeta.highBandwidth && !(selectedSKU && selectedSKU.bandwidth_mbps > 0)
+                    ? 'text-primary'
+                    : 'font-mono text-foreground'"
+                >
+                  {{ activeBandwidthDisplay }}
+                </dd>
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-muted-foreground">{{ t('staticIpBuy.summary.protocols') }}</dt>
+                <dd class="truncate text-right text-foreground">
+                  {{ protocolDisplayText }}
                 </dd>
               </div>
               <div class="flex items-center justify-between gap-3">
@@ -1086,6 +1301,129 @@ export function extractSafeCapabilitySummary(
   return { protocols, capabilityKeys }
 }
 
+export interface ProductLineDisplayMeta {
+  badgeText: string
+  badgeStyle: 'primary' | 'neutral'
+  bandwidthLabel: string
+  bandwidthDesc: string
+  useCase: string
+  highBandwidth: boolean
+  protocols: string[]
+  renewCutoffHours: number
+  minBandwidthMbps: number | null
+  supportsChangePassword: boolean
+  supportsChangeBandwidth: boolean
+  whitelist: boolean
+  supportsUdp: boolean
+}
+
+function pickLocalizedContractText(raw: unknown, locale: string): string {
+  if (typeof raw === 'string') return raw.trim()
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return ''
+  const record = raw as Record<string, unknown>
+  const loc = String(locale || '').trim()
+  for (const key of [loc, 'zh-CN', 'en-US', 'zh-TW']) {
+    if (!key) continue
+    const val = record[key]
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  for (const val of Object.values(record)) {
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return ''
+}
+
+function resolveLineMinBandwidthMbps(
+  line: Pick<PublicStaticIPProductLine, 'countries'> | null | undefined,
+): number | null {
+  let minMbps: number | null = null
+  for (const country of line?.countries ?? []) {
+    for (const city of country.cities ?? []) {
+      for (const sku of city.skus ?? []) {
+        const mbps = Math.trunc(Number(sku.bandwidth_mbps || 0))
+        if (mbps > 0 && (minMbps === null || mbps < minMbps)) {
+          minMbps = mbps
+        }
+      }
+    }
+  }
+  return minMbps
+}
+
+export function resolveLineMinMonthlyPrice(
+  line: Pick<PublicStaticIPProductLine, 'countries'> | null | undefined,
+): string | null {
+  const countries = line?.countries
+  if (!Array.isArray(countries) || countries.length === 0) return null
+
+  let minAvailCents: number | null = null
+  let minAllCents: number | null = null
+
+  for (const country of countries) {
+    const cents = toCents(country.min_monthly_price)
+    if (cents === null || cents <= 0) continue
+    if (minAllCents === null || cents < minAllCents) minAllCents = cents
+    if (country.available && (minAvailCents === null || cents < minAvailCents)) {
+      minAvailCents = cents
+    }
+  }
+
+  const chosen = minAvailCents ?? minAllCents
+  return chosen !== null ? fromCents(chosen) : null
+}
+
+export function resolveProductLineDisplayMeta(
+  line: Pick<PublicStaticIPProductLine, 'capability_contract' | 'description' | 'renew_cutoff_minutes' | 'countries'> | null | undefined,
+  locale = 'zh-CN',
+): ProductLineDisplayMeta {
+  const contract = line?.capability_contract && typeof line.capability_contract === 'object'
+    ? line.capability_contract
+    : {}
+  const safe = extractSafeCapabilitySummary(line)
+
+  const badgeText = pickLocalizedContractText(contract.badge_text, locale)
+  const rawBadgeStyle = String(contract.badge_style ?? '').trim().toLowerCase()
+  const highBandwidth = contract.high_bandwidth === true
+  const badgeStyle: 'primary' | 'neutral' =
+    rawBadgeStyle === 'primary' || (rawBadgeStyle === '' && highBandwidth)
+      ? 'primary'
+      : 'neutral'
+
+  const bandwidthLabel = pickLocalizedContractText(contract.bandwidth_label, locale)
+  const bandwidthDesc = pickLocalizedContractText(contract.bandwidth_desc, locale)
+  const useCase =
+    pickLocalizedContractText(contract.use_case, locale)
+    || pickLocalizedContractText(line?.description, locale)
+
+  const rawCutoffMinutes = Math.trunc(Number(line?.renew_cutoff_minutes ?? 0))
+  const effectiveCutoffMinutes = Number.isFinite(rawCutoffMinutes) && rawCutoffMinutes > 0
+    ? rawCutoffMinutes
+    : 720
+  const renewCutoffHours = Math.max(1, Math.ceil(effectiveCutoffMinutes / 60))
+
+  return {
+    badgeText,
+    badgeStyle,
+    bandwidthLabel,
+    bandwidthDesc,
+    useCase,
+    highBandwidth,
+    protocols: safe.protocols,
+    renewCutoffHours,
+    minBandwidthMbps: resolveLineMinBandwidthMbps(line),
+    supportsChangePassword: safe.capabilityKeys.includes('passwordReset'),
+    supportsChangeBandwidth: safe.capabilityKeys.includes('adjustableBandwidth'),
+    whitelist: safe.capabilityKeys.includes('whitelist'),
+    supportsUdp: safe.capabilityKeys.includes('udp'),
+  }
+}
+
+export function shouldShowLineComparisonToggle(
+  lines: ReadonlyArray<unknown> | null | undefined,
+): boolean {
+  return Array.isArray(lines) && lines.length >= 2
+}
+
 export function resolveStaticIPBuyTopPaddingClass(template?: string | null): string {
   if (template === 'vault') return 'pt-6'
   if (template === 'atelier') return 'pt-[88px]'
@@ -1133,6 +1471,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
+  ChevronDown,
   ChevronRight,
   Gauge,
   Globe,
@@ -1144,6 +1483,7 @@ import {
   Search,
   ShieldCheck,
   ShoppingCart,
+  SlidersHorizontal,
   UserCheck,
   X,
   Zap,
@@ -1189,6 +1529,7 @@ const loading = ref(true)
 const loadError = ref('')
 const catalog = ref<PublicStaticIPCatalogData | null>(null)
 const countryQuery = ref('')
+const compareOpen = ref(false)
 
 const selection = ref<StaticIPBuySelection>({
   lineId: null,
@@ -1207,12 +1548,44 @@ const pageBottomPaddingClass = computed(() => resolveStaticIPBuyBottomPaddingCla
 const summaryStickyTopClass = computed(() => resolveStaticIPBuyStickyTopClass(activeTemplate.value))
 
 const showProductLineSwitcher = computed(() => shouldShowProductLineSwitcher(catalog.value))
+const showCompareToggle = computed(() => shouldShowLineComparisonToggle(catalog.value?.product_lines))
+const lineGridClass = computed(() =>
+  (catalog.value?.product_lines?.length ?? 0) === 2
+    ? 'grid-cols-1 md:grid-cols-2'
+    : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3',
+)
 
 const activeLine = computed<PublicStaticIPProductLine | null>(() => {
   const lines = catalog.value?.product_lines ?? []
   if (lines.length === 0) return null
   return lines.find((line) => line.id === selection.value.lineId) ?? lines[0] ?? null
 })
+
+const activeLineMeta = computed(() => resolveProductLineDisplayMeta(activeLine.value, locale.value))
+
+const formatLineBandwidthMetric = (meta: ProductLineDisplayMeta): string => {
+  if (meta.bandwidthLabel) return meta.bandwidthLabel
+  if (meta.minBandwidthMbps) {
+    return t('staticIpBuy.bandwidthFrom', { mbps: meta.minBandwidthMbps })
+  }
+  if (meta.highBandwidth) return t('staticIpBuy.highBandwidthDefaultLabel')
+  return t('staticIpBuy.bandwidthStandardFallback')
+}
+
+const productLineCards = computed(() =>
+  (catalog.value?.product_lines ?? []).map((line) => {
+    const meta = resolveProductLineDisplayMeta(line, locale.value)
+    const baseTags = extractSafeCapabilitySummary(line).capabilityKeys
+    const capabilityTags = meta.highBandwidth ? ['highBandwidth', ...baseTags] : baseTags
+    return {
+      line,
+      meta,
+      bandwidthText: formatLineBandwidthMetric(meta),
+      minMonthlyPrice: resolveLineMinMonthlyPrice(line),
+      capabilityTags,
+    }
+  }),
+)
 
 const regionTabs = computed(() => {
   const line = activeLine.value
@@ -1276,6 +1649,14 @@ const showBandwidthSelector = computed(() =>
   shouldShowBandwidthSelector(activeLine.value, activeCity.value),
 )
 
+const showHighBandwidthBanner = computed(
+  () => !showBandwidthSelector.value && Boolean(activeLineMeta.value.bandwidthLabel || activeLineMeta.value.highBandwidth),
+)
+
+const showBandwidthSection = computed(
+  () => showBandwidthSelector.value || showHighBandwidthBanner.value,
+)
+
 const durationSKUs = computed(() =>
   getDurationSKUsForCity(activeCity.value, selection.value.bandwidthMbps),
 )
@@ -1336,9 +1717,32 @@ const requiresLogin = computed(
   () => isMemberOnlyLine.value && !userAuthStore.isAuthenticated,
 )
 
-const protocolDisplayText = computed(() =>
-  extractSafeCapabilitySummary(activeLine.value).protocols.join(' / '),
-)
+const protocolDisplayText = computed(() => activeLineMeta.value.protocols.join(' / '))
+
+const activeBandwidthDisplay = computed(() => {
+  if (selectedSKU.value && selectedSKU.value.bandwidth_mbps > 0) {
+    return t('staticIp.fields.bandwidthValue', { mbps: selectedSKU.value.bandwidth_mbps })
+  }
+  if (activeLineMeta.value.bandwidthLabel) return activeLineMeta.value.bandwidthLabel
+  if (activeLineMeta.value.highBandwidth) return t('staticIpBuy.highBandwidthDefaultLabel')
+  return ''
+})
+
+const activeManageRuleText = computed(() => {
+  const actions: string[] = [t('staticIpBuy.purchaseNotice.manageActionCopySync')]
+  if (activeLineMeta.value.supportsChangePassword) {
+    actions.push(t('staticIpBuy.purchaseNotice.manageActionPasswordReset'))
+  }
+  if (activeLineMeta.value.supportsChangeBandwidth) {
+    actions.push(t('staticIpBuy.purchaseNotice.manageActionChangeBandwidth'))
+  }
+  if (activeLineMeta.value.whitelist) {
+    actions.push(t('staticIpBuy.purchaseNotice.manageActionWhitelist'))
+  }
+  return t('staticIpBuy.purchaseNotice.manageRuleDesc', {
+    actions: actions.join(t('staticIpBuy.purchaseNotice.actionSeparator')),
+  })
+})
 
 const selectedLocationText = computed(() => {
   const parts: string[] = []
@@ -1351,9 +1755,6 @@ const selectedLocationText = computed(() => {
   }
   return parts.length > 0 ? parts.join(' / ') : '-'
 })
-
-const lineCapabilityBadges = (line: PublicStaticIPProductLine) =>
-  extractSafeCapabilitySummary(line).capabilityKeys
 
 const categoryLabel = (category?: string) => {
   const key = `staticIpBuy.categories.${category || 'residential'}`

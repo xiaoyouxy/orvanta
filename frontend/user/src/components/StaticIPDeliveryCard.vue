@@ -160,6 +160,14 @@
             <Badge v-if="item.protocol" variant="neutral" size="xs" class="uppercase font-mono">
               {{ item.protocol }}
             </Badge>
+            <Badge
+              v-if="item.isp_name"
+              variant="neutral"
+              size="xs"
+              data-testid="static-ip-delivery-isp"
+            >
+              {{ item.isp_name }}
+            </Badge>
             <Badge v-if="item.status" :variant="getStaticIPStatusVariant(item.status)" size="xs">
               {{ statusLabel(item.status) }}
             </Badge>
@@ -177,6 +185,23 @@
               {{ countdownLabel(item.expire_at) }}
             </Badge>
           </div>
+        </div>
+
+        <div
+          v-if="!isStaticIPReleased(item.status) && availablePorts(item).length > 1"
+          class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]"
+          data-testid="static-ip-delivery-ports"
+        >
+          <span class="font-medium text-muted-foreground">{{ t('staticIp.fields.ports') }}:</span>
+          <Badge
+            v-for="entry in availablePorts(item)"
+            :key="entry.protocol"
+            variant="neutral"
+            size="xs"
+            class="font-mono tabular-nums"
+          >
+            {{ entry.label }}:{{ entry.port }}
+          </Badge>
         </div>
 
         <div
@@ -257,6 +282,7 @@ import {
   formatProxyString,
   formatStaticIPHostPort,
   formatStaticIPRegion,
+  getAvailableStaticIPPorts,
   getStaticIPStatusVariant,
   hasStaticIPCredentials,
   isStaticIPReleased,
@@ -360,6 +386,8 @@ const itemKey = (item: StaticIPDeliveryItem, idx: number) =>
   `${item.instance_id ?? item.external_instance_id ?? item.exit_ip ?? 'ip'}-${idx}`
 
 const hostPortText = (item: StaticIPDeliveryItem) => formatStaticIPHostPort(item)
+
+const availablePorts = (item: StaticIPDeliveryItem) => getAvailableStaticIPPorts(item.ports)
 
 const isPasswordVisible = (item: StaticIPDeliveryItem, idx: number) =>
   Boolean(revealedPasswords.value[itemKey(item, idx)])

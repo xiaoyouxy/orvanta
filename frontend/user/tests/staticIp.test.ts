@@ -19,6 +19,7 @@ import {
   formatStaticIPHostPort,
   formatStaticIPRegion,
   formatStaticIPsCSV,
+  getAvailableStaticIPPorts,
   getStaticIPSourceType,
   getStaticIPStatusVariant,
   getSupportedOperations,
@@ -37,6 +38,7 @@ import {
   parseStaticIPDelivery,
   resolveBatchRenewEligibility,
   resolveInstanceProxyFormat,
+  resolvePortForFormat,
   resolveSingleRenewPlans,
   resolveStaticIPPendingOperationState,
   resolveStaticIPPostPaymentTimeoutState,
@@ -1608,4 +1610,160 @@ test('parseStaticIPDelivery handles manual pool-assigned and manual renewal payl
   assert.equal(manualRenewDelivery.action, 'renew')
   assert.equal(manualRenewDelivery.sourceType, 'manual')
   assert.equal(manualRenewDelivery.items.length, 1)
+})
+
+test('resolvePortForFormat and multi-port formatting route HTTP, SOCKS5, colon, copy fields, and client guide snippets accurately', () => {
+  const multiPortItem = makeInstance({
+    host: 'gw.example.net',
+    exit_ip: '203.0.113.88',
+    port: '31112',
+    ports: { http: '31112', https: '31113', socks5: '31114' },
+    protocol: 'http',
+    auth_mode: 'userpass',
+    isp_name: 'AT&T Services',
+    username: 'pc_user',
+    password: 'pc_pass',
+    user_note: 'US High Speed',
+  })
+
+  assert.equal(resolvePortForFormat(multiPortItem, 'http'), '31112')
+  assert.equal(resolvePortForFormat(multiPortItem, 'socks5'), '31114')
+  assert.equal(resolvePortForFormat(multiPortItem, 'colon'), '31112')
+  assert.equal(resolvePortForFormat({ port: '1080', ports: { http: '0', socks5: '' } }, 'http'), '1080')
+  assert.equal(resolvePortForFormat({ port: '1080' }, 'socks5'), '1080')
+  assert.equal(resolvePortForFormat(null, 'http'), '')
+
+  assert.deepEqual(getAvailableStaticIPPorts({ http: '31112', https: '0', socks5: '31114' }), [
+    { protocol: 'http', label: 'HTTP', port: '31112' },
+    { protocol: 'socks5', label: 'SOCKS5', port: '31114' },
+  ])
+
+  assert.equal(formatProxyString(multiPortItem, 'http'), 'http://pc_user:pc_pass@gw.example.net:31112')
+  assert.equal(formatProxyString(multiPortItem, 'socks5'), 'socks5://pc_user:pc_pass@gw.example.net:31114')
+  assert.equal(formatProxyString(multiPortItem, 'colon'), 'gw.example.net:31112:pc_user:pc_pass')
+  assert.equal(maskProxyString(multiPortItem, 'socks5'), 'socks5://pc_user:••••••••@gw.example.net:31114')
+  assert.equal(maskProxyString(multiPortItem, 'http'), 'http://pc_user:••••••••@gw.example.net:31112')
+
+  assert.equal(isProxyFormatProtocolMismatch('socks5', 'http', multiPortItem.ports), false)
+  assert.equal(isProxyFormatProtocolMismatch('http', 'socks5', multiPortItem.ports), false)
+  assert.equal(isProxyFormatProtocolMismatch('socks5', 'http', { http: '31112' }), true)
+  assert.equal(isProxyFormatProtocolMismatch('http', 'socks5', { socks5: '31114' }), true)
+
+  const fields = buildStaticIPCopyFields(multiPortItem)
+  assert.deepEqual(
+    fields.map((f) => f.key),
+    ['host', 'exit-ip', 'http-port', 'https-port', 'socks5-port', 'username', 'password', 'http-url', 'socks5-url'],
+  )
+  assert.equal(fields.find((f) => f.key === 'http-port')?.value, '31112')
+  assert.equal(fields.find((f) => f.key === 'https-port')?.value, '31113')
+  assert.equal(fields.find((f) => f.key === 'socks5-port')?.value, '31114')
+  assert.equal(fields.find((f) => f.key === 'http-url')?.value, 'http://pc_user:pc_pass@gw.example.net:31112')
+  assert.equal(fields.find((f) => f.key === 'socks5-url')?.value, 'socks5://pc_user:pc_pass@gw.example.net:31114')
+
+  const guide = buildProxyClientGuideSnippets(multiPortItem)
+  assert.ok(guide)
+  assert.equal(guide.protocol, 'http')
+  assert.equal(guide.port, '31112')
+  assert.equal(guide.fingerprint.proxyType, 'SOCKS5 / HTTP')
+  assert.ok(guide.fingerprint.fieldsBlock.value.includes('HTTP Port: 31112'))
+  assert.ok(guide.fingerprint.fieldsBlock.value.includes('HTTPS Port: 31113'))
+  assert.ok(guide.fingerprint.fieldsBlock.value.includes('SOCKS5 Port: 31114'))
+  assert.equal(guide.extension.httpUrl.value, 'http://pc_user:pc_pass@gw.example.net:31112')
+  assert.equal(guide.extension.socks5Url.value, 'socks5://pc_user:pc_pass@gw.example.net:31114')
+  assert.ok(guide.cli.curlHttp.value.includes('gw.example.net:31112'))
+  assert.ok(guide.cli.curlSocks5.value.includes('gw.example.net:31114'))
+  assert.ok(guide.cli.pythonHttp.value.includes('gw.example.net:31112'))
+  assert.ok(guide.cli.pythonSocks5.value.includes('gw.example.net:31114'))
+  assert.ok(guide.client.shadowrocketUri.value.startsWith('http://pc_user:pc_pass@gw.example.net:31112#'))
+  assert.ok(guide.client.clashYaml.value.includes('port: 31112'))
+
+  const csvSocks = formatStaticIPsCSV([multiPortItem], 'socks5')
+  assert.ok(csvSocks.includes(',31114,pc_user,pc_pass,socks5://pc_user:pc_pass@gw.example.net:31114,'))
+
+  const parsedDelivery = parseStaticIPDelivery({
+    delivery_data: {
+      schema: 'static_ip_v1',
+      items: [
+        {
+          external_instance_id: 'pc-ext-1',
+          host: 'gw.example.net',
+          exit_ip: '203.0.113.88',
+          port: '31112',
+          ports: { http: '31112', https: '0', socks5: '31114' },
+          auth_mode: 'userpass',
+          isp_name: 'AT&T Services',
+          protocol: 'http',
+          status: 'active',
+        },
+      ],
+    },
+  })
+  assert.ok(parsedDelivery)
+  assert.deepEqual(parsedDelivery.items[0]?.ports, { http: '31112', socks5: '31114' })
+  assert.equal(parsedDelivery.items[0]?.auth_mode, 'userpass')
+  assert.equal(parsedDelivery.items[0]?.isp_name, 'AT&T Services')
+})
+
+test('resolveBatchRenewEligibility and selectBatchRenewableGroup enforce single_renew_only and batch_limit_exceeded', () => {
+  const singleRenewCaps = makeCapabilities({ max_renew_batch_size: 1 })
+  const batchRenewCaps = makeCapabilities({ max_renew_batch_size: 0 })
+  const cappedBatchCaps = makeCapabilities({ max_renew_batch_size: 2 })
+  const largerCapCaps = makeCapabilities({ max_renew_batch_size: 5 })
+
+  const pc1 = makeInstance({ id: 501, connection_id: 21, capabilities: singleRenewCaps })
+  const pc2 = makeInstance({ id: 502, connection_id: 21, capabilities: singleRenewCaps })
+  const ipd1 = makeInstance({ id: 503, connection_id: 22, capabilities: batchRenewCaps })
+  const ipd2 = makeInstance({ id: 504, connection_id: 22, capabilities: batchRenewCaps })
+  const cap1 = makeInstance({ id: 505, connection_id: 23, capabilities: cappedBatchCaps })
+  const cap2 = makeInstance({ id: 506, connection_id: 23, capabilities: cappedBatchCaps })
+  const cap3 = makeInstance({ id: 507, connection_id: 23, capabilities: cappedBatchCaps })
+  const capLarge = makeInstance({ id: 508, connection_id: 23, capabilities: largerCapCaps })
+
+  const singleSelected = resolveBatchRenewEligibility([pc1])
+  assert.equal(singleSelected.eligible, true)
+
+  const multiSingleRenewOnly = resolveBatchRenewEligibility([pc1, pc2])
+  assert.equal(multiSingleRenewOnly.eligible, false)
+  assert.equal(multiSingleRenewOnly.reason, 'single_renew_only')
+  assert.equal(multiSingleRenewOnly.connectionId, 21)
+  assert.equal(multiSingleRenewOnly.maxBatchSize, undefined)
+
+  const mixedSingleAndCapped = resolveBatchRenewEligibility([pc1, cap1, cap2])
+  assert.equal(mixedSingleAndCapped.eligible, false)
+  assert.equal(mixedSingleAndCapped.reason, 'single_renew_only')
+  assert.equal(mixedSingleAndCapped.maxBatchSize, undefined)
+
+  const withinCap = resolveBatchRenewEligibility([cap1, cap2])
+  assert.equal(withinCap.eligible, true)
+  const overCap = resolveBatchRenewEligibility([cap1, cap2, cap3])
+  assert.equal(overCap.eligible, false)
+  assert.equal(overCap.reason, 'batch_limit_exceeded')
+  assert.equal(overCap.maxBatchSize, 2)
+  assert.equal(overCap.connectionId, 23)
+
+  const overMinCap = resolveBatchRenewEligibility([capLarge, cap1, cap2])
+  assert.equal(overMinCap.eligible, false)
+  assert.equal(overMinCap.reason, 'batch_limit_exceeded')
+  assert.equal(overMinCap.maxBatchSize, 2)
+
+  assert.deepEqual(selectBatchRenewableGroup([pc1, pc2]), [])
+  assert.deepEqual(selectBatchRenewableGroup([pc1, pc2], [pc1]), [])
+  assert.deepEqual(selectBatchRenewableGroup([pc1, pc2, ipd1, ipd2]), [503, 504])
+  assert.deepEqual(selectBatchRenewableGroup([pc1, ipd1, ipd2], [pc1]), [503, 504])
+  assert.deepEqual(selectBatchRenewableGroup([cap1, cap2, cap3]), [505, 506])
+
+  const panelSrc = readFileSync(resolve(__dirname, '../src/components/StaticIPPanel.vue'), 'utf8')
+  assert.ok(panelSrc.includes('data-testid="static-ip-batch-ineligible-reason"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-instance-ports"'))
+  assert.ok(panelSrc.includes('data-testid="static-ip-instance-isp"'))
+  assert.ok(panelSrc.includes('isProxyFormatProtocolMismatch(selectedFormatMode, inst.protocol, inst.ports)'))
+
+  const deliverySrc = readFileSync(resolve(__dirname, '../src/components/StaticIPDeliveryCard.vue'), 'utf8')
+  assert.ok(deliverySrc.includes('data-testid="static-ip-delivery-ports"'))
+  assert.ok(deliverySrc.includes('data-testid="static-ip-delivery-isp"'))
+
+  const zhCN = JSON.parse(readFileSync(resolve(__dirname, '../src/i18n/locales/zh-CN.json'), 'utf8'))
+  assert.ok(zhCN.staticIp.batch.reasons.single_renew_only.includes('逐条续费'))
+  assert.ok(zhCN.staticIp.batch.reasons.batch_limit_exceeded.includes('{max}'))
+  assert.ok(zhCN.staticIp.resetPasswordModal.warning.includes('用户名与密码'))
 })

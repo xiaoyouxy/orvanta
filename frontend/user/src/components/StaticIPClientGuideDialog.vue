@@ -57,6 +57,23 @@
           <Badge variant="neutral" size="xs" class="font-mono uppercase">
             {{ snippets.protocolLabel }}
           </Badge>
+          <Badge
+            v-if="targetInstance.isp_name"
+            variant="neutral"
+            size="xs"
+            data-testid="static-ip-guide-isp"
+          >
+            {{ targetInstance.isp_name }}
+          </Badge>
+          <Badge
+            v-for="entry in guidePorts"
+            :key="entry.protocol"
+            variant="info"
+            size="xs"
+            class="font-mono tabular-nums"
+          >
+            {{ entry.label }}:{{ entry.port }}
+          </Badge>
           <span class="text-muted-foreground">
             {{ formatStaticIPRegion(targetInstance) }}
           </span>
@@ -432,6 +449,7 @@ import { copyText } from '../utils/clipboard'
 import {
   buildProxyClientGuideSnippets,
   formatStaticIPRegion,
+  getAvailableStaticIPPorts,
   type ProxyClientGuideCategory,
   type ProxyGuideSnippetText,
 } from '../utils/staticIp'
@@ -463,6 +481,10 @@ let copyTimer: ReturnType<typeof setTimeout> | null = null
 let pressedOutside = false
 
 const snippets = computed(() => buildProxyClientGuideSnippets(targetInstance.value))
+const guidePorts = computed(() => {
+  const entries = getAvailableStaticIPPorts(targetInstance.value?.ports)
+  return entries.length > 1 ? entries : []
+})
 
 const renderSnippet = (snippet: ProxyGuideSnippetText) =>
   showPassword.value ? snippet.value : snippet.maskedValue
