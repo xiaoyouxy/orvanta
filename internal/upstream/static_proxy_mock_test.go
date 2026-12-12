@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dujiao-next/internal/constants"
 	siteconnectiondomain "github.com/dujiao-next/internal/modules/siteconnection/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 )
@@ -298,11 +299,11 @@ func (m *heterogeneousStaticProxyMock) GetOrder(_ context.Context, ref UpstreamO
 	return cloneOrderDetail(detail), nil
 }
 
-func (m *heterogeneousStaticProxyMock) FindOrderByReqNo(_ context.Context, reqOrderNo string, _ *time.Time) (*UpstreamOrderDetail, error) {
+func (m *heterogeneousStaticProxyMock) FindOrderByReqNo(_ context.Context, req ReconcileOrderReq) (*UpstreamOrderDetail, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	detail := m.ordersByReqNo[strings.TrimSpace(reqOrderNo)]
+	detail := m.ordersByReqNo[strings.TrimSpace(req.ReqOrderNo)]
 	if detail == nil {
 		return nil, nil
 	}
@@ -371,17 +372,17 @@ func (m *heterogeneousStaticProxyMock) GetStaticIP(_ context.Context, externalIn
 	return &copied, nil
 }
 
-func (m *heterogeneousStaticProxyMock) UpdateStaticPassword(_ context.Context, externalInstanceID string) (string, error) {
+func (m *heterogeneousStaticProxyMock) RegenerateStaticCredentials(_ context.Context, externalInstanceID string) (*StaticProxyCredentials, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	inst, ok := m.instancesByExtID[strings.TrimSpace(externalInstanceID)]
 	if !ok {
-		return "", fmt.Errorf("instance %s not found", externalInstanceID)
+		return nil, fmt.Errorf("instance %s not found", externalInstanceID)
 	}
 	m.passwordSeq++
 	inst.Password = fmt.Sprintf("rotated-pass-%d", m.passwordSeq)
-	return inst.Password, nil
+	return &StaticProxyCredentials{Username: inst.Username, Password: inst.Password}, nil
 }
 
 func (m *heterogeneousStaticProxyMock) ChangeBandwidth(_ context.Context, _ ChangeBandwidthReq) (*CreateUpstreamOrderResp, error) {
@@ -607,12 +608,12 @@ func TestHeterogeneousMockProviderContract(t *testing.T) {
 		t.Fatalf("unexpected heterogeneous instance shape: %+v", inst)
 	}
 
-	newPass, err := mock.UpdateStaticPassword(ctx, inst.ExternalInstanceID)
-	if err != nil || newPass == "" || newPass == "custom-user-pass" {
-		t.Fatalf("UpdateStaticPassword failed: pass=%q err=%v", newPass, err)
+	creds, err := mock.RegenerateStaticCredentials(ctx, inst.ExternalInstanceID)
+	if err != nil || creds == nil || creds.Password == "" || creds.Password == "custom-user-pass" {
+		t.Fatalf("RegenerateStaticCredentials failed: creds=%+v err=%v", creds, err)
 	}
 	refreshed, err := mock.GetStaticIP(ctx, inst.ExternalInstanceID)
-	if err != nil || refreshed.Password != newPass {
+	if err != nil || refreshed.Password != creds.Password {
 		t.Fatalf("GetStaticIP did not reflect updated password: inst=%+v err=%v", refreshed, err)
 	}
 
@@ -666,7 +667,7 @@ func TestHeterogeneousMockProviderContract(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || timeoutResp != nil {
 		t.Fatalf("expected DeadlineExceeded on timeout mode, got resp=%+v err=%v", timeoutResp, err)
 	}
-	recovered, err := mock.FindOrderByReqNo(ctx, "DJ-HETERO-TIMEOUT-1", nil)
+	recovered, err := mock.FindOrderByReqNo(ctx, ReconcileOrderReq{ReqOrderNo: "DJ-HETERO-TIMEOUT-1"})
 	if err != nil || recovered == nil || recovered.OrderNo == "" || len(recovered.StaticIPs) != 1 {
 		t.Fatalf("expected FindOrderByReqNo recovery after timeout, got detail=%+v err=%v", recovered, err)
 	}
@@ -728,6 +729,161 @@ func TestHeterogeneousMockProviderContract(t *testing.T) {
 		}
 		if caps := ProtocolCapabilities(proto); caps != (ProviderCapabilities{}) {
 			t.Fatalf("ProtocolCapabilities(%q) must return zero value, got %+v", proto, caps)
+		}
+	}
+}
+
+func TestProtocolSpec(t *testing.T) {
+	for _, proto := range []string{
+		constants.ConnectionProtocolDujiaoNext,
+		constants.ConnectionProtocolIPDeep,
+		constants.ConnectionProtocolProxyCheap,
+	} {
+		if !IsSupportedProtocol(proto) {
+			t.Fatalf("IsSupportedProtocol(%q) = false, want true", proto)
+		}
+		spec, ok := LookupProtocolSpec(proto)
+		if !ok {
+			t.Fatalf("LookupProtocolSpec(%q) returned !ok", proto)
+		}
+		if spec.Protocol != proto {
+			t.Fatalf("spec.Protocol = %q, want %q", spec.Protocol, proto)
+		}
+		if got := ProtocolCapabilities(proto); got != spec.Capabilities {
+			t.Fatalf("ProtocolCapabilities(%q) = %+v, want %+v", proto, got, spec.Capabilities)
+		}
+	}
+
+	if IsSupportedProtocol("unknown") {
+		t.Fatal("IsSupportedProtocol(unknown) = true, want false")
+	}
+
+	dujiaoSpec, _ := LookupProtocolSpec(constants.ConnectionProtocolDujiaoNext)
+	if dujiaoSpec.IsStaticProxy || dujiaoSpec.BillingCurrency != "" || !dujiaoSpec.Capabilities.SupportsUpstreamRefund {
+		t.Fatalf("unexpected dujiao-next spec: %+v", dujiaoSpec)
+	}
+
+	ipdeepSpec, _ := LookupProtocolSpec(constants.ConnectionProtocolIPDeep)
+	if !ipdeepSpec.IsStaticProxy || ipdeepSpec.BillingCurrency != "USD" || ipdeepSpec.DefaultBaseURL != "https://openapi.ipdeep.com" ||
+		ipdeepSpec.Capabilities.MaxRenewBatchSize != 0 || ipdeepSpec.Capabilities.RenewCutoffMinutes != 720 || ipdeepSpec.Capabilities.SupportsUpstreamRefund {
+		t.Fatalf("unexpected ipdeep spec: %+v", ipdeepSpec)
+	}
+
+	pcSpec, _ := LookupProtocolSpec(constants.ConnectionProtocolProxyCheap)
+	if !pcSpec.IsStaticProxy || pcSpec.BillingCurrency != "USD" || pcSpec.DefaultBaseURL != "https://api.proxy-cheap.com" ||
+		!pcSpec.Capabilities.SupportsRenew || pcSpec.Capabilities.MaxRenewBatchSize != 1 ||
+		pcSpec.Capabilities.RenewCutoffMinutes != 60 || pcSpec.Capabilities.RenewScope != "instance" ||
+		!pcSpec.Capabilities.SupportsChangePassword || pcSpec.Capabilities.SupportsChangeBandwidth ||
+		pcSpec.Capabilities.SupportsUpstreamRefund || pcSpec.Capabilities.SupportsChangeProtocol ||
+		pcSpec.Capabilities.SupportsAuthModeSwitch || pcSpec.Capabilities.SupportsCancelOrder ||
+		pcSpec.Capabilities.SupportsWebhook || pcSpec.Capabilities.IdempotentOnReqOrderNo {
+		t.Fatalf("unexpected proxy-cheap spec: %+v", pcSpec)
+	}
+}
+
+func TestFormatStaticIPFulfillment(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	exp := now.AddDate(0, 1, 0)
+	fulfillment := FormatStaticIPFulfillment([]StaticIPItem{
+		{
+			ExternalInstanceID: "pc-101",
+			ProxyType:          "residential",
+			CountryCode:        "US",
+			CountryName:        "United States",
+			CityCode:           "NYC",
+			CityName:           "New York",
+			Host:               "203.0.113.10",
+			ExitIP:             "198.51.100.10",
+			Port:               "31112",
+			Username:           "user1",
+			Password:           "pass1",
+			Protocol:           "http",
+			AuthMode:           "userpass",
+			ISPName:            "AT&T Services",
+			Ports:              &StaticIPPorts{HTTP: "31112", HTTPS: "0", SOCKS5: "31114"},
+			Status:             "active",
+			ActivatedAt:        &now,
+			ExpireAt:           &exp,
+			ProviderMeta: jsonmap.JSON{
+				"service_id":   "static-residential-ipv4",
+				"plan_id":      "standard",
+				"network_type": "RESIDENTIAL_STATIC",
+				"offer_key":    "pc:static-residential-ipv4:standard:US::1m",
+			},
+		},
+	}, &now)
+	if fulfillment == nil {
+		t.Fatal("expected non-nil fulfillment")
+	}
+	if fulfillment.DeliveryData["schema"] != "static_ip_v1" {
+		t.Fatalf("schema = %v, want static_ip_v1", fulfillment.DeliveryData["schema"])
+	}
+	items, ok := fulfillment.DeliveryData["items"].([]jsonmap.JSON)
+	if !ok || len(items) != 1 {
+		t.Fatalf("unexpected items: %#v", fulfillment.DeliveryData["items"])
+	}
+	row := items[0]
+	if row["auth_mode"] != "userpass" {
+		t.Fatalf("auth_mode = %v, want userpass", row["auth_mode"])
+	}
+	if row["isp_name"] != "AT&T Services" {
+		t.Fatalf("isp_name = %v, want AT&T Services", row["isp_name"])
+	}
+	ports, ok := row["ports"].(map[string]string)
+	if !ok || ports["http"] != "31112" || ports["socks5"] != "31114" {
+		t.Fatalf("unexpected ports: %#v", row["ports"])
+	}
+	if _, hasHTTPS := ports["https"]; hasHTTPS {
+		t.Fatalf("zero https port must be omitted: %#v", ports)
+	}
+	for _, forbidden := range []string{"service_id", "plan_id", "network_type", "provider_meta", "offer_key"} {
+		if _, leaked := row[forbidden]; leaked {
+			t.Fatalf("forbidden provider key %q leaked into delivery row: %#v", forbidden, row)
+		}
+	}
+}
+
+func BenchmarkFormatStaticIPFulfillment(b *testing.B) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	exp := now.AddDate(0, 1, 0)
+	items := make([]StaticIPItem, 100)
+	for i := range items {
+		items[i] = StaticIPItem{
+			ExternalInstanceID: fmt.Sprintf("inst-%03d", i),
+			ProxyType:          "residential",
+			AreaCode:           "NA",
+			CountryCode:        "US",
+			CountryName:        "United States",
+			CityCode:           "NYC",
+			CityName:           "New York",
+			Host:               fmt.Sprintf("203.0.113.%d", (i%250)+1),
+			ExitIP:             fmt.Sprintf("198.51.100.%d", (i%250)+1),
+			Port:               "31112",
+			Username:           fmt.Sprintf("user_%03d", i),
+			Password:           fmt.Sprintf("pass_%03d", i),
+			Protocol:           "http",
+			Status:             "active",
+			Mbps:               0,
+			ActivatedAt:        &now,
+			ExpireAt:           &exp,
+			ProviderMeta: jsonmap.JSON{
+				"auth_mode": "username_password",
+				"isp_name":  "AT&T Services",
+				"ports": map[string]any{
+					"http":   "31112",
+					"https":  "31113",
+					"socks5": "31114",
+				},
+				"service_id": "static-residential-ipv4",
+				"plan_id":    "standard",
+			},
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		f := FormatStaticIPFulfillment(items, &now)
+		if f == nil {
+			b.Fatal("nil fulfillment")
 		}
 	}
 }

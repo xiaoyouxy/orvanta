@@ -32,8 +32,12 @@ var (
 type ProviderCapabilities struct {
 	SupportsCatalogSync     bool   `json:"supports_catalog_sync"`
 	SupportsRenew           bool   `json:"supports_renew"`
+	MaxRenewBatchSize       int    `json:"max_renew_batch_size"`
+	SupportsUpstreamRefund  bool   `json:"supports_upstream_refund"`
 	SupportsChangePassword  bool   `json:"supports_change_password"`
 	SupportsChangeBandwidth bool   `json:"supports_change_bandwidth"`
+	SupportsChangeProtocol  bool   `json:"supports_change_protocol"`
+	SupportsAuthModeSwitch  bool   `json:"supports_auth_mode_switch"`
 	SupportsReplaceIP       bool   `json:"supports_replace_ip"`
 	SupportsPerIPWhitelist  bool   `json:"supports_per_ip_whitelist"`
 	SupportsCancelOrder     bool   `json:"supports_cancel_order"`
@@ -47,22 +51,43 @@ type ProviderCapabilities struct {
 	SupportsCustomPassword  bool   `json:"supports_custom_password"`
 }
 
-// ProtocolCapabilities 返回指定协议的能力矩阵，未注册协议返回全 false 零值。
-func ProtocolCapabilities(protocol string) ProviderCapabilities {
-	switch protocol {
-	case constants.ConnectionProtocolDujiaoNext:
-		return ProviderCapabilities{
+// ProtocolSpec 描述已注册上游协议的元数据与能力矩阵。
+type ProtocolSpec struct {
+	Protocol        string
+	DefaultBaseURL  string
+	BillingCurrency string
+	IsStaticProxy   bool
+	Capabilities    ProviderCapabilities
+}
+
+var protocolSpecs = map[string]ProtocolSpec{
+	constants.ConnectionProtocolDujiaoNext: {
+		Protocol:        constants.ConnectionProtocolDujiaoNext,
+		DefaultBaseURL:  "",
+		BillingCurrency: "",
+		IsStaticProxy:   false,
+		Capabilities: ProviderCapabilities{
 			SupportsCatalogSync:    true,
+			SupportsUpstreamRefund: true,
 			SupportsCancelOrder:    true,
 			SupportsWebhook:        true,
 			IdempotentOnReqOrderNo: true,
-		}
-	case constants.ConnectionProtocolIPDeep:
-		return ProviderCapabilities{
+		},
+	},
+	constants.ConnectionProtocolIPDeep: {
+		Protocol:        constants.ConnectionProtocolIPDeep,
+		DefaultBaseURL:  "https://openapi.ipdeep.com",
+		BillingCurrency: "USD",
+		IsStaticProxy:   true,
+		Capabilities: ProviderCapabilities{
 			SupportsCatalogSync:     false,
 			SupportsRenew:           true,
+			MaxRenewBatchSize:       0,
+			SupportsUpstreamRefund:  false,
 			SupportsChangePassword:  true,
 			SupportsChangeBandwidth: true,
+			SupportsChangeProtocol:  false,
+			SupportsAuthModeSwitch:  false,
 			SupportsReplaceIP:       false,
 			SupportsPerIPWhitelist:  false,
 			SupportsCancelOrder:     false,
@@ -74,10 +99,56 @@ func ProtocolCapabilities(protocol string) ProviderCapabilities {
 			RenewCutoffMinutes:      720,
 			RenewScope:              "instance",
 			SupportsCustomPassword:  false,
-		}
-	default:
+		},
+	},
+	constants.ConnectionProtocolProxyCheap: {
+		Protocol:        constants.ConnectionProtocolProxyCheap,
+		DefaultBaseURL:  "https://api.proxy-cheap.com",
+		BillingCurrency: "USD",
+		IsStaticProxy:   true,
+		Capabilities: ProviderCapabilities{
+			SupportsCatalogSync:     false,
+			SupportsRenew:           true,
+			MaxRenewBatchSize:       1,
+			SupportsUpstreamRefund:  false,
+			SupportsChangePassword:  true,
+			SupportsChangeBandwidth: false,
+			SupportsChangeProtocol:  false,
+			SupportsAuthModeSwitch:  false,
+			SupportsReplaceIP:       false,
+			SupportsPerIPWhitelist:  false,
+			SupportsCancelOrder:     false,
+			SupportsWebhook:         false,
+			IdempotentOnReqOrderNo:  false,
+			SupportsLiveQuote:       false,
+			SupportsLiveStock:       false,
+			SupportsExpiredRenew:    false,
+			RenewCutoffMinutes:      60,
+			RenewScope:              "instance",
+			SupportsCustomPassword:  false,
+		},
+	},
+}
+
+// LookupProtocolSpec 按协议名查询注册表中的元数据规格。
+func LookupProtocolSpec(protocol string) (ProtocolSpec, bool) {
+	spec, ok := protocolSpecs[protocol]
+	return spec, ok
+}
+
+// IsSupportedProtocol 判断协议是否已在上游协议规格表中注册。
+func IsSupportedProtocol(protocol string) bool {
+	_, ok := protocolSpecs[protocol]
+	return ok
+}
+
+// ProtocolCapabilities 返回指定协议的能力矩阵，未注册协议返回全 false 零值。
+func ProtocolCapabilities(protocol string) ProviderCapabilities {
+	spec, ok := LookupProtocolSpec(protocol)
+	if !ok {
 		return ProviderCapabilities{}
 	}
+	return spec.Capabilities
 }
 
 // UpstreamOrderRef 统一表示上游订单查询/取消引用，兼容整数主键与字符串订单号。
@@ -189,14 +260,15 @@ type CreateUpstreamOrderReq struct {
 
 // CreateUpstreamOrderResp 创建上游采购单响应
 type CreateUpstreamOrderResp struct {
-	OK           bool   `json:"ok"`
-	OrderID      uint   `json:"order_id,omitempty"`
-	OrderNo      string `json:"order_no,omitempty"`
-	Status       string `json:"status,omitempty"`
-	Amount       string `json:"amount,omitempty"`
-	Currency     string `json:"currency,omitempty"`
-	ErrorCode    string `json:"error_code,omitempty"`
-	ErrorMessage string `json:"error_message,omitempty"`
+	OK           bool                 `json:"ok"`
+	OrderID      uint                 `json:"order_id,omitempty"`
+	OrderNo      string               `json:"order_no,omitempty"`
+	Status       string               `json:"status,omitempty"`
+	Amount       string               `json:"amount,omitempty"`
+	Currency     string               `json:"currency,omitempty"`
+	Fulfillment  *UpstreamFulfillment `json:"fulfillment,omitempty"`
+	ErrorCode    string               `json:"error_code,omitempty"`
+	ErrorMessage string               `json:"error_message,omitempty"`
 }
 
 // UpstreamFulfillment 上游交付信息

@@ -653,10 +653,10 @@ func (m *blindHeteroMockAdapter) GetOrder(_ context.Context, ref upstream.Upstre
 	return &cp, nil
 }
 
-func (m *blindHeteroMockAdapter) FindOrderByReqNo(_ context.Context, reqOrderNo string, _ *time.Time) (*upstream.UpstreamOrderDetail, error) {
+func (m *blindHeteroMockAdapter) FindOrderByReqNo(_ context.Context, req upstream.ReconcileOrderReq) (*upstream.UpstreamOrderDetail, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	detail := m.ordersByReqNo[strings.TrimSpace(reqOrderNo)]
+	detail := m.ordersByReqNo[strings.TrimSpace(req.ReqOrderNo)]
 	if detail == nil {
 		return nil, nil
 	}
@@ -689,15 +689,15 @@ func (m *blindHeteroMockAdapter) GetStaticIP(_ context.Context, externalInstance
 	return &cp, nil
 }
 
-func (m *blindHeteroMockAdapter) UpdateStaticPassword(_ context.Context, externalInstanceID string) (string, error) {
+func (m *blindHeteroMockAdapter) RegenerateStaticCredentials(_ context.Context, externalInstanceID string) (*upstream.StaticProxyCredentials, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	inst, ok := m.instancesByExtID[strings.TrimSpace(externalInstanceID)]
 	if !ok {
-		return "", fmt.Errorf("instance %s not found", externalInstanceID)
+		return nil, fmt.Errorf("instance %s not found", externalInstanceID)
 	}
 	inst.Password = "rotated-hetero-pass"
-	return inst.Password, nil
+	return &upstream.StaticProxyCredentials{Password: inst.Password}, nil
 }
 
 func (m *blindHeteroMockAdapter) ChangeBandwidth(_ context.Context, _ upstream.ChangeBandwidthReq) (*upstream.CreateUpstreamOrderResp, error) {

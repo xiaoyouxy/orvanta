@@ -445,6 +445,7 @@ const (
 const (
 	ConnectionProtocolDujiaoNext = "dujiao-next"
 	ConnectionProtocolIPDeep     = "ipdeep"
+	ConnectionProtocolProxyCheap = "proxy-cheap"
 )
 
 // 采购单动作类型常量

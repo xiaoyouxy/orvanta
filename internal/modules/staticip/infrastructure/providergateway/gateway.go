@@ -86,7 +86,14 @@ func (g *Gateway) UpdateStaticPassword(ctx context.Context, connectionID uint, e
 	if err != nil {
 		return "", err
 	}
-	return provider.UpdateStaticPassword(ctx, externalInstanceID)
+	creds, err := provider.RegenerateStaticCredentials(ctx, externalInstanceID)
+	if err != nil {
+		return "", err
+	}
+	if creds == nil {
+		return "", nil
+	}
+	return creds.Password, nil
 }
 
 func (g *Gateway) ListImportSpecs(ctx context.Context, connectionID uint) ([]upstream.StaticProxyOffer, error) {

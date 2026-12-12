@@ -543,9 +543,9 @@ func TestIPDeepAdapterCatalogRenewAndRateLimitRetry(t *testing.T) {
 	if err != nil || ipInfo.ExternalInstanceID != "10001" || ipInfo.Status != "active" {
 		t.Fatalf("GetStaticIP failed: info=%+v err=%v", ipInfo, err)
 	}
-	newPass, err := adapter.UpdateStaticPassword(context.Background(), "10001")
-	if err != nil || newPass != "new-password" {
-		t.Fatalf("UpdateStaticPassword failed: pass=%q err=%v", newPass, err)
+	creds, err := adapter.RegenerateStaticCredentials(context.Background(), "10001")
+	if err != nil || creds == nil || creds.Password != "new-password" {
+		t.Fatalf("RegenerateStaticCredentials failed: creds=%+v err=%v", creds, err)
 	}
 	bwResp, err := adapter.ChangeBandwidth(context.Background(), ChangeBandwidthReq{
 		DownstreamOrderNo: "DJ-BW-1",

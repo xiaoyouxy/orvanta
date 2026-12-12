@@ -200,8 +200,8 @@ func (a *IPDeepAdapter) GetOrder(ctx context.Context, ref UpstreamOrderRef) (*Up
 }
 
 // FindOrderByReqNo 在网络超时/不确定是否已扣款时用于先查单恢复。
-func (a *IPDeepAdapter) FindOrderByReqNo(ctx context.Context, reqOrderNo string, _ *time.Time) (*UpstreamOrderDetail, error) {
-	reqOrderNo = strings.TrimSpace(reqOrderNo)
+func (a *IPDeepAdapter) FindOrderByReqNo(ctx context.Context, req ReconcileOrderReq) (*UpstreamOrderDetail, error) {
+	reqOrderNo := strings.TrimSpace(req.ReqOrderNo)
 	if reqOrderNo == "" {
 		return nil, nil
 	}
@@ -471,32 +471,32 @@ func (a *IPDeepAdapter) GetStaticIP(ctx context.Context, externalInstanceID stri
 	return &item, nil
 }
 
-func (a *IPDeepAdapter) UpdateStaticPassword(ctx context.Context, externalInstanceID string) (string, error) {
+func (a *IPDeepAdapter) RegenerateStaticCredentials(ctx context.Context, externalInstanceID string) (*StaticProxyCredentials, error) {
 	parsed, err := strconv.ParseInt(strings.TrimSpace(externalInstanceID), 10, 64)
 	if err != nil || parsed <= 0 {
-		return "", fmt.Errorf("invalid ipdeep instance id: %q", externalInstanceID)
+		return nil, fmt.Errorf("invalid ipdeep instance id: %q", externalInstanceID)
 	}
 	var data struct {
 		InstanceID flexString `json:"InstanceId"`
 		Password   string     `json:"Password"`
 	}
 	if err := a.call(ctx, "/openApi/V2/StaticProxy/updateStaticPassword", map[string]int64{"InstanceId": parsed}, &data); err != nil {
-		return "", err
+		return nil, err
 	}
 	if instanceID := string(data.InstanceID); instanceID != "" && instanceID != strconv.FormatInt(parsed, 10) {
-		return "", errors.New("ipdeep updateStaticPassword returned a mismatched instance id")
+		return nil, errors.New("ipdeep updateStaticPassword returned a mismatched instance id")
 	}
 	if password := strings.TrimSpace(data.Password); password != "" {
-		return password, nil
+		return &StaticProxyCredentials{Password: password}, nil
 	}
 	item, err := a.GetStaticIP(ctx, externalInstanceID)
 	if err != nil {
-		return "", fmt.Errorf("ipdeep password change accepted but reading the password failed: %w", err)
+		return nil, fmt.Errorf("ipdeep password change accepted but reading the password failed: %w", err)
 	}
 	if item.Password == "" {
-		return "", errors.New("ipdeep password change accepted but no password was returned")
+		return nil, errors.New("ipdeep password change accepted but no password was returned")
 	}
-	return item.Password, nil
+	return &StaticProxyCredentials{Password: item.Password}, nil
 }
 
 func (a *IPDeepAdapter) ChangeBandwidth(ctx context.Context, req ChangeBandwidthReq) (*CreateUpstreamOrderResp, error) {

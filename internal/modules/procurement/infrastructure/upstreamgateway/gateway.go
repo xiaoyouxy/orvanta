@@ -166,7 +166,10 @@ func (s *session) FindOrderByReqNo(ctx context.Context, reqOrderNo string, submi
 	if !ok {
 		return nil, nil
 	}
-	detail, err := provider.FindOrderByReqNo(ctx, reqOrderNo, submittedAt)
+	detail, err := provider.FindOrderByReqNo(ctx, upstream.ReconcileOrderReq{
+		ReqOrderNo:  reqOrderNo,
+		SubmittedAt: submittedAt,
+	})
 	if err != nil || detail == nil {
 		return nil, err
 	}
