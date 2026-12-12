@@ -788,6 +788,8 @@ func respondStaticIPError(c *gin.Context, err error, fallbackKey string) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_renew_not_allowed", nil)
 	case errors.Is(err, staticipcontract.ErrRenewCrossConnection):
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_renew_cross_connection", nil)
+	case errors.Is(err, staticipcontract.ErrRenewBatchLimitExceeded):
+		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_renew_batch_limit_exceeded", nil)
 	case errors.Is(err, staticipcontract.ErrInstanceNotRenewable):
 		ginutil.RespondError(c, response.CodeBadRequest, "error.static_ip_not_renewable", nil)
 	case errors.Is(err, staticipcontract.ErrRenewPlanMismatch):

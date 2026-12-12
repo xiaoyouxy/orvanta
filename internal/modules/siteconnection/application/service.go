@@ -118,12 +118,13 @@ func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, e
 	if protocol == "" {
 		protocol = constants.ConnectionProtocolDujiaoNext
 	}
-	if !isSupportedProtocol(protocol) {
+	spec, ok := upstream.LookupProtocolSpec(protocol)
+	if !ok {
 		return nil, siteconnectioncontract.ErrInvalid
 	}
 	baseURL := strings.TrimSpace(input.BaseURL)
-	if baseURL == "" && protocol == constants.ConnectionProtocolIPDeep {
-		baseURL = upstream.DefaultIPDeepBaseURL
+	if baseURL == "" && spec.DefaultBaseURL != "" {
+		baseURL = spec.DefaultBaseURL
 	}
 	if strings.TrimSpace(input.Name) == "" || baseURL == "" {
 		return nil, siteconnectioncontract.ErrInvalid
@@ -131,17 +132,17 @@ func (s *Service) Create(input CreateInput) (*siteconnectiondomain.Connection, e
 	if strings.TrimSpace(input.ApiKey) == "" || strings.TrimSpace(input.ApiSecret) == "" {
 		return nil, siteconnectioncontract.ErrInvalid
 	}
-	if err := validateExtraConfig(input.ExtraConfig); err != nil {
+	if err := validateExtraConfig(protocol, input.ExtraConfig); err != nil {
 		return nil, err
 	}
 
 	var exchangeRate decimal.Decimal
-	if protocol == constants.ConnectionProtocolIPDeep {
+	if spec.BillingCurrency == "USD" {
 		if input.ExchangeRate <= 0 || math.IsNaN(input.ExchangeRate) || math.IsInf(input.ExchangeRate, 0) {
 			return nil, siteconnectioncontract.ErrInvalidExchangeRate
 		}
 		exchangeRate = decimal.NewFromFloat(input.ExchangeRate)
-		if err := s.validateIPDeepExchangeRate(exchangeRate); err != nil {
+		if err := s.validateUSDExchangeRate(exchangeRate); err != nil {
 			return nil, err
 		}
 	} else {
@@ -245,11 +246,11 @@ func (s *Service) Update(id uint, input UpdateInput) (*siteconnectiondomain.Conn
 	}
 	if strings.TrimSpace(input.Protocol) != "" {
 		protocol := strings.TrimSpace(input.Protocol)
-		if !isSupportedProtocol(protocol) {
+		if !isSupportedProtocol(protocol) || protocol != conn.Protocol {
 			return nil, siteconnectioncontract.ErrInvalid
 		}
-		conn.Protocol = protocol
 	}
+	spec, _ := upstream.LookupProtocolSpec(conn.Protocol)
 	if input.CallbackURL != "" {
 		conn.CallbackURL = strings.TrimSpace(input.CallbackURL)
 	}
@@ -260,7 +261,7 @@ func (s *Service) Update(id uint, input UpdateInput) (*siteconnectiondomain.Conn
 		conn.RetryIntervals = strings.TrimSpace(input.RetryIntervals)
 	}
 	if input.ExchangeRate != nil {
-		if conn.Protocol == constants.ConnectionProtocolIPDeep {
+		if spec.BillingCurrency == "USD" {
 			if *input.ExchangeRate <= 0 || math.IsNaN(*input.ExchangeRate) || math.IsInf(*input.ExchangeRate, 0) {
 				return nil, siteconnectioncontract.ErrInvalidExchangeRate
 			}
@@ -269,8 +270,8 @@ func (s *Service) Update(id uint, input UpdateInput) (*siteconnectiondomain.Conn
 			conn.ExchangeRate = s.normalizeExchangeRate(*input.ExchangeRate)
 		}
 	}
-	if conn.Protocol == constants.ConnectionProtocolIPDeep {
-		if err := s.validateIPDeepExchangeRate(conn.ExchangeRate); err != nil {
+	if spec.BillingCurrency == "USD" {
+		if err := s.validateUSDExchangeRate(conn.ExchangeRate); err != nil {
 			return nil, err
 		}
 	}
@@ -303,7 +304,7 @@ func (s *Service) Update(id uint, input UpdateInput) (*siteconnectiondomain.Conn
 		conn.AllowRenew = *input.AllowRenew
 	}
 	if input.ExtraConfig != nil {
-		if err := validateExtraConfig(input.ExtraConfig); err != nil {
+		if err := validateExtraConfig(conn.Protocol, input.ExtraConfig); err != nil {
 			return nil, err
 		}
 		conn.ExtraConfig = input.ExtraConfig
@@ -385,6 +386,7 @@ func (s *Service) Ping(id uint) (*PingResult, error) {
 	}
 
 	adapter, err := upstream.NewAdapter(&siteconnectiondomain.Connection{
+		ID:          conn.ID,
 		BaseURL:     conn.BaseURL,
 		ApiKey:      conn.ApiKey,
 		ApiSecret:   decrypted,
@@ -440,6 +442,7 @@ func (s *Service) GetAdapter(conn *siteconnectiondomain.Connection) (upstream.Ad
 	}
 
 	return upstream.NewAdapter(&siteconnectiondomain.Connection{
+		ID:          conn.ID,
 		BaseURL:     conn.BaseURL,
 		ApiKey:      conn.ApiKey,
 		ApiSecret:   decrypted,
@@ -468,7 +471,8 @@ func (s *Service) CheckBalancesAndAlert(ctx context.Context) (checked int, alert
 			return checked, alerted, ctx.Err()
 		}
 		conn := conns[i]
-		if !conn.LowBalanceThreshold.GreaterThan(decimal.Zero) && conn.Protocol != constants.ConnectionProtocolIPDeep {
+		spec, _ := upstream.LookupProtocolSpec(conn.Protocol)
+		if !conn.LowBalanceThreshold.GreaterThan(decimal.Zero) && spec.BillingCurrency != "USD" {
 			continue
 		}
 		checked++
@@ -522,7 +526,7 @@ func (s *Service) CheckBalancesAndAlert(ctx context.Context) (checked int, alert
 	return checked, alerted, nil
 }
 
-func (s *Service) validateIPDeepExchangeRate(rate decimal.Decimal) error {
+func (s *Service) validateUSDExchangeRate(rate decimal.Decimal) error {
 	if !rate.GreaterThan(decimal.Zero) {
 		return siteconnectioncontract.ErrInvalidExchangeRate
 	}
@@ -548,17 +552,17 @@ func (s *Service) normalizeExchangeRate(rate float64) decimal.Decimal {
 }
 
 func isSupportedProtocol(protocol string) bool {
-	switch protocol {
-	case constants.ConnectionProtocolDujiaoNext, constants.ConnectionProtocolIPDeep:
-		return true
-	default:
-		return false
-	}
+	return upstream.IsSupportedProtocol(protocol)
 }
 
-func validateExtraConfig(extra jsonmap.JSON) error {
+func validateExtraConfig(protocol string, extra jsonmap.JSON) error {
 	if err := staticippricing.ValidateExtraConfig(extra); err != nil {
 		return siteconnectioncontract.ErrInvalid
+	}
+	if protocol == constants.ConnectionProtocolProxyCheap {
+		if err := staticippricing.ValidateProxyCheapConfig(extra); err != nil {
+			return siteconnectioncontract.ErrInvalid
+		}
 	}
 	return nil
 }

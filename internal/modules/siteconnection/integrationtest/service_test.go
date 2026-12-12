@@ -855,3 +855,92 @@ func TestSiteConnectionBalancePersistenceAndLowBalanceAlertCooldown(t *testing.T
 		t.Fatalf("expected no alert when balance >= threshold, got checked=%d alerted=%d alerts=%d", checked, alerted, len(notifier.alerts))
 	}
 }
+
+func TestProxyCheapConnectionRulesAndProtocolLock(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/account/balance" {
+			_, _ = w.Write([]byte(`{"balance":18.5}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	repo := &siteConnectionRepoStub{}
+	svc := siteconnectionapp.NewService(repo, "test-secret-key", t.TempDir())
+	svc.SetCurrencyProvider(stubCurrencyProvider{currency: "CNY"})
+
+	if _, err := svc.Create(siteconnectionapp.CreateInput{
+		Name:         "pc-bad-rate",
+		ApiKey:       "k",
+		ApiSecret:    "s",
+		Protocol:     constants.ConnectionProtocolProxyCheap,
+		ExchangeRate: 1,
+	}); !errors.Is(err, siteconnectioncontract.ErrInvalidExchangeRate) {
+		t.Fatalf("expected ErrInvalidExchangeRate for proxy-cheap rate=1 on CNY store, got %v", err)
+	}
+
+	if _, err := svc.Create(siteconnectionapp.CreateInput{
+		Name:         "pc-bad-extra",
+		ApiKey:       "k",
+		ApiSecret:    "s",
+		Protocol:     constants.ConnectionProtocolProxyCheap,
+		ExchangeRate: 7.2,
+		ExtraConfig: jsonmap.JSON{
+			"proxy_cheap": map[string]any{
+				"location_granularity": "city",
+				"city_countries":       []any{},
+			},
+		},
+	}); !errors.Is(err, siteconnectioncontract.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for city granularity with empty city_countries, got %v", err)
+	}
+
+	created, err := svc.Create(siteconnectionapp.CreateInput{
+		Name:         "pc-default-url",
+		ApiKey:       "k",
+		ApiSecret:    "s",
+		Protocol:     constants.ConnectionProtocolProxyCheap,
+		ExchangeRate: 7.2,
+		ExtraConfig: jsonmap.JSON{
+			"proxy_cheap": map[string]any{
+				"services":       []any{map[string]any{"service_id": "static-residential-ipv4", "plan_id": "standard"}},
+				"countries":      []any{"US", "DE"},
+				"periods_months": []any{1, 3},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create proxy-cheap connection failed: %v", err)
+	}
+	pcSpec, _ := upstream.LookupProtocolSpec(constants.ConnectionProtocolProxyCheap)
+	if created.BaseURL != pcSpec.DefaultBaseURL {
+		t.Fatalf("default base_url = %q, want %q", created.BaseURL, pcSpec.DefaultBaseURL)
+	}
+
+	created.ID = 42
+	repo.conn.ID = 42
+	repo.conn.BaseURL = server.URL
+	repo.conn.Status = constants.ConnectionStatusActive
+
+	if _, err := svc.Update(created.ID, siteconnectionapp.UpdateInput{
+		Protocol: constants.ConnectionProtocolIPDeep,
+	}); !errors.Is(err, siteconnectioncontract.ErrInvalid) {
+		t.Fatalf("changing existing connection protocol must fail with ErrInvalid, got %v", err)
+	}
+
+	if _, err := svc.Update(created.ID, siteconnectionapp.UpdateInput{
+		Protocol: constants.ConnectionProtocolProxyCheap,
+		Name:     "pc-renamed",
+	}); err != nil {
+		t.Fatalf("keeping same protocol on update should succeed, got %v", err)
+	}
+
+	checked, _, err := svc.CheckBalancesAndAlert(context.Background())
+	if err != nil {
+		t.Fatalf("CheckBalancesAndAlert failed: %v", err)
+	}
+	if checked != 1 || repo.conn.LastBalance == nil || !repo.conn.LastBalance.Equal(decimal.RequireFromString("18.5")) || repo.conn.LastBalanceCurrency != "USD" {
+		t.Fatalf("expected proxy-cheap to be polled for USD balance, checked=%d conn=%+v", checked, repo.conn)
+	}
+}

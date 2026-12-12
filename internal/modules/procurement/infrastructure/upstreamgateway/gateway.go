@@ -57,6 +57,9 @@ func (s *session) RetryIntervals() string { return s.connection.RetryIntervals }
 func (s *session) AllowNewPurchase() bool { return s.connection.AllowNewPurchase }
 func (s *session) AllowRenew() bool       { return s.connection.AllowRenew }
 func (s *session) SupportsWebhook() bool  { return s.adapter.Capabilities().SupportsWebhook }
+func (s *session) SupportsUpstreamRefund() bool {
+	return s.adapter.Capabilities().SupportsUpstreamRefund
+}
 func (s *session) IdempotentOnReqOrderNo() bool {
 	return s.adapter.Capabilities().IdempotentOnReqOrderNo
 }
@@ -74,11 +77,7 @@ func (s *session) CreateOrder(ctx context.Context, request procurementcontract.C
 	if err != nil {
 		return nil, err
 	}
-	return &procurementcontract.CreateOrderResult{
-		OK: result.OK, OrderID: result.OrderID, OrderNo: result.OrderNo,
-		Status: result.Status, Amount: result.Amount, Currency: result.Currency,
-		ErrorCode: result.ErrorCode, ErrorMessage: result.ErrorMessage,
-	}, nil
+	return fromCreateOrderResult(result, request.Quantity), nil
 }
 
 func (s *session) RenewOrder(ctx context.Context, request procurementcontract.CreateOrderRequest) (*procurementcontract.CreateOrderResult, error) {
@@ -103,11 +102,7 @@ func (s *session) RenewOrder(ctx context.Context, request procurementcontract.Cr
 	if err != nil {
 		return nil, err
 	}
-	return &procurementcontract.CreateOrderResult{
-		OK: result.OK, OrderID: result.OrderID, OrderNo: result.OrderNo,
-		Status: result.Status, Amount: result.Amount, Currency: result.Currency,
-		ErrorCode: result.ErrorCode, ErrorMessage: result.ErrorMessage,
-	}, nil
+	return fromCreateOrderResult(result, request.Quantity), nil
 }
 
 func (s *session) ChangeBandwidthOrder(ctx context.Context, request procurementcontract.CreateOrderRequest) (*procurementcontract.CreateOrderResult, error) {
@@ -142,11 +137,7 @@ func (s *session) ChangeBandwidthOrder(ctx context.Context, request procurementc
 	if err != nil {
 		return nil, err
 	}
-	return &procurementcontract.CreateOrderResult{
-		OK: result.OK, OrderID: result.OrderID, OrderNo: result.OrderNo,
-		Status: result.Status, Amount: result.Amount, Currency: result.Currency,
-		ErrorCode: result.ErrorCode, ErrorMessage: result.ErrorMessage,
-	}, nil
+	return fromCreateOrderResult(result, request.Quantity), nil
 }
 
 func (s *session) GetOrder(ctx context.Context, ref procurementcontract.UpstreamOrderRef) (*procurementcontract.UpstreamOrder, error) {
@@ -161,14 +152,16 @@ func (s *session) GetOrder(ctx context.Context, ref procurementcontract.Upstream
 	return fromUpstreamOrderDetail(detail), nil
 }
 
-func (s *session) FindOrderByReqNo(ctx context.Context, reqOrderNo string, submittedAt *time.Time) (*procurementcontract.UpstreamOrder, error) {
+func (s *session) FindOrderByReqNo(ctx context.Context, actionType string, reqOrderNo string, submittedAt *time.Time, upstreamSpec jsonmap.JSON) (*procurementcontract.UpstreamOrder, error) {
 	provider, ok := s.adapter.(upstream.StaticProxyProvider)
 	if !ok {
 		return nil, nil
 	}
 	detail, err := provider.FindOrderByReqNo(ctx, upstream.ReconcileOrderReq{
-		ReqOrderNo:  reqOrderNo,
-		SubmittedAt: submittedAt,
+		ActionType:   actionType,
+		ReqOrderNo:   reqOrderNo,
+		SubmittedAt:  submittedAt,
+		UpstreamSpec: upstreamSpec,
 	})
 	if err != nil || detail == nil {
 		return nil, err
@@ -186,6 +179,48 @@ func (s *session) CancelOrder(ctx context.Context, ref procurementcontract.Upstr
 		return fmt.Errorf("%w: %v", procurementcontract.ErrUpstreamCancelRefused, err)
 	}
 	return err
+}
+
+func fromCreateOrderResult(result *upstream.CreateUpstreamOrderResp, expectedQty int) *procurementcontract.CreateOrderResult {
+	if result == nil {
+		return nil
+	}
+	out := &procurementcontract.CreateOrderResult{
+		OK: result.OK, OrderID: result.OrderID, OrderNo: result.OrderNo,
+		Status: result.Status, Amount: result.Amount, Currency: result.Currency,
+		ErrorCode: result.ErrorCode, ErrorMessage: result.ErrorMessage,
+	}
+	if result.Fulfillment != nil {
+		fulfillment := fromUpstreamFulfillment(result.Fulfillment)
+		fulfillment.UpstreamAmount = result.Amount
+		fulfillment.UpstreamCurrency = result.Currency
+		successCount := countFulfillmentItems(result.Fulfillment.DeliveryData)
+		if successCount <= 0 {
+			successCount = expectedQty
+		}
+		if successCount <= 0 {
+			successCount = 1
+		}
+		fulfillment.SuccessCount = successCount
+		out.Fulfillment = fulfillment
+	}
+	return out
+}
+
+func countFulfillmentItems(data jsonmap.JSON) int {
+	if len(data) == 0 {
+		return 0
+	}
+	switch items := data["items"].(type) {
+	case []jsonmap.JSON:
+		return len(items)
+	case []map[string]any:
+		return len(items)
+	case []any:
+		return len(items)
+	default:
+		return 0
+	}
 }
 
 func fromUpstreamOrderDetail(detail *upstream.UpstreamOrderDetail) *procurementcontract.UpstreamOrder {

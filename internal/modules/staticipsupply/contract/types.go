@@ -314,6 +314,7 @@ type PublicProductLine struct {
 	Name                jsonmap.JSON    `json:"name"`
 	Description         jsonmap.JSON    `json:"description,omitempty"`
 	CapabilityContract  jsonmap.JSON    `json:"capability_contract"`
+	RenewCutoffMinutes  int             `json:"renew_cutoff_minutes,omitempty"`
 	PurchaseType        string          `json:"purchase_type"`
 	MinPurchaseQuantity int             `json:"min_purchase_quantity"`
 	MaxPurchaseQuantity int             `json:"max_purchase_quantity"`

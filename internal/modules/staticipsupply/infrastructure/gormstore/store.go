@@ -315,12 +315,17 @@ func (s *Store) ListActiveConnectionRoutesByProductIDs(productIDs []uint) ([]dom
 	if len(productIDs) == 0 {
 		return []domain.SKURoute{}, nil
 	}
-	var routes []domain.SKURoute
+	type routeWithProtocol struct {
+		domain.SKURoute
+		ConnectionProtocol string `gorm:"column:connection_protocol"`
+	}
+	var rows []routeWithProtocol
 	err := s.db.Table("static_ip_sku_routes").
 		Select(
-			"static_ip_sku_routes.id, static_ip_sku_routes.local_sku_id, static_ip_sku_routes.provider_spec_json, "+
+			"static_ip_sku_routes.id, static_ip_sku_routes.local_sku_id, static_ip_sku_routes.connection_id, static_ip_sku_routes.provider_spec_json, "+
 				"static_ip_sku_routes.stock_mode, static_ip_sku_routes.stock_status, static_ip_sku_routes.stock_quantity, "+
-				"static_ip_sku_routes.priority, static_ip_sku_routes.route_status, static_ip_sku_routes.circuit_open_until",
+				"static_ip_sku_routes.priority, static_ip_sku_routes.route_status, static_ip_sku_routes.circuit_open_until, "+
+				"site_connections.protocol AS connection_protocol",
 		).
 		Joins("INNER JOIN product_skus ON product_skus.id = static_ip_sku_routes.local_sku_id").
 		Joins("INNER JOIN site_connections ON site_connections.id = static_ip_sku_routes.connection_id").
@@ -331,9 +336,14 @@ func (s *Store) ListActiveConnectionRoutesByProductIDs(productIDs []uint) ([]dom
 			true, productIDs, constants.ConnectionStatusActive, true,
 		).
 		Order("static_ip_sku_routes.local_sku_id ASC, static_ip_sku_routes.priority ASC, static_ip_sku_routes.id ASC").
-		Find(&routes).Error
+		Find(&rows).Error
 	if err != nil {
 		return nil, err
+	}
+	routes := make([]domain.SKURoute, len(rows))
+	for i := range rows {
+		routes[i] = rows[i].SKURoute
+		routes[i].ConnectionProtocol = strings.TrimSpace(rows[i].ConnectionProtocol)
 	}
 	return routes, nil
 }

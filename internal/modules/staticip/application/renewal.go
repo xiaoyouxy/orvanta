@@ -90,6 +90,9 @@ func (s *Service) CreateRenewOrder(_ context.Context, input staticipcontract.Cre
 	if !caps.SupportsRenew {
 		return nil, staticipcontract.ErrConnectionUnsupported
 	}
+	if caps.MaxRenewBatchSize > 0 && len(uniqueIDs) > caps.MaxRenewBatchSize {
+		return nil, staticipcontract.ErrRenewBatchLimitExceeded
+	}
 	if conn.Status == constants.ConnectionStatusDisabled || !conn.AllowRenew {
 		return nil, staticipcontract.ErrRenewNotAllowed
 	}

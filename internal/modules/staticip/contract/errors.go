@@ -20,6 +20,7 @@ var (
 	ErrImportConnection           = errors.New("static ip import requires an active connection allowing purchases")
 	ErrRenewNotAllowed            = errors.New("static ip renewal is disabled on this connection")
 	ErrRenewCrossConnection       = errors.New("batch renewal instances must belong to the same connection")
+	ErrRenewBatchLimitExceeded    = errors.New("static ip renewal batch size exceeds provider limit")
 	ErrInstanceNotRenewable       = errors.New("static ip instance status does not allow renewal")
 	ErrRenewPlanMismatch          = errors.New("renew plan does not match selected static ip instances")
 	ErrRenewOrderCreateFailed     = errors.New("failed to create static ip renew order")

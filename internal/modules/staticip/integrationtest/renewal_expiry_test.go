@@ -3123,9 +3123,9 @@ func (g *countingProviderGateway) GetStaticIP(ctx context.Context, connectionID 
 	return g.inner.GetStaticIP(ctx, connectionID, externalInstanceID)
 }
 
-func (g *countingProviderGateway) UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error) {
+func (g *countingProviderGateway) RegenerateStaticCredentials(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticProxyCredentials, error) {
 	g.calls.Add(1)
-	return g.inner.UpdateStaticPassword(ctx, connectionID, externalInstanceID)
+	return g.inner.RegenerateStaticCredentials(ctx, connectionID, externalInstanceID)
 }
 
 func TestQuoteBandwidthChangeGuardsPricingAndPerf(t *testing.T) {
@@ -3547,8 +3547,8 @@ func (g *hookableSyncGateway) ListStaticAreas(ctx context.Context, connectionID 
 func (g *hookableSyncGateway) GetStaticIP(_ context.Context, _ uint, externalInstanceID string) (*upstream.StaticIPItem, error) {
 	return g.onGetIP(externalInstanceID)
 }
-func (g *hookableSyncGateway) UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error) {
-	return g.inner.UpdateStaticPassword(ctx, connectionID, externalInstanceID)
+func (g *hookableSyncGateway) RegenerateStaticCredentials(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticProxyCredentials, error) {
+	return g.inner.RegenerateStaticCredentials(ctx, connectionID, externalInstanceID)
 }
 
 func TestRemoteSyncBandwidthMigrationAndStaleRollbackGuard(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"github.com/dujiao-next/internal/modules/staticipsupply/domain"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
+	"github.com/dujiao-next/internal/upstream"
 	"github.com/shopspring/decimal"
 )
 
@@ -100,6 +101,9 @@ func (s *Service) GetPublicCatalog(_ context.Context, opts contract.CatalogQuery
 		if purchaseType == "" {
 			purchaseType = constants.ProductPurchaseMember
 		}
+		capabilityContract := cloneJSONMap(entry.Line.CapabilityContract)
+		delete(capabilityContract, "service_tier")
+		renewCutoffMinutes := aggregateLineRenewCutoffMinutes(productSKUs, routesBySKU, now)
 		catalog.ProductLines = append(catalog.ProductLines, contract.PublicProductLine{
 			ID:                  entry.Line.ID,
 			Code:                entry.Line.Code,
@@ -107,7 +111,8 @@ func (s *Service) GetPublicCatalog(_ context.Context, opts contract.CatalogQuery
 			ProxyCategory:       entry.Line.ProxyCategory,
 			Name:                cloneJSONMap(entry.Line.NameJSON),
 			Description:         cloneJSONMap(entry.Line.DescriptionJSON),
-			CapabilityContract:  cloneJSONMap(entry.Line.CapabilityContract),
+			CapabilityContract:  capabilityContract,
+			RenewCutoffMinutes:  renewCutoffMinutes,
 			PurchaseType:        purchaseType,
 			MinPurchaseQuantity: entry.Product.MinPurchaseQuantity,
 			MaxPurchaseQuantity: entry.Product.MaxPurchaseQuantity,
@@ -405,6 +410,38 @@ func resolveGeoFallbackName(spec jsonmap.JSON, routes []domain.SKURoute, key str
 		}
 	}
 	return fallback
+}
+
+func aggregateLineRenewCutoffMinutes(
+	skus []productdomain.ProductSKU,
+	routesBySKU map[uint][]domain.SKURoute,
+	now time.Time,
+) int {
+	maxSelectable := 0
+	maxAny := 0
+	for i := range skus {
+		routes := routesBySKU[skus[i].ID]
+		for j := range routes {
+			protocol := strings.TrimSpace(routes[j].ConnectionProtocol)
+			if protocol == "" {
+				continue
+			}
+			cutoff := upstream.ProtocolCapabilities(protocol).RenewCutoffMinutes
+			if cutoff <= 0 {
+				continue
+			}
+			if cutoff > maxAny {
+				maxAny = cutoff
+			}
+			if domain.IsRouteSelectable(&routes[j], now) && cutoff > maxSelectable {
+				maxSelectable = cutoff
+			}
+		}
+	}
+	if maxSelectable > 0 {
+		return maxSelectable
+	}
+	return maxAny
 }
 
 func aggregateSKUHealth(routes []domain.SKURoute, now time.Time) (available bool, stockStatus string) {

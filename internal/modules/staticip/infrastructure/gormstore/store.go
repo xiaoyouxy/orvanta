@@ -604,7 +604,7 @@ func (s *Store) UpdateSyncedFields(instance *domain.Instance) error {
 			"host":             instance.Host,
 			"exit_ip":          instance.ExitIP,
 			"port":             instance.Port,
-			"username":         instance.Username,
+			"auth_mode":        instance.AuthMode,
 			"protocol":         instance.Protocol,
 			"native_type":      instance.NativeType,
 			"is_special_offer": instance.IsSpecialOffer,
@@ -668,8 +668,9 @@ func (s *Store) UpdateExpireAtIfUnchanged(id uint, expectedExpireAt, newExpireAt
 	return updated, err
 }
 
-func (s *Store) UpdatePasswordColumn(id uint, newPassword string, now time.Time) error {
-	if id == 0 || strings.TrimSpace(newPassword) == "" {
+func (s *Store) UpdateCredentialsColumn(id uint, newUsername, newPassword string, now time.Time) error {
+	trimmedPass := strings.TrimSpace(newPassword)
+	if id == 0 || trimmedPass == "" {
 		return staticipcontract.ErrInvalidInput
 	}
 	if now.IsZero() {
@@ -677,13 +678,17 @@ func (s *Store) UpdatePasswordColumn(id uint, newPassword string, now time.Time)
 	} else {
 		now = now.UTC()
 	}
+	updates := map[string]any{
+		"password":       trimmedPass,
+		"last_synced_at": &now,
+		"updated_at":     now,
+	}
+	if trimmedUser := strings.TrimSpace(newUsername); trimmedUser != "" {
+		updates["username"] = trimmedUser
+	}
 	res := s.db.Model(&domain.Instance{}).
 		Where("id = ? AND deleted_at IS NULL", id).
-		Updates(map[string]any{
-			"password":       newPassword,
-			"last_synced_at": &now,
-			"updated_at":     now,
-		})
+		Updates(updates)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -717,8 +722,9 @@ func (s *Store) UpdateUserNote(id uint, note string, updatedAt time.Time) error 
 	return nil
 }
 
-func (s *Store) UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword string, now time.Time) (bool, error) {
-	if id == 0 || strings.TrimSpace(newPassword) == "" {
+func (s *Store) UpdateCredentialsIfUnchanged(id uint, expectedUsername, expectedPassword, newUsername, newPassword string, now time.Time) (bool, error) {
+	trimmedPass := strings.TrimSpace(newPassword)
+	if id == 0 || trimmedPass == "" {
 		return false, staticipcontract.ErrInvalidInput
 	}
 	if now.IsZero() {
@@ -726,13 +732,38 @@ func (s *Store) UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword
 	} else {
 		now = now.UTC()
 	}
-	res := s.db.Model(&domain.Instance{}).
-		Where("id = ? AND password = ? AND deleted_at IS NULL", id, expectedPassword).
-		Updates(map[string]any{
-			"password":   newPassword,
+	var updated bool
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var current domain.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "username", "password").
+			Where("deleted_at IS NULL AND id = ?", id).
+			First(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if current.Username != expectedUsername || current.Password != expectedPassword {
+			return nil
+		}
+		updates := map[string]any{
+			"password":   trimmedPass,
 			"updated_at": now,
-		})
-	return res.RowsAffected > 0, res.Error
+		}
+		if trimmedUser := strings.TrimSpace(newUsername); trimmedUser != "" {
+			updates["username"] = trimmedUser
+		}
+		res := tx.Model(&domain.Instance{}).
+			Where("id = ? AND deleted_at IS NULL", id).
+			Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		updated = res.RowsAffected > 0
+		return nil
+	})
+	return updated, err
 }
 
 func (s *Store) UpdateBandwidthIfUnchanged(id uint, expectedMbps, newMbps int, nextSpecKey string, now time.Time) (bool, error) {
@@ -1035,12 +1066,6 @@ func (s *Store) ApplyRenewFulfillment(cmd staticipcontract.ApplyRenewFulfillment
 			}
 			if v := strings.TrimSpace(u.Port); v != "" {
 				updates["port"] = v
-			}
-			if v := strings.TrimSpace(u.Username); v != "" {
-				updates["username"] = v
-			}
-			if v := strings.TrimSpace(u.Password); v != "" {
-				updates["password"] = v
 			}
 			if v := strings.TrimSpace(u.Protocol); v != "" {
 				updates["protocol"] = v

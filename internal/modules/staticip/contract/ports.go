@@ -19,9 +19,9 @@ type InstanceRepository interface {
 	ListForExpiryScan(afterID uint, expiringBefore time.Time, limit int) ([]domain.Instance, error)
 	UpsertBatch(instances []*domain.Instance) error
 	UpdateSyncedFields(instance *domain.Instance) error
-	UpdatePasswordColumn(id uint, newPassword string, now time.Time) error
+	UpdateCredentialsColumn(id uint, newUsername, newPassword string, now time.Time) error
 	UpdateUserNote(id uint, note string, updatedAt time.Time) error
-	UpdatePasswordIfUnchanged(id uint, expectedPassword, newPassword string, now time.Time) (bool, error)
+	UpdateCredentialsIfUnchanged(id uint, expectedUsername, expectedPassword, newUsername, newPassword string, now time.Time) (bool, error)
 	UpdateBandwidthIfUnchanged(id uint, expectedMbps, newMbps int, nextSpecKey string, now time.Time) (bool, error)
 	UpdateExpireAtIfUnchanged(id uint, expectedExpireAt, newExpireAt, newRenewCutoffAt *time.Time, newStatus string, now time.Time) (bool, error)
 	UpdateStatusIfCurrent(id uint, fromStatus, toStatus string, now time.Time) (bool, error)
@@ -87,7 +87,7 @@ type ProviderGateway interface {
 	ListStaticProducts(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyProduct, error)
 	ListStaticAreas(ctx context.Context, connectionID uint, proxyType string) ([]upstream.StaticProxyAreaNode, error)
 	GetStaticIP(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticIPItem, error)
-	UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error)
+	RegenerateStaticCredentials(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticProxyCredentials, error)
 }
 
 // OrderReader 读取本地订单归属与商品/SKU 元数据。

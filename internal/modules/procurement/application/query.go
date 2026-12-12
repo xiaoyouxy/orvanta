@@ -224,7 +224,7 @@ func (s *Service) fillUpstreamRefundRecordsForProcurementOrder(parent context.Co
 	if err != nil || connection == nil {
 		return
 	}
-	if connection.Protocol() == constants.ConnectionProtocolIPDeep {
+	if !connection.SupportsUpstreamRefund() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)

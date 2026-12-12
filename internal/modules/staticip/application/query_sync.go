@@ -15,6 +15,7 @@ import (
 	"github.com/dujiao-next/internal/logger"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
+	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/upstream"
 	"github.com/shopspring/decimal"
 )
@@ -326,21 +327,25 @@ func (s *Service) resetInstancePassword(ctx context.Context, inst *domain.Instan
 		release(succeeded)
 	}()
 
-	newPassword, err := s.providerGateway.UpdateStaticPassword(ctx, inst.ConnectionID, inst.ExternalInstanceID)
+	creds, err := s.providerGateway.RegenerateStaticCredentials(ctx, inst.ConnectionID, inst.ExternalInstanceID)
 	if err != nil {
 		return nil, err
 	}
-	newPassword = strings.TrimSpace(newPassword)
-	if newPassword == "" {
+	if creds == nil || strings.TrimSpace(creds.Password) == "" {
 		return nil, staticipcontract.ErrProviderUnavailable
 	}
+	newUsername := strings.TrimSpace(creds.Username)
+	newPassword := strings.TrimSpace(creds.Password)
 
 	updatedAt := time.Now().UTC()
-	if err := s.instances.UpdatePasswordColumn(inst.ID, newPassword, updatedAt); err != nil {
+	if err := s.instances.UpdateCredentialsColumn(inst.ID, newUsername, newPassword, updatedAt); err != nil {
 		return nil, err
 	}
 	succeeded = true
 
+	if newUsername != "" {
+		inst.Username = newUsername
+	}
 	inst.Password = newPassword
 	inst.LastSyncedAt = &updatedAt
 	inst.UpdatedAt = updatedAt
@@ -395,6 +400,7 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 	if inst.Status == constants.StaticIPStatusReleased {
 		return nil, staticipcontract.ErrInstanceReleased
 	}
+	beforeUsername := inst.Username
 	beforePassword := inst.Password
 	beforeMbps := inst.Mbps
 	beforeSpecKey := inst.SpecKey
@@ -424,8 +430,9 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 	if !expireChanged {
 		needReload = true
 	}
+	remoteUsername := strings.TrimSpace(remote.Username)
 	if remotePassword := strings.TrimSpace(remote.Password); remotePassword != "" {
-		changed, err := s.instances.UpdatePasswordIfUnchanged(inst.ID, beforePassword, remotePassword, now)
+		changed, err := s.instances.UpdateCredentialsIfUnchanged(inst.ID, beforeUsername, beforePassword, remoteUsername, remotePassword, now)
 		if err != nil {
 			return nil, err
 		}
@@ -453,6 +460,7 @@ func (s *Service) syncInstanceFromProvider(ctx context.Context, inst *domain.Ins
 	}
 	if needReload {
 		if fresh, loadErr := s.instances.GetByID(inst.ID); loadErr == nil && fresh != nil {
+			inst.Username = fresh.Username
 			inst.Password = fresh.Password
 			inst.Mbps = fresh.Mbps
 			inst.SpecKey = fresh.SpecKey
@@ -503,6 +511,9 @@ func applyRemoteStaticIP(inst *domain.Instance, remote *upstream.StaticIPItem, n
 	if v := strings.TrimSpace(remote.Password); v != "" {
 		inst.Password = v
 	}
+	if v := strings.TrimSpace(remote.AuthMode); v != "" {
+		inst.AuthMode = v
+	}
 	if v := strings.TrimSpace(remote.Protocol); v != "" {
 		inst.Protocol = v
 	}
@@ -530,7 +541,14 @@ func applyRemoteStaticIP(inst *domain.Instance, remote *upstream.StaticIPItem, n
 		inst.RenewCutoffAt = computeRenewCutoffAt(remote.ExpireAt, inst.ProviderProtocol)
 	}
 	if len(remote.ProviderMeta) > 0 {
-		inst.ProviderMeta = remote.ProviderMeta
+		merged := make(jsonmap.JSON, len(inst.ProviderMeta)+len(remote.ProviderMeta))
+		for k, v := range inst.ProviderMeta {
+			merged[k] = v
+		}
+		for k, v := range remote.ProviderMeta {
+			merged[k] = v
+		}
+		inst.ProviderMeta = merged
 	}
 	inst.LastSyncedAt = &now
 	inst.UpdatedAt = now
@@ -793,11 +811,13 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 
 		host := inst.Host
 		port := inst.Port
+		ports := extractInstancePorts(inst.ProviderMeta)
 		username := inst.Username
 		password := inst.Password
 		if inst.Status == constants.StaticIPStatusReleased {
 			host = ""
 			port = ""
+			ports = nil
 			username = ""
 			password = ""
 		}
@@ -812,7 +832,7 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			OrderID:                 inst.OrderID,
 			OrderNo:                 inst.OrderNo,
 			ConnectionID:            inst.ConnectionID,
-			ProviderProtocol:        inst.ProviderProtocol,
+			ProviderProtocol:        "",
 			LocalProductID:          inst.LocalProductID,
 			LocalSKUID:              inst.LocalSKUID,
 			SpecKey:                 inst.SpecKey,
@@ -827,8 +847,11 @@ func (s *Service) buildUserInstanceViews(instances []domain.Instance) ([]domain.
 			Host:                    host,
 			ExitIP:                  inst.ExitIP,
 			Port:                    port,
+			Ports:                   ports,
 			Username:                username,
 			Password:                password,
+			AuthMode:                strings.TrimSpace(inst.AuthMode),
+			ISPName:                 readSpecString(inst.ProviderMeta, "isp_name"),
 			Protocol:                inst.Protocol,
 			Status:                  inst.Status,
 			PendingOperationID:      inst.PendingOperationID,
@@ -972,12 +995,47 @@ func canRenewInstance(caps domain.Capabilities, conn staticipcontract.Connection
 	return true
 }
 
+func extractInstancePorts(meta jsonmap.JSON) *domain.InstancePorts {
+	if len(meta) == 0 {
+		return nil
+	}
+	rawPorts, ok := meta["ports"]
+	if !ok || rawPorts == nil {
+		return nil
+	}
+	var out domain.InstancePorts
+	switch typed := rawPorts.(type) {
+	case map[string]string:
+		out.HTTP = strings.TrimSpace(typed["http"])
+		out.HTTPS = strings.TrimSpace(typed["https"])
+		out.SOCKS5 = strings.TrimSpace(typed["socks5"])
+	case map[string]any:
+		out.HTTP = readSpecString(jsonmap.JSON(typed), "http")
+		out.HTTPS = readSpecString(jsonmap.JSON(typed), "https")
+		out.SOCKS5 = readSpecString(jsonmap.JSON(typed), "socks5")
+	case jsonmap.JSON:
+		out.HTTP = readSpecString(typed, "http")
+		out.HTTPS = readSpecString(typed, "https")
+		out.SOCKS5 = readSpecString(typed, "socks5")
+	default:
+		return nil
+	}
+	if out.HTTP == "" && out.HTTPS == "" && out.SOCKS5 == "" {
+		return nil
+	}
+	return &out
+}
+
 func toDomainCapabilities(caps upstream.ProviderCapabilities) domain.Capabilities {
 	return domain.Capabilities{
 		SupportsCatalogSync:     caps.SupportsCatalogSync,
 		SupportsRenew:           caps.SupportsRenew,
+		MaxRenewBatchSize:       caps.MaxRenewBatchSize,
+		SupportsUpstreamRefund:  caps.SupportsUpstreamRefund,
 		SupportsChangePassword:  caps.SupportsChangePassword,
 		SupportsChangeBandwidth: caps.SupportsChangeBandwidth,
+		SupportsChangeProtocol:  caps.SupportsChangeProtocol,
+		SupportsAuthModeSwitch:  caps.SupportsAuthModeSwitch,
 		SupportsReplaceIP:       caps.SupportsReplaceIP,
 		SupportsPerIPWhitelist:  caps.SupportsPerIPWhitelist,
 		SupportsCancelOrder:     caps.SupportsCancelOrder,

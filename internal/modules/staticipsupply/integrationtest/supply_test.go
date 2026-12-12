@@ -1494,3 +1494,143 @@ func TestCreateProductLineAutoEnsuresInactiveDedicatedCategoryWithForeignKeys(t 
 		t.Fatalf("expected ErrInvalidInput for nonexistent explicit category_id, got %v", err)
 	}
 }
+
+func TestProxyCheapServiceTierStrictIsolationAndPublicCatalogCutoff(t *testing.T) {
+	f := newSupplyFixture(t)
+
+	ipdeepConn := &siteconnectiondomain.Connection{
+		Name:               "ipdeep-std",
+		BaseURL:            "https://openapi.ipdeep.com",
+		ApiKey:             "k1",
+		ApiSecret:          "s1",
+		Protocol:           constants.ConnectionProtocolIPDeep,
+		Status:             constants.ConnectionStatusActive,
+		ExchangeRate:       decimal.NewFromFloat(7.2),
+		PriceMarkupPercent: decimal.NewFromInt(20),
+		AllowNewPurchase:   true,
+		AllowRenew:         true,
+	}
+	pcConn := &siteconnectiondomain.Connection{
+		Name:               "pc-highspeed",
+		BaseURL:            "https://api.proxy-cheap.com",
+		ApiKey:             "k2",
+		ApiSecret:          "s2",
+		Protocol:           constants.ConnectionProtocolProxyCheap,
+		Status:             constants.ConnectionStatusActive,
+		ExchangeRate:       decimal.NewFromFloat(7.2),
+		PriceMarkupPercent: decimal.NewFromInt(20),
+		AllowNewPurchase:   true,
+		AllowRenew:         true,
+	}
+	if err := f.db.Create(ipdeepConn).Error; err != nil {
+		t.Fatalf("create ipdeep conn: %v", err)
+	}
+	if err := f.db.Create(pcConn).Error; err != nil {
+		t.Fatalf("create proxy-cheap conn: %v", err)
+	}
+	f.gateway.connections[ipdeepConn.ID] = staticipsupplycontract.ConnectionSummary{
+		ID: ipdeepConn.ID, Name: ipdeepConn.Name, Protocol: ipdeepConn.Protocol, Status: ipdeepConn.Status,
+		ExchangeRate: ipdeepConn.ExchangeRate, PriceMarkupPercent: ipdeepConn.PriceMarkupPercent,
+		PriceRoundingMode: "none", AllowNewPurchase: true, AllowRenew: true,
+	}
+	f.gateway.connections[pcConn.ID] = staticipsupplycontract.ConnectionSummary{
+		ID: pcConn.ID, Name: pcConn.Name, Protocol: pcConn.Protocol, Status: pcConn.Status,
+		ExchangeRate: pcConn.ExchangeRate, PriceMarkupPercent: pcConn.PriceMarkupPercent,
+		PriceRoundingMode: "none", AllowNewPurchase: true, AllowRenew: true,
+	}
+
+	legacyLine, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:               "res_std",
+		ProxyCategory:      "residential",
+		Name:               jsonmap.JSON{"zh-CN": "标准静态住宅", "en-US": "Standard Residential"},
+		CapabilityContract: jsonmap.JSON{"supports_change_password": true},
+		SortOrder:          1,
+	})
+	if err != nil {
+		t.Fatalf("create legacy line: %v", err)
+	}
+	dedicatedLine, err := f.svc.CreateProductLine(staticipsupplycontract.CreateProductLineInput{
+		Code:          "res_fast",
+		ProxyCategory: "residential",
+		Name:          jsonmap.JSON{"zh-CN": "高速静态住宅", "en-US": "High-Speed Residential"},
+		CapabilityContract: jsonmap.JSON{
+			"service_tier":             "dedicated",
+			"high_bandwidth":           true,
+			"supports_change_password": true,
+		},
+		SortOrder: 2,
+	})
+	if err != nil {
+		t.Fatalf("create dedicated line: %v", err)
+	}
+
+	f.gateway.offers[ipdeepConn.ID] = []upstream.StaticProxyOffer{
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "ipd-us", ProxyType: "residential", CountryCode: "US", Protocol: "http", Price: "4.00", Currency: "USD",
+			},
+			Package:    upstream.StaticProxyPackage{ID: "pkg-30d", Name: "30 Days", Type: "residential", DurationDays: 30},
+			Mbps:       10,
+			QuoteBasis: "package",
+		},
+	}
+	f.gateway.offers[pcConn.ID] = []upstream.StaticProxyOffer{
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "pc-basic-us", ProxyType: "residential", CountryCode: "US", Protocol: "http", Price: "3.39", Currency: "USD",
+				ProviderMeta: jsonmap.JSON{"offer_key": "pc:res:basic:US::1m", "service_tier": "basic", "stock_mode": "exact", "stock_quantity": 200},
+			},
+			Package:    upstream.StaticProxyPackage{ID: "months:1", Name: "1 Month", Type: "residential", DurationDays: 30},
+			Mbps:       0,
+			QuoteBasis: "package",
+		},
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "pc-std-us", ProxyType: "residential", CountryCode: "US", Protocol: "http", Price: "3.59", Currency: "USD",
+				ProviderMeta: jsonmap.JSON{"offer_key": "pc:res:standard:US::1m", "service_tier": "dedicated", "stock_mode": "exact", "stock_quantity": 585},
+			},
+			Package:    upstream.StaticProxyPackage{ID: "months:1", Name: "1 Month", Type: "residential", DurationDays: 30},
+			Mbps:       0,
+			QuoteBasis: "package",
+		},
+		{
+			Product: upstream.StaticProxyProduct{
+				ID: "pc-prem-us", ProxyType: "residential", CountryCode: "US", Protocol: "http", Price: "9.99", Currency: "USD",
+				ProviderMeta: jsonmap.JSON{"offer_key": "pc:res:premium:US::1m", "service_tier": "premium", "stock_mode": "exact", "stock_quantity": 50},
+			},
+			Package:    upstream.StaticProxyPackage{ID: "months:1", Name: "1 Month", Type: "residential", DurationDays: 30},
+			Mbps:       0,
+			QuoteBasis: "package",
+		},
+	}
+
+	if _, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{ConnectionID: ipdeepConn.ID}); err != nil {
+		t.Fatalf("sync ipdeep: %v", err)
+	}
+	pcRes, err := f.svc.SyncOffers(context.Background(), staticipsupplycontract.SyncOffersInput{ConnectionID: pcConn.ID})
+	if err != nil {
+		t.Fatalf("sync proxy-cheap: %v", err)
+	}
+	if pcRes.MatchedOffers != 1 || pcRes.SkippedOffers != 2 {
+		t.Fatalf("expected only dedicated tier matched (1) and basic/premium skipped (2), got %+v", pcRes)
+	}
+
+	cat, err := f.svc.GetPublicCatalog(context.Background(), staticipsupplycontract.CatalogQueryOptions{Now: f.now})
+	if err != nil {
+		t.Fatalf("GetPublicCatalog: %v", err)
+	}
+	linesByCode := make(map[string]staticipsupplycontract.PublicProductLine, len(cat.ProductLines))
+	for _, l := range cat.ProductLines {
+		linesByCode[l.Code] = l
+	}
+	if got := linesByCode[legacyLine.Code].RenewCutoffMinutes; got != 720 {
+		t.Fatalf("legacy IPDeep line renew_cutoff_minutes = %d, want 720", got)
+	}
+	fastLine := linesByCode[dedicatedLine.Code]
+	if fastLine.RenewCutoffMinutes != 60 {
+		t.Fatalf("Proxy-Cheap line renew_cutoff_minutes = %d, want 60", fastLine.RenewCutoffMinutes)
+	}
+	if _, leaked := fastLine.CapabilityContract["service_tier"]; leaked {
+		t.Fatalf("service_tier must be stripped from public catalog capability_contract: %#v", fastLine.CapabilityContract)
+	}
+}

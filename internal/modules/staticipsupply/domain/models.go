@@ -80,6 +80,7 @@ type SKURoute struct {
 	CircuitOpenUntil    *time.Time   `gorm:"index" json:"circuit_open_until,omitempty"`
 	LastFailureCode     string       `gorm:"type:varchar(32);not null;default:''" json:"last_failure_code"`
 	LastSyncedAt        *time.Time   `json:"last_synced_at,omitempty"`
+	ConnectionProtocol  string       `gorm:"-" json:"-"`
 	CreatedAt           time.Time    `gorm:"index" json:"created_at"`
 	UpdatedAt           time.Time    `gorm:"index" json:"updated_at"`
 	DeletedAt           *time.Time   `gorm:"index" json:"-"`

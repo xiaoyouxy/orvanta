@@ -81,19 +81,12 @@ func (g *Gateway) GetStaticIP(ctx context.Context, connectionID uint, externalIn
 	return provider.GetStaticIP(ctx, externalInstanceID)
 }
 
-func (g *Gateway) UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error) {
+func (g *Gateway) RegenerateStaticCredentials(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticProxyCredentials, error) {
 	_, provider, err := g.openStaticProvider(connectionID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	creds, err := provider.RegenerateStaticCredentials(ctx, externalInstanceID)
-	if err != nil {
-		return "", err
-	}
-	if creds == nil {
-		return "", nil
-	}
-	return creds.Password, nil
+	return provider.RegenerateStaticCredentials(ctx, externalInstanceID)
 }
 
 func (g *Gateway) ListImportSpecs(ctx context.Context, connectionID uint) ([]upstream.StaticProxyOffer, error) {

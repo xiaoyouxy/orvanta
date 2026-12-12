@@ -110,6 +110,7 @@ type CreateOrderResult struct {
 	Status       string
 	Amount       string
 	Currency     string
+	Fulfillment  *Fulfillment
 	ErrorCode    string
 	ErrorMessage string
 }
@@ -136,12 +137,13 @@ type UpstreamConnection interface {
 	AllowNewPurchase() bool
 	AllowRenew() bool
 	SupportsWebhook() bool
+	SupportsUpstreamRefund() bool
 	IdempotentOnReqOrderNo() bool
 	CreateOrder(ctx context.Context, request CreateOrderRequest) (*CreateOrderResult, error)
 	RenewOrder(ctx context.Context, request CreateOrderRequest) (*CreateOrderResult, error)
 	ChangeBandwidthOrder(ctx context.Context, request CreateOrderRequest) (*CreateOrderResult, error)
 	GetOrder(ctx context.Context, ref UpstreamOrderRef) (*UpstreamOrder, error)
-	FindOrderByReqNo(ctx context.Context, reqOrderNo string, submittedAt *time.Time) (*UpstreamOrder, error)
+	FindOrderByReqNo(ctx context.Context, actionType string, reqOrderNo string, submittedAt *time.Time, upstreamSpec jsonmap.JSON) (*UpstreamOrder, error)
 	CancelOrder(ctx context.Context, ref UpstreamOrderRef) error
 }
 

@@ -38,6 +38,7 @@ import (
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	staticipdomain "github.com/dujiao-next/internal/modules/staticip/domain"
 	staticipgormstore "github.com/dujiao-next/internal/modules/staticip/infrastructure/gormstore"
+	staticiporderadapter "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderadapter"
 	staticiporderreader "github.com/dujiao-next/internal/modules/staticip/infrastructure/orderreader"
 	staticipprovider "github.com/dujiao-next/internal/modules/staticip/infrastructure/providergateway"
 	staticiphttp "github.com/dujiao-next/internal/modules/staticip/transport/http"
@@ -124,7 +125,8 @@ func (f *fakeProviderGateway) EnsureStaticProxyConnection(connectionID uint) (*s
 	if !ok {
 		return nil, staticipcontract.ErrConnectionNotFound
 	}
-	if conn.Protocol != constants.ConnectionProtocolIPDeep {
+	spec, ok := upstream.LookupProtocolSpec(conn.Protocol)
+	if !ok || !spec.IsStaticProxy {
 		return nil, staticipcontract.ErrConnectionUnsupported
 	}
 	return conn, nil
@@ -166,15 +168,19 @@ func (f *fakeProviderGateway) GetStaticIP(ctx context.Context, connectionID uint
 	return item, nil
 }
 
-func (f *fakeProviderGateway) UpdateStaticPassword(ctx context.Context, connectionID uint, externalInstanceID string) (string, error) {
+func (f *fakeProviderGateway) RegenerateStaticCredentials(ctx context.Context, connectionID uint, externalInstanceID string) (*upstream.StaticProxyCredentials, error) {
 	if _, err := f.EnsureStaticProxyConnection(connectionID); err != nil {
-		return "", err
+		return nil, err
 	}
 	f.resetCalls.Add(1)
 	if f.updatePasswordFn != nil {
-		return f.updatePasswordFn(ctx, connectionID, externalInstanceID)
+		pass, err := f.updatePasswordFn(ctx, connectionID, externalInstanceID)
+		if err != nil {
+			return nil, err
+		}
+		return &upstream.StaticProxyCredentials{Password: pass}, nil
 	}
-	return "rand-pass-" + externalInstanceID, nil
+	return &upstream.StaticProxyCredentials{Password: "rand-pass-" + externalInstanceID}, nil
 }
 
 func setupStaticIPTestDB(t *testing.T) (*gorm.DB, *sqlCounterLogger) {
@@ -3261,4 +3267,272 @@ func TestManualStaticIPTemplatesInventoryAssignReclaimAndDynamicCutoff(t *testin
 	if queriesFor16 > queriesFor1+2 {
 		t.Fatalf("ListUserInstances SQL query count grew with N (1 item=%d, 16 items=%d): %v", queriesFor1, queriesFor16, sqlCounter.SQLs())
 	}
+}
+
+func TestProxyCheapBatchRenewLimitAtomicCredentialsAndBlindUserView(t *testing.T) {
+	db, _ := setupStaticIPTestDB(t)
+	store := staticipgormstore.New(db)
+	planStore := store.RenewPlans()
+	orderStore := ordergormstore.New(db, "test-secret-key")
+	orderAdapter := staticiporderadapter.New(store, stubExpireMinutesReader{minutes: 15}, 15, &recordingTimeoutQueue{})
+	orderReader := staticiporderreader.New(orderStore)
+
+	conn := &siteconnectiondomain.Connection{
+		Name:               "pc-conn-1",
+		BaseURL:            "https://api.proxy-cheap.com",
+		ApiKey:             "k",
+		ApiSecret:          "s",
+		Protocol:           constants.ConnectionProtocolProxyCheap,
+		Status:             constants.ConnectionStatusActive,
+		ExchangeRate:       decimal.NewFromFloat(7.2),
+		PriceMarkupPercent: decimal.NewFromInt(20),
+		AllowNewPurchase:   true,
+		AllowRenew:         true,
+	}
+	if err := db.Create(conn).Error; err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	member := &userdomain.User{Email: "pc-buyer@example.com", PasswordHash: "x", Status: constants.UserStatusActive}
+	if err := db.Create(member).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	ord := &orderdomain.Order{
+		OrderNo:        "ORD-PC-FULFILL-1",
+		UserID:         member.ID,
+		Status:         constants.OrderStatusPaid,
+		Currency:       "CNY",
+		OriginalAmount: money.FromDecimal(decimal.NewFromInt(30)),
+		TotalAmount:    money.FromDecimal(decimal.NewFromInt(30)),
+	}
+	if err := db.Create(ord).Error; err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	ordItem := &orderdomain.OrderItem{
+		OrderID:         ord.ID,
+		ProductID:       101,
+		SKUID:           201,
+		TitleJSON:       jsonmap.JSON{"zh-CN": "高速静态住宅"},
+		Quantity:        2,
+		UnitPrice:       money.FromDecimal(decimal.NewFromInt(15)),
+		TotalPrice:      money.FromDecimal(decimal.NewFromInt(30)),
+		FulfillmentType: constants.FulfillmentTypeUpstream,
+	}
+	if err := db.Create(ordItem).Error; err != nil {
+		t.Fatalf("create order item: %v", err)
+	}
+
+	var rotated atomic.Bool
+	gw := &fakeProviderGateway{
+		connections: map[uint]*staticipcontract.ConnectionSummary{
+			conn.ID: {
+				ID: conn.ID, Name: conn.Name, Protocol: conn.Protocol, Status: conn.Status,
+				ExchangeRate: conn.ExchangeRate, AllowNewPurchase: true, AllowRenew: true,
+			},
+		},
+		ipByExtID: make(map[string]*upstream.StaticIPItem),
+	}
+	svc := staticipapp.NewService(staticipapp.Options{
+		Instances:        store,
+		RenewPlans:       planStore,
+		Operations:       store,
+		OrderCreator:     orderAdapter,
+		Bindings:         store,
+		ProviderGateway:  gw,
+		OrderReader:      orderReader,
+		CurrencyProvider: stubCurrencyProvider{currency: "CNY"},
+	})
+
+	exp := time.Now().UTC().Add(30 * 24 * time.Hour).Truncate(time.Second)
+	procOrder := &procurementdomain.Order{
+		ID:              501,
+		ConnectionID:    conn.ID,
+		LocalOrderID:    ord.ID,
+		LocalOrderNo:    ord.OrderNo,
+		UpstreamOrderNo: "pc-ord-501",
+		ActionType:      constants.ProcurementActionPurchase,
+		UpstreamSpec: jsonmap.JSON{
+			"service_id":     "static-residential-ipv4",
+			"plan_id":        "standard",
+			"region":         "Arizona",
+			"city":           "Mesa",
+			"period_months":  1,
+			"renew_spec_key": "res_fast:US:MESA:0m",
+		},
+	}
+	delivery := &procurementcontract.Fulfillment{
+		Type:   constants.FulfillmentTypeUpstream,
+		Status: constants.FulfillmentStatusDelivered,
+		DeliveryData: jsonmap.JSON{
+			"schema": "static_ip_v1",
+			"items": []jsonmap.JSON{
+				{
+					"external_instance_id": "pc-px-1",
+					"proxy_type":           "residential",
+					"country_code":         "US",
+					"host":                 "203.0.113.10",
+					"exit_ip":              "198.51.100.10",
+					"port":                 "31112",
+					"ports":                map[string]string{"http": "31112", "socks5": "31114"},
+					"username":             "user_old_1",
+					"password":             "pass_old_1",
+					"auth_mode":            "userpass",
+					"isp_name":             "AT&T",
+					"protocol":             "http",
+					"status":               "active",
+					"expire_at":            exp.Format(time.RFC3339),
+				},
+				{
+					"external_instance_id": "pc-px-2",
+					"proxy_type":           "residential",
+					"country_code":         "US",
+					"host":                 "203.0.113.11",
+					"exit_ip":              "198.51.100.11",
+					"port":                 "31112",
+					"ports":                map[string]string{"http": "31112", "socks5": "31114"},
+					"username":             "user_old_2",
+					"password":             "pass_old_2",
+					"auth_mode":            "userpass",
+					"isp_name":             "Verizon",
+					"protocol":             "http",
+					"status":               "active",
+					"expire_at":            exp.Format(time.RFC3339),
+				},
+			},
+		},
+	}
+	if err := svc.OnProcurementFulfilled(procOrder, delivery); err != nil {
+		t.Fatalf("OnProcurementFulfilled: %v", err)
+	}
+
+	views, total, err := svc.ListUserInstances(member.ID, staticipcontract.InstanceListFilter{Page: 1, PageSize: 10})
+	if err != nil || total != 2 || len(views) != 2 {
+		t.Fatalf("ListUserInstances: total=%d len=%d err=%v", total, len(views), err)
+	}
+	viewsByExt := make(map[string]staticipdomain.UserInstanceView, len(views))
+	for _, v := range views {
+		viewsByExt[v.ExternalInstanceID] = v
+	}
+	v1, ok1 := viewsByExt["pc-px-1"]
+	v2, ok2 := viewsByExt["pc-px-2"]
+	if !ok1 || !ok2 {
+		t.Fatalf("missing expected instances in user views: %+v", views)
+	}
+	if v1.ProviderProtocol != "" || v2.ProviderProtocol != "" {
+		t.Fatalf("UserInstanceView.ProviderProtocol must be empty for blind routing, got %q / %q", v1.ProviderProtocol, v2.ProviderProtocol)
+	}
+	if v1.Ports == nil || v1.Ports.HTTP != "31112" || v1.Ports.SOCKS5 != "31114" || v1.ISPName != "AT&T" || v1.AuthMode != "userpass" {
+		t.Fatalf("unexpected user view ports/isp/auth: %+v", v1)
+	}
+	if v1.Capabilities.MaxRenewBatchSize != 1 {
+		t.Fatalf("expected MaxRenewBatchSize=1, got %d", v1.Capabilities.MaxRenewBatchSize)
+	}
+
+	adminView, err := svc.GetAdminInstance(v1.ID)
+	if err != nil {
+		t.Fatalf("GetAdminInstance: %v", err)
+	}
+	if adminView.ProviderMeta["service_id"] != "static-residential-ipv4" || adminView.ProviderMeta["plan_id"] != "standard" {
+		t.Fatalf("expected upstream internal keys merged into ProviderMeta, got %#v", adminView.ProviderMeta)
+	}
+
+	plan := &staticipdomain.RenewPlan{
+		ConnectionID:   conn.ID,
+		LocalProductID: 101,
+		LocalSKUID:     0,
+		SpecKey:        "res_fast:US:MESA:0m",
+		ProviderPlanID: "months:1",
+		Name:           "1 Month",
+		DurationDays:   30,
+		UpstreamPrice:  money.FromDecimal(decimal.RequireFromString("3.59")),
+		PriceAmount:    money.FromDecimal(decimal.RequireFromString("30.00")),
+		Currency:       "CNY",
+		IsActive:       true,
+	}
+	if err := db.Create(plan).Error; err != nil {
+		t.Fatalf("create renew plan: %v", err)
+	}
+
+	if _, err := svc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      member.ID,
+		InstanceIDs: []uint{v1.ID, v2.ID},
+		RenewPlanID: plan.ID,
+	}); !errors.Is(err, staticipcontract.ErrRenewBatchLimitExceeded) {
+		t.Fatalf("batch renew 2 proxy-cheap instances must return ErrRenewBatchLimitExceeded, got %v", err)
+	}
+
+	inst1, err := store.GetByID(v1.ID)
+	if err != nil {
+		t.Fatalf("reload inst1: %v", err)
+	}
+	if err := store.UpdateCredentialsColumn(inst1.ID, "user_rotated_1", "pass_rotated_1", time.Now().UTC()); err != nil {
+		t.Fatalf("UpdateCredentialsColumn: %v", err)
+	}
+	rotated.Store(true)
+
+	gw.ipByExtID["pc-px-1"] = &upstream.StaticIPItem{
+		ExternalInstanceID: "pc-px-1",
+		Host:               "203.0.113.10",
+		ExitIP:             "198.51.100.10",
+		Port:               "31112",
+		Username:           "user_old_1",
+		Password:           "pass_old_1",
+		AuthMode:           "userpass",
+		Protocol:           "http",
+		Status:             constants.StaticIPStatusActive,
+		ExpireAt:           &exp,
+	}
+	staleChanged, err := store.UpdateCredentialsIfUnchanged(inst1.ID, "user_old_1", "pass_old_1", "user_stale", "pass_stale", time.Now().UTC())
+	if err != nil || staleChanged {
+		t.Fatalf("stale UpdateCredentialsIfUnchanged must not overwrite rotated creds: changed=%v err=%v", staleChanged, err)
+	}
+
+	renewOrder, err := svc.CreateRenewOrder(context.Background(), staticipcontract.CreateRenewOrderInput{
+		UserID:      member.ID,
+		InstanceIDs: []uint{inst1.ID},
+		RenewPlanID: plan.ID,
+	})
+	if err != nil {
+		t.Fatalf("single renew CreateRenewOrder: %v", err)
+	}
+	newExp := exp.AddDate(0, 1, 0)
+	renewProc := &procurementdomain.Order{
+		ID:              502,
+		ConnectionID:    conn.ID,
+		LocalOrderID:    renewOrder.OrderID,
+		LocalOrderNo:    renewOrder.OrderNo,
+		UpstreamOrderNo: fmt.Sprintf("proxy-renew:pc-px-1:%d", newExp.Unix()),
+		ActionType:      constants.ProcurementActionRenew,
+	}
+	renewFulfillment := &procurementcontract.Fulfillment{
+		Type:   constants.FulfillmentTypeUpstream,
+		Status: constants.FulfillmentStatusDelivered,
+		DeliveryData: jsonmap.JSON{
+			"schema": "static_ip_v1",
+			"items": []jsonmap.JSON{
+				{
+					"external_instance_id": "pc-px-1",
+					"host":                 "203.0.113.10",
+					"port":                 "31112",
+					"username":             "user_old_1",
+					"password":             "pass_old_1",
+					"expire_at":            newExp.Format(time.RFC3339),
+				},
+			},
+		},
+	}
+	if err := svc.OnProcurementFulfilled(renewProc, renewFulfillment); err != nil {
+		t.Fatalf("renew OnProcurementFulfilled: %v", err)
+	}
+
+	afterRenew, err := store.GetByID(inst1.ID)
+	if err != nil {
+		t.Fatalf("reload after renew: %v", err)
+	}
+	if afterRenew.Username != "user_rotated_1" || afterRenew.Password != "pass_rotated_1" {
+		t.Fatalf("ApplyRenewFulfillment must not overwrite credentials: got %s:%s", afterRenew.Username, afterRenew.Password)
+	}
+	if afterRenew.ExpireAt == nil || !afterRenew.ExpireAt.UTC().Equal(newExp) {
+		t.Fatalf("expected renewed expire_at=%s, got %v", newExp, afterRenew.ExpireAt)
+	}
+	_ = rotated.Load()
 }

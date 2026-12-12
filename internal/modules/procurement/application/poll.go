@@ -78,8 +78,7 @@ func (s *Service) PollUpstreamStatus(procurementOrderID uint) error {
 			"upstream_order_no", procOrder.UpstreamOrderNo,
 			"error", err,
 		)
-		// 轮询失败，重新入队
-		return s.requeuePoll(procOrder)
+		return s.requeuePoll(procOrder, !connection.SupportsWebhook())
 	}
 
 	mappedStatus := mapProcurementUpstreamStatus(detail.Status)
@@ -105,19 +104,18 @@ func (s *Service) PollUpstreamStatus(procurementOrderID uint) error {
 		meta.FailedCount = detail.FailedCount
 		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, meta)
 	default:
-		// 状态未变，继续轮询
-		return s.requeuePoll(procOrder)
+		return s.requeuePoll(procOrder, !connection.SupportsWebhook())
 	}
 }
 
 // requeuePoll 重新入队轮询任务
-func (s *Service) requeuePoll(procOrder *procurementdomain.Order) error {
+func (s *Service) requeuePoll(procOrder *procurementdomain.Order, fast bool) error {
 	if s.queue == nil {
 		return nil
 	}
 
 	intervals := pollIntervals
-	if procOrder.Connection != nil && procOrder.Connection.Protocol == constants.ConnectionProtocolIPDeep {
+	if fast {
 		intervals = fastPollIntervals
 	}
 

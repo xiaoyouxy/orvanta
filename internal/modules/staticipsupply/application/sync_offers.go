@@ -518,21 +518,44 @@ func matchOfferProductLine(lines []domain.ProductLine, offer upstream.StaticProx
 	if offerCategory == "" {
 		offerCategory = domain.NormalizeProxyCategory(offer.Package.Type)
 	}
-	var fallback *domain.ProductLine
+	offerTier := strings.ToLower(strings.TrimSpace(readJSONString(offer.Product.ProviderMeta, "service_tier")))
+	var (
+		nativeMatch *domain.ProductLine
+		fallback    *domain.ProductLine
+	)
+	betterCandidate := func(cur, cand *domain.ProductLine) bool {
+		if cur == nil {
+			return true
+		}
+		if cand.SortOrder != cur.SortOrder {
+			return cand.SortOrder < cur.SortOrder
+		}
+		return cand.ID < cur.ID
+	}
 	for i := range lines {
 		line := &lines[i]
 		if offerCategory != "" && line.ProxyCategory != offerCategory {
 			continue
 		}
+		lineTier := strings.ToLower(strings.TrimSpace(readJSONString(line.CapabilityContract, "service_tier")))
+		if offerTier != lineTier {
+			continue
+		}
 		if nativeFilter, hasNative := readJSONInt(line.CapabilityContract, "native_type"); hasNative {
-			if nativeFilter == offer.NativeType {
-				return *line, true
+			if nativeFilter != offer.NativeType {
+				continue
+			}
+			if betterCandidate(nativeMatch, line) {
+				nativeMatch = line
 			}
 			continue
 		}
-		if fallback == nil {
+		if betterCandidate(fallback, line) {
 			fallback = line
 		}
+	}
+	if nativeMatch != nil {
+		return *nativeMatch, true
 	}
 	if fallback != nil {
 		return *fallback, true

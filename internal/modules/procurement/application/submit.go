@@ -67,7 +67,7 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 			return nil
 		}
 		probeCtx, probeCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		existing, probeErr := connection.FindOrderByReqNo(probeCtx, reqNo, procOrder.SubmittedAt)
+		existing, probeErr := connection.FindOrderByReqNo(probeCtx, procOrder.ActionType, reqNo, procOrder.SubmittedAt, procOrder.UpstreamSpec)
 		probeCancel()
 		if probeErr != nil {
 			now := time.Now()
@@ -115,6 +115,19 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 				return s.recordUpstreamOrderAfterStatusChanged(procOrder.ID, existing.OrderNo, upstreamFields)
 			}
 			_ = s.orderRepo.UpdateStatus(localOrder.ID, constants.OrderStatusFulfilling, map[string]interface{}{"updated_at": now})
+			if existing.Fulfillment != nil && mapProcurementUpstreamStatus(existing.Status) == "delivered" {
+				if cbErr := s.HandleUpstreamCallback(procOrder.ID, "delivered", existing.Fulfillment); cbErr != nil {
+					logger.Warnw("procurement_reconciled_sync_fulfillment_failed",
+						"procurement_order_id", procOrder.ID,
+						"upstream_order_no", existing.OrderNo,
+						"error", cbErr,
+					)
+					if s.queue != nil {
+						_ = s.queue.EnqueuePoll(procOrder.ID, 5*time.Second)
+					}
+				}
+				return nil
+			}
 			if s.queue != nil {
 				pollDelay := 30 * time.Second
 				if !connection.SupportsWebhook() {
@@ -461,6 +474,20 @@ func (s *Service) SubmitToUpstream(procurementOrderID uint) error {
 	_ = s.orderRepo.UpdateStatus(localOrder.ID, constants.OrderStatusFulfilling, map[string]interface{}{
 		"updated_at": now,
 	})
+
+	if resp.Fulfillment != nil && mapProcurementUpstreamStatus(resp.Status) == "delivered" {
+		if cbErr := s.HandleUpstreamCallback(procOrder.ID, "delivered", resp.Fulfillment); cbErr != nil {
+			logger.Warnw("procurement_sync_fulfillment_callback_failed",
+				"procurement_order_id", procOrder.ID,
+				"upstream_order_no", resp.OrderNo,
+				"error", cbErr,
+			)
+			if s.queue != nil {
+				_ = s.queue.EnqueuePoll(procOrder.ID, 5*time.Second)
+			}
+		}
+		return nil
+	}
 
 	// 入队轮询任务（无 Webhook 的代理协议采用 5s 快轮询起步，有回调协议 30s 兜底）
 	if s.queue != nil {

@@ -124,12 +124,14 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 		username := strings.TrimSpace(item.Username)
 		password := strings.TrimSpace(item.Password)
 		authMode := firstNonEmpty(
+			item.AuthMode,
 			readSpecString(item.ProviderMeta, "auth_mode"),
 			readSpecString(procOrder.UpstreamSpec, "auth_mode"),
 		)
 		if authMode == "" && (username != "" || password != "") {
 			authMode = "userpass"
 		}
+		providerMeta := mergeFulfilledProviderMeta(item, procOrder.UpstreamSpec, authMode)
 
 		inst := &domain.Instance{
 			UserID:             orderMeta.UserID,
@@ -166,7 +168,7 @@ func (s *Service) OnProcurementFulfilled(procOrder *procurementdomain.Order, ful
 			ExpireAt:           item.ExpireAt.Time,
 			RenewCutoffAt:      renewCutoffAt,
 			LastSyncedAt:       &now,
-			ProviderMeta:       item.ProviderMeta,
+			ProviderMeta:       providerMeta,
 		}
 		if inst.SpecKey == "" {
 			inst.SpecKey = domain.BuildSpecKey(domain.Spec{
@@ -260,14 +262,6 @@ func (s *Service) onRenewProcurementFulfilled(procOrder *procurementdomain.Order
 			if v := strings.TrimSpace(remote.Port); v != "" {
 				update.Port = v
 				port = v
-			}
-			if v := strings.TrimSpace(remote.Username); v != "" {
-				update.Username = v
-				username = v
-			}
-			if v := strings.TrimSpace(remote.Password); v != "" {
-				update.Password = v
-				password = v
 			}
 			if v := strings.TrimSpace(remote.Protocol); v != "" {
 				update.Protocol = v
@@ -625,27 +619,30 @@ func computeRenewCutoffAt(expireAt *time.Time, providerProtocol string) *time.Ti
 }
 
 type deliveryStaticIPItem struct {
-	ExternalInstanceID string       `json:"external_instance_id"`
-	ProxyType          string       `json:"proxy_type"`
-	AreaCode           string       `json:"area_code"`
-	AreaName           string       `json:"area_name"`
-	CountryCode        string       `json:"country_code"`
-	CountryName        string       `json:"country_name"`
-	CityCode           string       `json:"city_code"`
-	CityName           string       `json:"city_name"`
-	Host               string       `json:"host"`
-	ExitIP             string       `json:"exit_ip"`
-	Port               string       `json:"port"`
-	Username           string       `json:"username"`
-	Password           string       `json:"password"`
-	Protocol           string       `json:"protocol"`
-	Status             string       `json:"status"`
-	NativeType         int          `json:"native_type"`
-	Mbps               int          `json:"mbps"`
-	IsSpecialOffer     bool         `json:"is_special_offer"`
-	ActivatedAt        flexibleTime `json:"activated_at"`
-	ExpireAt           flexibleTime `json:"expire_at"`
-	ProviderMeta       jsonmap.JSON `json:"provider_meta"`
+	ExternalInstanceID string            `json:"external_instance_id"`
+	ProxyType          string            `json:"proxy_type"`
+	AreaCode           string            `json:"area_code"`
+	AreaName           string            `json:"area_name"`
+	CountryCode        string            `json:"country_code"`
+	CountryName        string            `json:"country_name"`
+	CityCode           string            `json:"city_code"`
+	CityName           string            `json:"city_name"`
+	Host               string            `json:"host"`
+	ExitIP             string            `json:"exit_ip"`
+	Port               string            `json:"port"`
+	Ports              map[string]string `json:"ports"`
+	Username           string            `json:"username"`
+	Password           string            `json:"password"`
+	AuthMode           string            `json:"auth_mode"`
+	ISPName            string            `json:"isp_name"`
+	Protocol           string            `json:"protocol"`
+	Status             string            `json:"status"`
+	NativeType         int               `json:"native_type"`
+	Mbps               int               `json:"mbps"`
+	IsSpecialOffer     bool              `json:"is_special_offer"`
+	ActivatedAt        flexibleTime      `json:"activated_at"`
+	ExpireAt           flexibleTime      `json:"expire_at"`
+	ProviderMeta       jsonmap.JSON      `json:"provider_meta"`
 }
 
 type flexibleTime struct {
@@ -720,6 +717,47 @@ func parseDeliveryStaticIPItems(raw any) ([]deliveryStaticIPItem, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+func mergeFulfilledProviderMeta(item deliveryStaticIPItem, upstreamSpec jsonmap.JSON, authMode string) jsonmap.JSON {
+	meta := make(jsonmap.JSON, len(item.ProviderMeta)+8)
+	for k, v := range item.ProviderMeta {
+		meta[k] = v
+	}
+	if len(item.Ports) > 0 {
+		ports := make(map[string]string, len(item.Ports))
+		for k, v := range item.Ports {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				ports[k] = trimmed
+			}
+		}
+		if len(ports) > 0 {
+			meta["ports"] = ports
+		}
+	}
+	if isp := strings.TrimSpace(item.ISPName); isp != "" {
+		meta["isp_name"] = isp
+	}
+	if authMode != "" {
+		meta["auth_mode"] = authMode
+	}
+	for _, key := range []string{"service_id", "plan_id", "region", "city", "period_months"} {
+		if _, exists := meta[key]; exists {
+			continue
+		}
+		if val, ok := upstreamSpec[key]; ok && val != nil {
+			if s, isStr := val.(string); isStr {
+				if strings.TrimSpace(s) == "" {
+					continue
+				}
+			}
+			meta[key] = val
+		}
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	return meta
 }
 
 func firstNonEmpty(values ...string) string {

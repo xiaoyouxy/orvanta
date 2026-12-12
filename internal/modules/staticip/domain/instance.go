@@ -297,12 +297,23 @@ type RenewPlanInput struct {
 	SortOrder        int              `json:"sort_order"`
 }
 
+// InstancePorts 描述静态 IP 实例对买家安全透出的多协议可用端口。
+type InstancePorts struct {
+	HTTP   string `json:"http,omitempty"`
+	HTTPS  string `json:"https,omitempty"`
+	SOCKS5 string `json:"socks5,omitempty"`
+}
+
 // Capabilities 描述实例所属供应商协议对外暴露的操作能力矩阵。
 type Capabilities struct {
 	SupportsCatalogSync     bool   `json:"supports_catalog_sync"`
 	SupportsRenew           bool   `json:"supports_renew"`
+	MaxRenewBatchSize       int    `json:"max_renew_batch_size"`
+	SupportsUpstreamRefund  bool   `json:"supports_upstream_refund"`
 	SupportsChangePassword  bool   `json:"supports_change_password"`
 	SupportsChangeBandwidth bool   `json:"supports_change_bandwidth"`
+	SupportsChangeProtocol  bool   `json:"supports_change_protocol"`
+	SupportsAuthModeSwitch  bool   `json:"supports_auth_mode_switch"`
 	SupportsReplaceIP       bool   `json:"supports_replace_ip"`
 	SupportsPerIPWhitelist  bool   `json:"supports_per_ip_whitelist"`
 	SupportsCancelOrder     bool   `json:"supports_cancel_order"`
@@ -352,8 +363,11 @@ type UserInstanceView struct {
 	Host                    string              `json:"host"`
 	ExitIP                  string              `json:"exit_ip"`
 	Port                    string              `json:"port"`
+	Ports                   *InstancePorts      `json:"ports,omitempty"`
 	Username                string              `json:"username"`
 	Password                string              `json:"password"`
+	AuthMode                string              `json:"auth_mode,omitempty"`
+	ISPName                 string              `json:"isp_name,omitempty"`
 	Protocol                string              `json:"protocol"`
 	Status                  string              `json:"status"`
 	PendingOperationID      uint                `json:"pending_operation_id"`

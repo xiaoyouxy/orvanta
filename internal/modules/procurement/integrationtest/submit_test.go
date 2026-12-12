@@ -2310,3 +2310,131 @@ func TestHandleUpstreamCallback_RejectsDeliveredOnTerminalRejectedAndFailedDefin
 		})
 	}
 }
+
+func TestProxyCheapSyncRenewAndTimeoutReconciliation(t *testing.T) {
+	baseExpire := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	renewedExpire := baseExpire.AddDate(0, 1, 0)
+
+	t.Run("sync_renew_delivers_inline_without_polling", func(t *testing.T) {
+		db := setupProcurementTestDB(t)
+		ord := createProcTestOrder(t, db, "PROC-PC-SYNC-RENEW", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/proxies/px-sync-1/extend-period" {
+				_, _ = fmt.Fprintf(w, `{"id":"px-sync-1","status":"ACTIVE","proxyType":"HTTP","expiresAt":"%s","authentication":{"username":"u1","password":"p1"},"connection":{"connectIp":"203.0.113.5","httpPort":31112}}`, renewedExpire.Format(time.RFC3339))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+		trueVal := true
+		conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+			Name: "pc-sync", BaseURL: server.URL, ApiKey: "k", ApiSecret: "s",
+			Protocol: constants.ConnectionProtocolProxyCheap, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		})
+		if err != nil {
+			t.Fatalf("create conn: %v", err)
+		}
+		proc := &ProcurementOrder{
+			ConnectionID:     conn.ID,
+			LocalOrderID:     ord.ID,
+			LocalOrderNo:     ord.OrderNo,
+			ExternalReqNo:    ord.OrderNo,
+			ActionType:       constants.ProcurementActionRenew,
+			ExpectedQuantity: 1,
+			UpstreamSpec: jsonmap.JSON{
+				"external_instance_ids": []any{"px-sync-1"},
+				"provider_plan_id":      "months:1",
+				"duration_days":         30,
+				"earliest_expire_at":    baseExpire.Format(time.RFC3339),
+			},
+			Status:  constants.ProcurementStatusPending,
+			TraceID: "trace-pc-sync",
+		}
+		db.Create(proc)
+
+		q := &captureEnqueuer{}
+		orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+		svc := procurementapp.NewService(procurementapp.Options{
+			Repository:  procurementgormstore.New(db),
+			Orders:      procurementorder.New(orderStore),
+			Connections: procurementupstream.New(connSvc),
+			Queue:       q,
+		})
+		if err := svc.SubmitToUpstream(proc.ID); err != nil {
+			t.Fatalf("SubmitToUpstream sync renew: %v", err)
+		}
+
+		var updated ProcurementOrder
+		if err := db.First(&updated, proc.ID).Error; err != nil {
+			t.Fatalf("reload proc: %v", err)
+		}
+		if updated.Status != constants.ProcurementStatusFulfilled {
+			t.Fatalf("sync renew proc status = %q, want %q", updated.Status, constants.ProcurementStatusFulfilled)
+		}
+		if len(q.pollDelays) != 0 {
+			t.Fatalf("sync renew should deliver inline without enqueuing poll, got pollDelays=%v", q.pollDelays)
+		}
+	})
+
+	t.Run("submitted_renew_reconciles_via_upstream_spec", func(t *testing.T) {
+		db := setupProcurementTestDB(t)
+		ord := createProcTestOrder(t, db, "PROC-PC-RECON-RENEW", constants.OrderStatusPaid, constants.FulfillmentTypeUpstream)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/proxies/px-recon-1" {
+				_, _ = fmt.Fprintf(w, `{"id":"px-recon-1","status":"ACTIVE","proxyType":"HTTP","expiresAt":"%s","authentication":{"username":"u2","password":"p2"},"connection":{"connectIp":"203.0.113.6","httpPort":31112}}`, renewedExpire.Format(time.RFC3339))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+		trueVal := true
+		conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+			Name: "pc-recon", BaseURL: server.URL, ApiKey: "k", ApiSecret: "s",
+			Protocol: constants.ConnectionProtocolProxyCheap, ExchangeRate: 7.2, AllowNewPurchase: &trueVal, AllowRenew: &trueVal,
+		})
+		if err != nil {
+			t.Fatalf("create conn: %v", err)
+		}
+		submittedAt := time.Now().Add(-2 * time.Minute)
+		proc := &ProcurementOrder{
+			ConnectionID:     conn.ID,
+			LocalOrderID:     ord.ID,
+			LocalOrderNo:     ord.OrderNo,
+			ExternalReqNo:    ord.OrderNo,
+			ActionType:       constants.ProcurementActionRenew,
+			ExpectedQuantity: 1,
+			UpstreamSpec: jsonmap.JSON{
+				"external_instance_ids": []any{"px-recon-1"},
+				"provider_plan_id":      "months:1",
+				"duration_days":         30,
+				"earliest_expire_at":    baseExpire.Format(time.RFC3339),
+			},
+			Status:      constants.ProcurementStatusSubmitted,
+			SubmittedAt: &submittedAt,
+			TraceID:     "trace-pc-recon",
+		}
+		db.Create(proc)
+
+		orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+		svc := procurementapp.NewService(procurementapp.Options{
+			Repository:  procurementgormstore.New(db),
+			Orders:      procurementorder.New(orderStore),
+			Connections: procurementupstream.New(connSvc),
+		})
+		if err := svc.SubmitToUpstream(proc.ID); err != nil {
+			t.Fatalf("SubmitToUpstream reconcile renew: %v", err)
+		}
+
+		var updated ProcurementOrder
+		if err := db.First(&updated, proc.ID).Error; err != nil {
+			t.Fatalf("reload proc: %v", err)
+		}
+		if updated.Status != constants.ProcurementStatusFulfilled {
+			t.Fatalf("reconciled renew proc status = %q, want %q", updated.Status, constants.ProcurementStatusFulfilled)
+		}
+	})
+}
