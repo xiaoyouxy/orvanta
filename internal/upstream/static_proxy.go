@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/shared/geodisplay"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 )
 
@@ -158,10 +159,7 @@ func FormatStaticIPFulfillment(items []StaticIPItem, deliveredAt *time.Time) *Up
 			payloadLines = append(payloadLines, line)
 		}
 
-		region := joinNonEmpty(" / ", item.CountryName, item.CityName)
-		if region == "" {
-			region = joinNonEmpty(" / ", item.CountryCode, item.CityCode)
-		}
+		region := geodisplay.FormatRegion(item.CountryCode, item.CountryName, item.CityCode, item.CityName, geodisplay.LocaleEnUS)
 
 		row := jsonmap.JSON{
 			"external_instance_id": item.ExternalInstanceID,
@@ -242,17 +240,6 @@ func formatProxyLine(host, port, username, password string) string {
 		parts = append(parts, username, password)
 	}
 	return strings.Join(parts, ":")
-}
-
-func joinNonEmpty(sep string, parts ...string) string {
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		trimmed := strings.TrimSpace(p)
-		if trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return strings.Join(out, sep)
 }
 
 func resolveItemSafeString(direct string, meta jsonmap.JSON, key string) string {

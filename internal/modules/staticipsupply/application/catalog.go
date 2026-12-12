@@ -227,7 +227,6 @@ func (s *Service) aggregateLineCountries(
 		cBucket, exists := countriesMap[countryCode]
 		if !exists {
 			regionCode, cName, cSort := s.geo.ResolveCountryMeta(countryCode, fallbackCountryName)
-			_, inCatalog := s.geo.Country(countryCode)
 			usedRegions[regionCode] = struct{}{}
 			hotIdx, isHot := hotRank[countryCode]
 			cBucket = &countryBucket{
@@ -237,7 +236,7 @@ func (s *Service) aggregateLineCountries(
 				isHot:            isHot,
 				hotIdx:           hotIdx,
 				name:             cName,
-				usedCodeFallback: !inCatalog && fallbackCountryName == "",
+				usedCodeFallback: !s.geo.HasKnownCountryName(countryCode) && fallbackCountryName == "",
 				cities:           make(map[string]*cityBucket),
 			}
 			countriesMap[countryCode] = cBucket

@@ -203,12 +203,167 @@ export const resolveProtocolBaseUrlOnSwitch = (
   return trimmed
 }
 
-export const getStaticIPCountryName = (code: string, name: string, locale: string): string => {
-  const region = code.trim().toUpperCase()
-  if (/^[A-Z]{2}$/.test(region) && typeof Intl.DisplayNames === 'function') {
-    return new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' }).of(region) || name || region
+type AdminDisplayLocale = 'zh-CN' | 'zh-TW' | 'en-US'
+
+const ADMIN_DISPLAY_LOCALES: readonly AdminDisplayLocale[] = ['zh-CN', 'zh-TW', 'en-US']
+
+const COUNTRY_CODE_ALIASES: Record<string, string> = {
+  UK: 'GB',
+}
+
+const EXCLUDED_COUNTRY_REGION_CODES = new Set([
+  'AA', 'AC', 'AN', 'BU', 'CP', 'CQ', 'CS', 'DD', 'DG', 'EA', 'EU', 'EZ',
+  'FX', 'IC', 'QO', 'SU', 'TA', 'TP', 'UN', 'XA', 'XB', 'YD', 'YU', 'ZR', 'ZZ',
+])
+
+const CANONICAL_STATIC_IP_COUNTRY_NAMES: Record<string, Record<AdminDisplayLocale, string>> = {
+  US: { 'zh-CN': '美国', 'zh-TW': '美國', 'en-US': 'United States' },
+  CA: { 'zh-CN': '加拿大', 'zh-TW': '加拿大', 'en-US': 'Canada' },
+  MX: { 'zh-CN': '墨西哥', 'zh-TW': '墨西哥', 'en-US': 'Mexico' },
+  JP: { 'zh-CN': '日本', 'zh-TW': '日本', 'en-US': 'Japan' },
+  SG: { 'zh-CN': '新加坡', 'zh-TW': '新加坡', 'en-US': 'Singapore' },
+  HK: { 'zh-CN': '中国香港', 'zh-TW': '中國香港', 'en-US': 'Hong Kong' },
+  TW: { 'zh-CN': '中国台湾', 'zh-TW': '中國台灣', 'en-US': 'Taiwan' },
+  MO: { 'zh-CN': '中国澳门', 'zh-TW': '中國澳門', 'en-US': 'Macao' },
+  KR: { 'zh-CN': '韩国', 'zh-TW': '韓國', 'en-US': 'South Korea' },
+  AU: { 'zh-CN': '澳大利亚', 'zh-TW': '澳洲', 'en-US': 'Australia' },
+  MY: { 'zh-CN': '马来西亚', 'zh-TW': '馬來西亞', 'en-US': 'Malaysia' },
+  TH: { 'zh-CN': '泰国', 'zh-TW': '泰國', 'en-US': 'Thailand' },
+  VN: { 'zh-CN': '越南', 'zh-TW': '越南', 'en-US': 'Vietnam' },
+  ID: { 'zh-CN': '印度尼西亚', 'zh-TW': '印尼', 'en-US': 'Indonesia' },
+  PH: { 'zh-CN': '菲律宾', 'zh-TW': '菲律賓', 'en-US': 'Philippines' },
+  IN: { 'zh-CN': '印度', 'zh-TW': '印度', 'en-US': 'India' },
+  GB: { 'zh-CN': '英国', 'zh-TW': '英國', 'en-US': 'United Kingdom' },
+  DE: { 'zh-CN': '德国', 'zh-TW': '德國', 'en-US': 'Germany' },
+  FR: { 'zh-CN': '法国', 'zh-TW': '法國', 'en-US': 'France' },
+  NL: { 'zh-CN': '荷兰', 'zh-TW': '荷蘭', 'en-US': 'Netherlands' },
+  IT: { 'zh-CN': '意大利', 'zh-TW': '義大利', 'en-US': 'Italy' },
+  ES: { 'zh-CN': '西班牙', 'zh-TW': '西班牙', 'en-US': 'Spain' },
+  PL: { 'zh-CN': '波兰', 'zh-TW': '波蘭', 'en-US': 'Poland' },
+  SE: { 'zh-CN': '瑞典', 'zh-TW': '瑞典', 'en-US': 'Sweden' },
+  CH: { 'zh-CN': '瑞士', 'zh-TW': '瑞士', 'en-US': 'Switzerland' },
+  BR: { 'zh-CN': '巴西', 'zh-TW': '巴西', 'en-US': 'Brazil' },
+  AR: { 'zh-CN': '阿根廷', 'zh-TW': '阿根廷', 'en-US': 'Argentina' },
+  TR: { 'zh-CN': '土耳其', 'zh-TW': '土耳其', 'en-US': 'Turkey' },
+  AE: { 'zh-CN': '阿联酋', 'zh-TW': '阿聯酋', 'en-US': 'United Arab Emirates' },
+  ZA: { 'zh-CN': '南非', 'zh-TW': '南非', 'en-US': 'South Africa' },
+}
+
+const EXTRA_COUNTRY_NAME_ALIASES: Record<string, readonly string[]> = {
+  US: ['USA', 'UNITED STATES OF AMERICA'],
+  GB: ['UK', 'GBR', 'GREAT BRITAIN'],
+  KR: ['KOR', 'KOREA', 'REPUBLIC OF KOREA'],
+  AE: ['ARE', 'UAE'],
+  CZ: ['CZE', 'CZECH REPUBLIC'],
+  TR: ['TUR', 'TÜRKIYE', 'TURKIYE'],
+  HK: ['HKG', 'HONGKONG', 'HONG KONG SAR', 'HONG KONG SAR CHINA', '中国香港特别行政区', '香港'],
+  TW: ['TWN', '台湾', '台灣'],
+  MO: ['MAC', 'MACAU', 'MACAO SAR', 'MACAO SAR CHINA', 'MACAU SAR CHINA', '中国澳门特别行政区', '澳门', '澳門'],
+  NL: ['NLD', 'HOLLAND'],
+  RU: ['RUS', 'RUSSIAN FEDERATION'],
+}
+
+const adminRegionDisplayNamesCache = new Map<AdminDisplayLocale, Intl.DisplayNames | null>()
+
+const resolveAdminDisplayLocale = (locale: string): AdminDisplayLocale => {
+  const lower = String(locale || '').trim().replace('_', '-').toLowerCase()
+  if (lower.startsWith('zh-tw') || lower.startsWith('zh-hk') || lower.startsWith('zh-mo')) {
+    return 'zh-TW'
   }
-  return name || region
+  if (lower === 'en' || lower.startsWith('en-')) {
+    return 'en-US'
+  }
+  return 'zh-CN'
+}
+
+const getAdminRegionDisplayNames = (locale: AdminDisplayLocale): Intl.DisplayNames | null => {
+  if (adminRegionDisplayNamesCache.has(locale)) {
+    return adminRegionDisplayNamesCache.get(locale) ?? null
+  }
+  let instance: Intl.DisplayNames | null = null
+  if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+    try {
+      instance = new Intl.DisplayNames([locale], {
+        type: 'region',
+        style: locale === 'en-US' ? 'long' : 'short',
+        fallback: 'none',
+      })
+    } catch {
+      instance = null
+    }
+  }
+  adminRegionDisplayNamesCache.set(locale, instance)
+  return instance
+}
+
+const normalizeCanonicalCountryCode = (code: string): string => {
+  const upper = String(code || '').trim().toUpperCase()
+  return COUNTRY_CODE_ALIASES[upper] || upper
+}
+
+const isUsableIsoCountryCode = (code: string): boolean => {
+  if (!/^[A-Z]{2}$/.test(code) || EXCLUDED_COUNTRY_REGION_CODES.has(code)) return false
+  if (code >= 'QM' && code <= 'QZ') return false
+  if (code >= 'XA' && code <= 'XZ' && code !== 'XK') return false
+  return true
+}
+
+const normalizeCountryNameToken = (value: string): string => value.trim().replace(/\s+/g, ' ').toUpperCase()
+
+const isUntranslatedCountryLabel = (rawCode: string, normalizedCode: string, explicitName: string): boolean => {
+  const token = normalizeCountryNameToken(explicitName)
+  if (!token) return true
+  if (rawCode && token === rawCode) return true
+  if (normalizedCode && token === normalizedCode) return true
+  if (!normalizedCode) return false
+  const canonical = CANONICAL_STATIC_IP_COUNTRY_NAMES[normalizedCode]
+  if (canonical) {
+    for (const val of Object.values(canonical)) {
+      if (normalizeCountryNameToken(val) === token) return true
+    }
+  }
+  const aliases = EXTRA_COUNTRY_NAME_ALIASES[normalizedCode]
+  if (aliases && aliases.some((alias) => normalizeCountryNameToken(alias) === token)) {
+    return true
+  }
+  if (isUsableIsoCountryCode(normalizedCode)) {
+    for (const loc of ADMIN_DISPLAY_LOCALES) {
+      const intlLabel = String(getAdminRegionDisplayNames(loc)?.of(normalizedCode) || '').trim()
+      if (intlLabel && normalizeCountryNameToken(intlLabel) === token) return true
+    }
+  }
+  return false
+}
+
+const extractDegenerateMapValue = (value: Record<string, string>): string | null => {
+  const vals = Object.values(value)
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+  if (vals.length === 0) return ''
+  const first = vals[0]!
+  if (vals.every((v) => normalizeCountryNameToken(v) === normalizeCountryNameToken(first))) {
+    return first
+  }
+  return null
+}
+
+export const getStaticIPCountryName = (code: string, name: string, locale: string): string => {
+  const rawCode = String(code || '').trim().toUpperCase()
+  const region = normalizeCanonicalCountryCode(rawCode)
+  const trimmedName = String(name || '').trim()
+  if (trimmedName && !isUntranslatedCountryLabel(rawCode, region, trimmedName)) {
+    return trimmedName
+  }
+  const displayLocale = resolveAdminDisplayLocale(locale)
+  const canonical = CANONICAL_STATIC_IP_COUNTRY_NAMES[region]?.[displayLocale]
+  if (canonical) return canonical
+  if (isUsableIsoCountryCode(region)) {
+    const resolved = String(getAdminRegionDisplayNames(displayLocale)?.of(region) || '').trim()
+    if (resolved && resolved.toUpperCase() !== region) {
+      return resolved
+    }
+  }
+  return trimmedName || rawCode
 }
 
 const buildLocaleFallbacks = (locale: string): string[] => {
@@ -356,25 +511,39 @@ export const resolveStaticIPCountryDisplayName = (
   locale: string,
   catalogCountries?: StaticIPCatalogCountryOption[],
 ): string => {
-  const upperCode = String(code || '').trim().toUpperCase()
-  const directName = pickLocalizedMapText(localizedName, locale)
-  if (directName && (!upperCode || directName.toUpperCase() !== upperCode)) {
-    return directName
+  const rawCode = String(code || '').trim().toUpperCase()
+  const upperCode = normalizeCanonicalCountryCode(rawCode)
+  if (localizedName && typeof localizedName === 'object') {
+    const degenerate = extractDegenerateMapValue(localizedName)
+    if (degenerate === null) {
+      const directName = pickLocalizedMapText(localizedName, locale)
+      if (directName && (!rawCode || directName.toUpperCase() !== rawCode) && (!upperCode || directName.toUpperCase() !== upperCode)) {
+        return directName
+      }
+    } else if (degenerate && !isUntranslatedCountryLabel(rawCode, upperCode, degenerate)) {
+      return degenerate
+    }
+  } else if (typeof localizedName === 'string') {
+    const trimmed = localizedName.trim()
+    if (trimmed && !isUntranslatedCountryLabel(rawCode, upperCode, trimmed)) {
+      return trimmed
+    }
   }
   if (upperCode && Array.isArray(catalogCountries) && catalogCountries.length > 0) {
-    const matched = catalogCountries.find((item) => String(item.code || '').trim().toUpperCase() === upperCode)
+    const matched = catalogCountries.find((item) => normalizeCanonicalCountryCode(item.code || '') === upperCode)
     const catalogName = pickLocalizedMapText(matched?.name, locale)
-    if (catalogName && catalogName.toUpperCase() !== upperCode) {
+    if (catalogName && catalogName.toUpperCase() !== upperCode && catalogName.toUpperCase() !== rawCode) {
       return catalogName
     }
   }
   if (upperCode) {
-    const intlName = getStaticIPCountryName(upperCode, '', locale)
-    if (intlName && intlName.toUpperCase() !== upperCode) {
-      return intlName
+    const resolved = getStaticIPCountryName(rawCode, '', locale)
+    if (resolved && resolved.toUpperCase() !== upperCode && resolved.toUpperCase() !== rawCode) {
+      return resolved
     }
   }
-  return directName || upperCode
+  const fallbackDirect = pickLocalizedMapText(localizedName, locale)
+  return fallbackDirect || rawCode
 }
 
 export const resolveStaticIPCityDisplayName = (
@@ -823,6 +992,7 @@ interface AreaPathState {
 
 export const flattenStaticProxyAreas = (
   nodes: AdminStaticProxyAreaNode[] | null | undefined,
+  locale?: string,
 ): FlattenedStaticProxyAreaOption[] => {
   if (!Array.isArray(nodes) || nodes.length === 0) return []
 
@@ -852,10 +1022,16 @@ export const flattenStaticProxyAreas = (
       if (Array.isArray(node.children) && node.children.length > 0) {
         walk(node.children, depth + 1, next)
       } else {
+        const countryLabel = locale
+          ? getStaticIPCountryName(next.country_code, next.country_name, locale)
+          : (next.country_name || next.country_code)
+        const cityLabel = locale
+          ? resolveStaticIPCityDisplayName(next.country_code, next.city_code, next.city_name, locale)
+          : (next.city_name || next.city_code)
         const labelParts = [
           next.area_name || next.area_code,
-          next.country_name || next.country_code,
-          next.city_name || next.city_code,
+          countryLabel,
+          cityLabel,
         ].filter(Boolean)
         const key = `${next.area_code}:${next.country_code}:${next.city_code}`
         options.push({
@@ -1098,16 +1274,12 @@ export const formatStaticIPRegion = (
   let country = item.country_name || item.country_code
   let city = item.city_name || item.city_code
   if (options?.locale) {
-    const upperCountry = String(item.country_code || '').trim().toUpperCase()
-    const matchedCatalog = upperCountry
-      ? options.catalogCountries?.find((c) => String(c.code || '').trim().toUpperCase() === upperCountry)
-      : undefined
-    const catalogCountryName = pickLocalizedMapText(matchedCatalog?.name, options.locale)
-    if (catalogCountryName && catalogCountryName.toUpperCase() !== upperCountry) {
-      country = catalogCountryName
-    } else if (upperCountry) {
-      country = getStaticIPCountryName(upperCountry, item.country_name || '', options.locale)
-    }
+    country = resolveStaticIPCountryDisplayName(
+      item.country_code,
+      item.country_name,
+      options.locale,
+      options.catalogCountries,
+    )
     city = resolveStaticIPCityDisplayName(
       item.country_code,
       item.city_code,
@@ -1117,7 +1289,9 @@ export const formatStaticIPRegion = (
       options.randomCityLabel,
     )
   }
-  const parts = [country, city].filter(Boolean)
+  const parts: string[] = []
+  if (country) parts.push(country)
+  if (city && city.toLowerCase() !== country.toLowerCase()) parts.push(city)
   if (parts.length > 0) return parts.join(' / ')
   return item.area_name || item.area_code || '-'
 }

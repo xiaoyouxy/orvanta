@@ -144,11 +144,11 @@
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1.5 min-w-0">
             <span
-              v-if="formatStaticIPRegion(item) !== '-'"
+              v-if="regionText(item) !== '-'"
               class="inline-flex items-center gap-1 text-xs font-semibold text-foreground"
             >
               <MapPin class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              {{ formatStaticIPRegion(item) }}
+              {{ regionText(item) }}
             </span>
             <span
               v-else-if="item.exit_ip || hostPortText(item) || item.external_instance_id"
@@ -300,7 +300,7 @@ const props = withDefaults(defineProps<{
   variant: 'classic',
 })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const selectedFormat = ref<ProxyFormat>('colon')
 const revealedPasswords = ref<Record<string, boolean>>({})
@@ -386,6 +386,7 @@ const itemKey = (item: StaticIPDeliveryItem, idx: number) =>
   `${item.instance_id ?? item.external_instance_id ?? item.exit_ip ?? 'ip'}-${idx}`
 
 const hostPortText = (item: StaticIPDeliveryItem) => formatStaticIPHostPort(item)
+const regionText = (item: StaticIPDeliveryItem) => formatStaticIPRegion(item, locale.value)
 
 const availablePorts = (item: StaticIPDeliveryItem) => getAvailableStaticIPPorts(item.ports)
 

@@ -61,10 +61,12 @@ import {
   isManualStaticIPInstance,
   isStaticProxyProtocol,
   parseStaticIPsRouteQuery,
+  resolveStaticIPCityDisplayName,
   resolveStaticIPCountryCodeInput,
   resolveStaticIPViewPermissions,
   type StaticIPRenewPlanDraft,
 } from '@/utils/staticIp'
+import { formatSkuSpecValues } from '@/utils/sku'
 import ManualStaticIPAssignModal from './components/ManualStaticIPAssignModal.vue'
 import ManualStaticIPBatchImportModal from './components/ManualStaticIPBatchImportModal.vue'
 import ManualStaticIPCreateModal from './components/ManualStaticIPCreateModal.vue'
@@ -726,7 +728,7 @@ const catalogPackages = ref<AdminStaticProxyPackage[]>([])
 const catalogProducts = ref<AdminStaticProxyProduct[]>([])
 const catalogAreas = ref<AdminStaticProxyAreaNode[]>([])
 
-const flattenedAreas = computed(() => flattenStaticProxyAreas(catalogAreas.value))
+const flattenedAreas = computed(() => flattenStaticProxyAreas(catalogAreas.value, locale.value))
 
 const selectedProductId = ref('')
 const selectedSkuId = ref('')
@@ -1276,11 +1278,9 @@ const handleSaveRenewPlansOnly = async () => {
 }
 
 const formatSkuOptionLabel = (sku: AdminProductSKU) => {
-  const specPairs = Object.entries(sku.spec_values || {})
-    .map(([k, v]) => `${k}: ${v}`)
-    .join(', ')
+  const specText = formatSkuSpecValues(sku.spec_values, locale.value)
   const code = sku.sku_code || `#${sku.id}`
-  return specPairs ? `${code} (${specPairs}) · ${sku.price_amount}` : `${code} · ${sku.price_amount}`
+  return specText ? `${code} (${specText}) · ${sku.price_amount}` : `${code} · ${sku.price_amount}`
 }
 
 watch(
@@ -2376,7 +2376,7 @@ onMounted(async () => {
                       :key="`${prod.id}-${idx}`"
                       :value="String(idx)"
                     >
-                      {{ prod.name || `${prod.country_name || prod.country_code} / ${prod.city_name || prod.city_code}` }} · {{ prod.price }} {{ prod.currency }}
+                      {{ prod.name || [getStaticIPCountryName(prod.country_code, prod.country_name, locale), resolveStaticIPCityDisplayName(prod.country_code, prod.city_code, prod.city_name, locale, undefined, t('staticIpSupply.common.randomCity'))].filter(Boolean).join(' / ') }} · {{ prod.price }} {{ prod.currency }}
                     </SelectItem>
                   </SelectContent>
                 </Select>

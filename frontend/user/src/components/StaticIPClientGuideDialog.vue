@@ -75,7 +75,7 @@
             {{ entry.label }}:{{ entry.port }}
           </Badge>
           <span class="text-muted-foreground">
-            {{ formatStaticIPRegion(targetInstance) }}
+            {{ targetRegion }}
           </span>
         </div>
         <span v-if="targetInstance.user_note" class="truncate text-muted-foreground max-w-52">
@@ -466,7 +466,7 @@ const GUIDE_TABS: readonly GuideTabDescriptor[] = [
   { id: 'cli', labelKey: 'staticIp.clientGuide.tabs.cli' },
 ]
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const targetInstance = ref<StaticIPInstanceViewData | null>(null)
@@ -480,7 +480,10 @@ let lastAnnouncement = ''
 let copyTimer: ReturnType<typeof setTimeout> | null = null
 let pressedOutside = false
 
-const snippets = computed(() => buildProxyClientGuideSnippets(targetInstance.value))
+const targetRegion = computed(() =>
+  targetInstance.value ? formatStaticIPRegion(targetInstance.value, locale.value) : '-',
+)
+const snippets = computed(() => buildProxyClientGuideSnippets(targetInstance.value, locale.value))
 const guidePorts = computed(() => {
   const entries = getAvailableStaticIPPorts(targetInstance.value?.ports)
   return entries.length > 1 ? entries : []

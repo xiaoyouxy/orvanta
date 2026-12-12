@@ -841,6 +841,26 @@ func TestFormatStaticIPFulfillment(t *testing.T) {
 			t.Fatalf("forbidden provider key %q leaked into delivery row: %#v", forbidden, row)
 		}
 	}
+
+	codeOnly := FormatStaticIPFulfillment([]StaticIPItem{
+		{
+			ExternalInstanceID: "pc-102",
+			CountryCode:        "US",
+			CityCode:           "RANDOM",
+			Host:               "203.0.113.11",
+			Port:               "31112",
+			Protocol:           "http",
+			Status:             "active",
+		},
+	}, &now)
+	entries, ok := codeOnly.DeliveryData["entries"].([]jsonmap.JSON)
+	if !ok || len(entries) != 1 {
+		t.Fatalf("unexpected entries: %#v", codeOnly.DeliveryData["entries"])
+	}
+	entryVal, _ := entries[0]["value"].(string)
+	if !strings.Contains(entryVal, "United States / Random City") {
+		t.Fatalf("expected localized region in entries, got %q", entryVal)
+	}
 }
 
 func BenchmarkFormatStaticIPFulfillment(b *testing.B) {

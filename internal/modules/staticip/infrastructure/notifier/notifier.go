@@ -13,6 +13,7 @@ import (
 	userdomain "github.com/dujiao-next/internal/modules/identity/user/domain"
 	settingsmessaging "github.com/dujiao-next/internal/modules/settings/schema/messaging"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
+	"github.com/dujiao-next/internal/shared/geodisplay"
 	"github.com/dujiao-next/internal/telegramidentity"
 )
 
@@ -231,14 +232,11 @@ func renderExpiryReminder(locale string, msg staticipcontract.ExpiryReminderMess
 		endpoint = endpoint + ":" + port
 	}
 
-	location := joinRegion(msg.CountryName, msg.CityName)
-	if location == "" {
-		location = joinRegion(msg.CountryCode, msg.CityCode)
-	}
+	normalizedLocale := normalizeReminderLocale(locale)
+	location := geodisplay.FormatRegion(msg.CountryCode, msg.CountryName, msg.CityCode, msg.CityName, normalizedLocale)
 	if location == "" {
 		location = "-"
 	}
-	normalizedLocale := normalizeReminderLocale(locale)
 	beijingExpire := formatBeijingTime(msg.ExpireAt)
 	hasCutoff := msg.RenewCutoffMinutes > 0 && msg.RenewCutoffAt != nil && !msg.RenewCutoffAt.IsZero()
 
@@ -313,14 +311,4 @@ func normalizeReminderLocale(raw string) string {
 	default:
 		return constants.LocaleZhCN
 	}
-}
-
-func joinRegion(parts ...string) string {
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return strings.Join(out, " / ")
 }

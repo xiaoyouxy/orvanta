@@ -12,6 +12,7 @@ import (
 	"github.com/dujiao-next/internal/logger"
 	staticipcontract "github.com/dujiao-next/internal/modules/staticip/contract"
 	"github.com/dujiao-next/internal/modules/staticip/domain"
+	"github.com/dujiao-next/internal/shared/geodisplay"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 	"github.com/dujiao-next/internal/shared/money"
 	"github.com/dujiao-next/internal/upstream"
@@ -89,7 +90,7 @@ func (s *Service) importCatalog(ctx context.Context, connectionID uint) (*static
 		seen[id] = true
 		name := strings.TrimSpace(product.Name)
 		if name == "" {
-			name = fmt.Sprintf("%s / %s", displayRegion(spec.CountryName, spec.CountryCode), displayRegion(spec.CityName, spec.CityCode))
+			name = geodisplay.FormatRegion(spec.CountryCode, spec.CountryName, spec.CityCode, spec.CityName, geodisplay.LocaleEnUS)
 		}
 		quote := ""
 		if price, parseErr := decimal.NewFromString(product.Price); parseErr == nil && price.IsPositive() {
@@ -206,19 +207,11 @@ func (s *Service) ImportOffers(ctx context.Context, req staticipcontract.ImportR
 	return results, nil
 }
 
-func displayRegion(name, code string) string {
-	if name != "" {
-		return name
-	}
-	return code
-}
-
 func importOfferTitle(spec domain.Spec) jsonmap.JSON {
-	region := displayRegion(spec.CountryName, spec.CountryCode) + " / " + displayRegion(spec.CityName, spec.CityCode)
 	return jsonmap.JSON{
-		"zh-CN": fmt.Sprintf("%s 静态 IP（%d 天）", region, spec.DurationDays),
-		"zh-TW": fmt.Sprintf("%s 靜態 IP（%d 天）", region, spec.DurationDays),
-		"en-US": fmt.Sprintf("%s Static IP (%d days)", region, spec.DurationDays),
+		"zh-CN": fmt.Sprintf("%s 静态 IP（%d 天）", geodisplay.FormatRegion(spec.CountryCode, spec.CountryName, spec.CityCode, spec.CityName, geodisplay.LocaleZhCN), spec.DurationDays),
+		"zh-TW": fmt.Sprintf("%s 靜態 IP（%d 天）", geodisplay.FormatRegion(spec.CountryCode, spec.CountryName, spec.CityCode, spec.CityName, geodisplay.LocaleZhTW), spec.DurationDays),
+		"en-US": fmt.Sprintf("%s Static IP (%d days)", geodisplay.FormatRegion(spec.CountryCode, spec.CountryName, spec.CityCode, spec.CityName, geodisplay.LocaleEnUS), spec.DurationDays),
 	}
 }
 

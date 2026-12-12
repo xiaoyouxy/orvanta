@@ -351,8 +351,19 @@ test('getSupportedOperations returns only true capabilities and calculateRenewTo
   assert.deepEqual(getSupportedOperations(null), [])
   assert.equal(calculateRenewTotalAmount('9.99', 3), '29.97')
   assert.equal(calculateRenewTotalAmount('12', 4), '48.00')
-  assert.equal(formatStaticIPRegion({ country_name: 'Singapore', city_name: 'Singapore' }), 'Singapore')
-  assert.equal(formatStaticIPRegion({ country_code: 'US', city_name: 'Los Angeles' }), 'US / Los Angeles')
+  assert.equal(formatStaticIPRegion({ country_name: 'Singapore', city_name: 'Singapore' }, 'en-US'), 'Singapore')
+  assert.equal(formatStaticIPRegion({ country_code: 'US', city_name: 'Los Angeles' }, 'zh-CN'), '美国 / Los Angeles')
+  assert.equal(formatStaticIPRegion({ country_code: 'US', city_code: 'RANDOM' }, 'zh-CN'), '美国 / 随机城市')
+  assert.equal(formatStaticIPRegion({ country_code: 'US', city_code: 'RANDOM' }, 'zh-TW'), '美國 / 隨機城市')
+  assert.equal(formatStaticIPRegion({ country_code: 'US', city_code: 'RANDOM' }, 'en-US'), 'United States / Random City')
+  assert.equal(formatStaticIPRegion({ country_code: 'HK', country_name: 'Hong Kong' }, 'zh-CN'), '中国香港')
+  assert.equal(formatStaticIPRegion({ country_code: 'TW', country_name: 'Taiwan' }, 'zh-TW'), '中國台灣')
+  assert.equal(formatStaticIPRegion({ country_code: 'MO' }, 'zh-CN'), '中国澳门')
+  assert.equal(formatStaticIPRegion({ country_code: 'KR' }, 'zh-TW'), '韓國')
+  assert.equal(formatStaticIPRegion({ country_code: 'AE' }, 'zh-TW'), '阿聯酋')
+  assert.equal(formatStaticIPRegion({ country_code: 'CZ', country_name: 'Czechia' }, 'zh-CN'), '捷克')
+  assert.equal(formatStaticIPRegion({ country_code: 'US', country_name: '美国（原生住宅）' }, 'zh-CN'), '美国（原生住宅）')
+  assert.equal(formatStaticIPRegion({ country_code: 'ZZ' }, 'zh-CN'), 'ZZ')
 })
 
 function collectLeafKeys(obj: unknown, prefix = ''): Map<string, unknown> {
@@ -720,6 +731,21 @@ test('formatStaticIPsCSV emits UTF-8 BOM, 12 aligned columns, skips released ite
   assert.equal(parsed[2]![0], 'ext-12')
   assert.equal(parsed[2]![1], "'=CMD()|note")
   assert.equal(parsed[2]![9], 'http://user01:p%40ss%3Aword%2F1@proxy.example.com:1080')
+
+  const zhCsv = formatStaticIPsCSV([
+    makeInstance({
+      id: 14,
+      external_instance_id: 'ext-14',
+      country_code: 'US',
+      country_name: '',
+      city_code: 'RANDOM',
+      city_name: '',
+      protocol: 'http',
+      status: 'active',
+    }),
+  ], 'auto', undefined, 'zh-CN')
+  const zhParsed = parseCsvRows(zhCsv.slice(1))
+  assert.equal(zhParsed[1]![2], '美国 / 随机城市')
 })
 
 test('buildProxyClientGuideSnippets builds IPv4, IPv6, URL-encoded credentials, masked previews, and HTTP/SOCKS5 CLI snippets', () => {
@@ -1586,7 +1612,7 @@ test('parseStaticIPDelivery handles manual pool-assigned and manual renewal payl
   assert.equal(poolDelivery.note, 'Pool batch assigned')
   assert.equal(poolDelivery.items.length, 1)
   assert.equal(poolDelivery.items[0]?.mbps, 0)
-  assert.equal(formatStaticIPRegion(poolDelivery.items[0]!), '-')
+  assert.equal(formatStaticIPRegion(poolDelivery.items[0]!, 'zh-CN'), '-')
   assert.equal(formatProxyString(poolDelivery.items[0]!, 'colon'), '198.51.100.77:1080:u_man:p_man')
 
   const manualRenewDelivery = parseStaticIPDelivery({

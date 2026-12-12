@@ -273,25 +273,25 @@
               </div>
 
               <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                <span v-if="formatStaticIPRegion(inst) !== '-'" class="inline-flex items-center gap-1">
+                <span v-if="cachedInstanceRegion(inst) !== '-'" class="inline-flex items-center gap-1">
                   <MapPin class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {{ formatStaticIPRegion(inst) }}
+                  {{ cachedInstanceRegion(inst) }}
                 </span>
                 <template v-if="inst.protocol">
-                  <span v-if="formatStaticIPRegion(inst) !== '-'" aria-hidden="true" class="opacity-40">·</span>
+                  <span v-if="cachedInstanceRegion(inst) !== '-'" aria-hidden="true" class="opacity-40">·</span>
                   <span class="font-mono font-medium uppercase text-foreground/80">
                     {{ inst.protocol }}
                   </span>
                 </template>
                 <template v-if="inst.mbps > 0">
-                  <span v-if="formatStaticIPRegion(inst) !== '-' || inst.protocol" aria-hidden="true" class="opacity-40">·</span>
+                  <span v-if="cachedInstanceRegion(inst) !== '-' || inst.protocol" aria-hidden="true" class="opacity-40">·</span>
                   <span class="font-mono">
                     {{ t('staticIp.fields.bandwidthValue', { mbps: inst.mbps }) }}
                   </span>
                 </template>
                 <template v-if="inst.isp_name">
                   <span
-                    v-if="formatStaticIPRegion(inst) !== '-' || inst.protocol || inst.mbps > 0"
+                    v-if="cachedInstanceRegion(inst) !== '-' || inst.protocol || inst.mbps > 0"
                     aria-hidden="true"
                     class="opacity-40"
                   >·</span>
@@ -951,7 +951,7 @@
                       {{ inst.exit_ip || inst.host || inst.external_instance_id }}
                     </div>
                     <div class="text-muted-foreground truncate">
-                      {{ formatStaticIPRegion(inst) }}
+                      {{ cachedInstanceRegion(inst) }}
                     </div>
                   </div>
                   <div v-if="inst.expire_at" class="font-mono text-[11px] text-muted-foreground shrink-0">
@@ -1100,7 +1100,7 @@
             {{ resetPasswordTarget.exit_ip || resetPasswordTarget.host || resetPasswordTarget.external_instance_id }}
           </div>
           <div class="mt-0.5 text-muted-foreground">
-            {{ formatStaticIPRegion(resetPasswordTarget) }}
+            {{ cachedInstanceRegion(resetPasswordTarget) }}
           </div>
         </div>
 
@@ -1188,7 +1188,7 @@
             {{ changeBandwidthTarget.exit_ip || changeBandwidthTarget.host || changeBandwidthTarget.external_instance_id }}
           </div>
           <div class="text-muted-foreground">
-            {{ formatStaticIPRegion(changeBandwidthTarget) }}
+            {{ cachedInstanceRegion(changeBandwidthTarget) }}
           </div>
         </div>
 
@@ -1644,7 +1644,7 @@ const PRIMARY_STATUS_TABS: readonly StatusTabDescriptor[] = [
 
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const activeTemplate = computed(() => getActiveTemplate())
 const batchBarPositionClass = computed(() => resolveStaticIPBatchBarClass(activeTemplate.value))
 const panelBottomPaddingClass = computed(() =>
@@ -2031,7 +2031,7 @@ const handleBatchExportCsv = () => {
     proxyUri: t('staticIp.fields.proxyUri'),
     status: t('staticIp.fields.status'),
     expireAt: t('staticIp.fields.expireAt'),
-  })
+  }, locale.value)
   const ok = downloadTextFile(
     `static-ips-${formatExportTimestamp()}.csv`,
     content,
@@ -2067,6 +2067,15 @@ const statusLabel = (status?: string) => {
 }
 
 const hostPortText = (inst: StaticIPInstanceViewData) => formatStaticIPHostPort(inst)
+const instanceRegionMap = computed(() => {
+  const map = new Map<number, string>()
+  for (const inst of instances.value) {
+    map.set(inst.id, formatStaticIPRegion(inst, locale.value))
+  }
+  return map
+})
+const cachedInstanceRegion = (inst: StaticIPInstanceViewData) =>
+  instanceRegionMap.value.get(inst.id) ?? formatStaticIPRegion(inst, locale.value)
 
 const availableInstancePorts = (inst: StaticIPInstanceViewData) => getAvailableStaticIPPorts(inst.ports)
 

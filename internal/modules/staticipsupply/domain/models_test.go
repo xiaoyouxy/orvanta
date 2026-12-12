@@ -1,6 +1,10 @@
 package domain
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/dujiao-next/internal/shared/geodisplay"
+)
 
 func TestParseSpecKey(t *testing.T) {
 	tests := []struct {
@@ -244,5 +248,42 @@ func TestGeoCatalogCountriesDefensiveCopy(t *testing.T) {
 	}
 	if second[usIdx].Cities[0].Code == "MUTATED" || second[usIdx].Cities[0].Name["zh-CN"] == "MUTATED" {
 		t.Fatalf("catalog city mutated: %+v", second[usIdx].Cities[0])
+	}
+}
+
+func TestGeoCatalogAndGeoDisplayParityAndNonCatalogFallback(t *testing.T) {
+	geo := DefaultGeoCatalog()
+	for _, c := range geo.Countries() {
+		displayNames, ok := geodisplay.LookupCountry(c.Code)
+		if !ok {
+			t.Fatalf("catalog country %q missing from geodisplay", c.Code)
+		}
+		for _, loc := range []string{"zh-CN", "zh-TW", "en-US"} {
+			want, _ := c.Name[loc].(string)
+			if displayNames[loc] != want {
+				t.Errorf("parity mismatch for %s[%s]: geodisplay=%q catalog=%q", c.Code, loc, displayNames[loc], want)
+			}
+		}
+	}
+
+	_, czName, _ := geo.ResolveCountryMeta("CZ", "Czechia")
+	if czName["zh-CN"] != "捷克" || czName["zh-TW"] != "捷克" || czName["en-US"] != "Czechia" {
+		t.Fatalf("expected trilingual ISO fallback for CZ even with English fallbackName, got %+v", czName)
+	}
+	if !geo.HasKnownCountryName("CZ") {
+		t.Fatal("expected HasKnownCountryName(CZ) to be true")
+	}
+
+	_, moName, _ := geo.ResolveCountryMeta("MO", "")
+	if moName["zh-CN"] != "中国澳门" || moName["zh-TW"] != "中國澳門" || moName["en-US"] != "Macao" {
+		t.Fatalf("expected canonical MO names, got %+v", moName)
+	}
+
+	_, zzName, _ := geo.ResolveCountryMeta("ZZ", "")
+	if zzName["zh-CN"] != "ZZ" || zzName["en-US"] != "ZZ" {
+		t.Fatalf("expected unknown code ZZ to remain ZZ, got %+v", zzName)
+	}
+	if geo.HasKnownCountryName("ZZ") {
+		t.Fatal("expected HasKnownCountryName(ZZ) to be false")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/dujiao-next/internal/shared/geodisplay"
 	"github.com/dujiao-next/internal/shared/jsonmap"
 )
 
@@ -255,11 +256,28 @@ func (g *GeoCatalog) NormalizeCityCode(countryCode, rawCityCode, rawCityName str
 	return CityCodeRandom
 }
 
+// HasKnownCountryName reports whether a country code has a canonical localized name in the catalog or ISO table.
+func (g *GeoCatalog) HasKnownCountryName(countryCode string) bool {
+	cCode := strings.ToUpper(strings.TrimSpace(countryCode))
+	if _, ok := g.countryByCode[cCode]; ok {
+		return true
+	}
+	_, ok := geodisplay.LookupCountry(cCode)
+	return ok
+}
+
 // ResolveCountryMeta returns region code, localized names, and sort order for a country code.
 func (g *GeoCatalog) ResolveCountryMeta(countryCode string, fallbackName ...string) (regionCode string, name jsonmap.JSON, sortOrder int) {
 	cCode := strings.ToUpper(strings.TrimSpace(countryCode))
 	if info, ok := g.countryByCode[cCode]; ok {
 		return info.RegionCode, cloneJSONMap(info.Name), info.SortOrder
+	}
+	if localized, ok := geodisplay.LookupCountry(cCode); ok {
+		resolved := make(jsonmap.JSON, len(localized))
+		for k, v := range localized {
+			resolved[k] = v
+		}
+		return "OTHER", resolved, 999
 	}
 	label := ""
 	for _, candidate := range fallbackName {

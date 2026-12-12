@@ -5265,3 +5265,50 @@ func TestStaticIPOrdersAffiliateEndToEnd(t *testing.T) {
 		t.Fatalf("expected reserved visitor key prefix sanitized out, got id=%v code=%q", spoofOrder.AffiliateProfileID, spoofOrder.AffiliateCode)
 	}
 }
+
+func TestExpiryReminderLocalizesRegionAndRandomCity(t *testing.T) {
+	db := setupP4TestDB(t)
+	users := []*userdomain.User{
+		{Email: "geo-cn@example.com", PasswordHash: "h", DisplayName: "CN", Locale: constants.LocaleZhCN, Status: constants.UserStatusActive},
+		{Email: "geo-tw@example.com", PasswordHash: "h", DisplayName: "TW", Locale: constants.LocaleZhTW, Status: constants.UserStatusActive},
+		{Email: "geo-en@example.com", PasswordHash: "h", DisplayName: "EN", Locale: constants.LocaleEnUS, Status: constants.UserStatusActive},
+	}
+	for i, u := range users {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatalf("create user %d: %v", i, err)
+		}
+	}
+
+	emailRecorder := &recordingEmailSender{}
+	expNotifier := staticipnotifier.New(staticipnotifier.Options{
+		Users:        userstore.New(db),
+		EmailSender:  emailRecorder,
+		SMTPSettings: stubSMTPSettingReader{enabled: true},
+	})
+	exp := time.Date(2027, 1, 12, 0, 0, 0, 0, time.UTC)
+
+	sent, err := expNotifier.NotifyExpiringBatch(context.Background(), []staticipcontract.ExpiryReminderMessage{
+		{UserID: users[0].ID, TierDays: 3, ExitIP: "198.51.100.10", CountryCode: "US", CityCode: "RANDOM", ExpireAt: exp},
+		{UserID: users[1].ID, TierDays: 3, ExitIP: "198.51.100.11", CountryCode: "HK", CountryName: "Hong Kong", CityCode: "RANDOM", ExpireAt: exp},
+		{UserID: users[2].ID, TierDays: 3, ExitIP: "198.51.100.12", CountryCode: "CZ", CityCode: "RANDOM", ExpireAt: exp},
+		{UserID: users[0].ID, TierDays: 3, ExitIP: "198.51.100.13", CountryCode: "US", CountryName: "美国（原生住宅）", CityName: "洛杉矶", ExpireAt: exp},
+	})
+	if err != nil {
+		t.Fatalf("NotifyExpiringBatch: %v", err)
+	}
+	if sent != 4 || len(emailRecorder.emails) != 4 {
+		t.Fatalf("expected 4 sent emails, got sent=%d len=%d", sent, len(emailRecorder.emails))
+	}
+
+	wants := []string{
+		"所属地区：美国 / 随机城市",
+		"所屬地區：中國香港 / 隨機城市",
+		"Location: Czechia / Random City",
+		"所属地区：美国（原生住宅） / 洛杉矶",
+	}
+	for i, want := range wants {
+		if !strings.Contains(emailRecorder.emails[i].Body, want) {
+			t.Errorf("email[%d] expected %q in body:\n%s", i, want, emailRecorder.emails[i].Body)
+		}
+	}
+}

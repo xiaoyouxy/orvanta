@@ -396,7 +396,7 @@
                       </span>
                       <div class="min-w-0">
                         <div class="truncate text-xs font-semibold text-foreground">
-                          {{ getLocalizedText(country.name) || country.code }}
+                          {{ countryDisplayName(country) }}
                         </div>
                         <div class="mt-0.5 font-mono text-[11px] tabular-nums">
                           <span v-if="!country.available" class="text-destructive">
@@ -1501,6 +1501,7 @@ import {
   resolveDurationCardDisplay,
   saveStaticIPBuySelectionDraft,
 } from '../utils/staticIp'
+import { resolveCountryDisplayName } from '../utils/sku'
 import { useLocalized } from '../composables/useProduct'
 import { usePageSeo } from '../composables/usePageSeo'
 import { toast } from '../composables/useToast'
@@ -1607,6 +1608,9 @@ const regionTabs = computed(() => {
   return tabs
 })
 
+const countryDisplayName = (country: PublicStaticIPCountry) =>
+  resolveCountryDisplayName(country.code, country.name, locale.value)
+
 const filteredCountries = computed<PublicStaticIPCountry[]>(() => {
   const line = activeLine.value
   if (!line) return []
@@ -1621,6 +1625,7 @@ const filteredCountries = computed<PublicStaticIPCountry[]>(() => {
   if (!q) return list
   return list.filter((country) => {
     if (country.code.toLowerCase().includes(q)) return true
+    if (countryDisplayName(country).toLowerCase().includes(q)) return true
     const localized = getLocalizedText(country.name).toLowerCase()
     if (localized.includes(q)) return true
     return Object.values(country.name || {}).some((val) => String(val || '').toLowerCase().includes(q))
@@ -1747,7 +1752,7 @@ const activeManageRuleText = computed(() => {
 const selectedLocationText = computed(() => {
   const parts: string[] = []
   if (activeCountry.value) {
-    parts.push(getLocalizedText(activeCountry.value.name) || activeCountry.value.code)
+    parts.push(countryDisplayName(activeCountry.value))
   }
   if (activeCity.value) {
     const cityName = getLocalizedText(activeCity.value.name) || activeCity.value.code

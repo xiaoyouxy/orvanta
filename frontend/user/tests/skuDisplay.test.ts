@@ -7,6 +7,7 @@ import {
   buildSkuDisplayText,
   buildSkuDisplayTextFromSnapshot,
   formatSkuSpecValues,
+  resolveCountryDisplayName,
 } from '../src/utils/sku.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -185,4 +186,45 @@ test('StaticIPBuy cart payload includes localized country_name and city_name alo
   const src = readFileSync(resolve(__dirname, '../src/views/StaticIPBuy.vue'), 'utf8')
   assert.ok(src.includes('country_name: country.name'), 'StaticIPBuy.vue must include country_name in skuSpecValues')
   assert.ok(src.includes('city_name: city.name'), 'StaticIPBuy.vue must include city_name in skuSpecValues')
+})
+
+test('resolveCountryDisplayName and buildSkuDisplayText localize RANDOM, canonical HK/TW/MO/KR/AE, non-catalog codes, and preserve custom names', () => {
+  assert.equal(
+    buildSkuDisplayText({
+      specValues: { country_code: 'US', city_code: 'RANDOM', duration_days: 30 },
+      locale: 'zh-CN',
+    }),
+    '美国 / 随机城市 · 30 天',
+  )
+  assert.equal(
+    buildSkuDisplayText({
+      specValues: { country_code: 'US', country_name: 'United States', city_code: 'RANDOM', duration_days: 30 },
+      locale: 'zh-TW',
+    }),
+    '美國 / 隨機城市 · 30 天',
+  )
+  assert.equal(
+    buildSkuDisplayText({
+      specValues: { country_code: 'GB', city_code: 'RANDOM', duration_days: 30 },
+      locale: 'en-US',
+    }),
+    'United Kingdom / Random City · 30 days',
+  )
+  assert.equal(
+    resolveCountryDisplayName('CZ', { 'zh-CN': 'CZ', 'zh-TW': 'CZ', 'en-US': 'CZ' }, 'zh-CN'),
+    '捷克',
+  )
+  assert.equal(
+    resolveCountryDisplayName('CZ', { 'zh-CN': 'Czechia', 'zh-TW': 'Czechia', 'en-US': 'Czechia' }, 'zh-CN'),
+    '捷克',
+  )
+  assert.equal(resolveCountryDisplayName('HK', '', 'zh-CN'), '中国香港')
+  assert.equal(resolveCountryDisplayName('HK', '', 'zh-TW'), '中國香港')
+  assert.equal(resolveCountryDisplayName('HK', '', 'en-US'), 'Hong Kong')
+  assert.equal(resolveCountryDisplayName('TW', '', 'zh-CN'), '中国台湾')
+  assert.equal(resolveCountryDisplayName('MO', '', 'zh-TW'), '中國澳門')
+  assert.equal(resolveCountryDisplayName('KR', '', 'zh-TW'), '韓國')
+  assert.equal(resolveCountryDisplayName('AE', '', 'zh-TW'), '阿聯酋')
+  assert.equal(resolveCountryDisplayName('US', '美国（原生住宅）', 'zh-CN'), '美国（原生住宅）')
+  assert.equal(resolveCountryDisplayName('ZZ', '', 'zh-CN'), 'ZZ')
 })

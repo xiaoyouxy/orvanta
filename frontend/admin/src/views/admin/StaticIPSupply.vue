@@ -235,6 +235,9 @@ const selectedSyncProxyCheapScope = computed(() => {
 const countryDisplayName = (code: string) =>
   resolveStaticIPCountryDisplayName(code, undefined, locale.value, catalogCountries.value)
 
+const formatCountryCodeList = (codes?: string[] | null) =>
+  (codes || []).map((code) => `${countryDisplayName(code)} (${code})`).join(', ')
+
 const availableCountryOptions = computed(() => {
   const seen = new Set<string>()
   const options: Array<{ code: string; name: string; searchTokens: string }> = []
@@ -2417,14 +2420,14 @@ onMounted(async () => {
               <span>
                 {{
                   selectedSyncProxyCheapScope.countries && selectedSyncProxyCheapScope.countries.length > 0
-                    ? t('staticIpSupply.syncDialog.proxyCheapScopeCountriesList', { countries: selectedSyncProxyCheapScope.countries.join(', ') })
+                    ? t('staticIpSupply.syncDialog.proxyCheapScopeCountriesList', { countries: formatCountryCodeList(selectedSyncProxyCheapScope.countries) })
                     : t('staticIpSupply.syncDialog.proxyCheapScopeCountriesAll')
                 }}
               </span>
               <span>
                 {{
                   selectedSyncProxyCheapScope.location_granularity === 'city'
-                    ? t('staticIpSupply.syncDialog.proxyCheapScopeGranularityCity', { countries: (selectedSyncProxyCheapScope.city_countries || []).join(', ') })
+                    ? t('staticIpSupply.syncDialog.proxyCheapScopeGranularityCity', { countries: formatCountryCodeList(selectedSyncProxyCheapScope.city_countries) })
                     : t('staticIpSupply.syncDialog.proxyCheapScopeGranularityCountry')
                 }}
               </span>

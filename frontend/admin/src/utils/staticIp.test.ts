@@ -106,6 +106,16 @@ describe('staticIp domain tables', () => {
     expect(getStaticIPCountryName('us', 'United States', 'zh-CN')).toBe('美国')
     expect(getStaticIPCountryName('US', 'United States', 'zh-TW')).toBe('美國')
     expect(getStaticIPCountryName('US', '美国', 'en-US')).toBe('United States')
+    expect(getStaticIPCountryName('HK', 'Hong Kong', 'zh-CN')).toBe('中国香港')
+    expect(getStaticIPCountryName('HK', '', 'zh-TW')).toBe('中國香港')
+    expect(getStaticIPCountryName('HK', '', 'en-US')).toBe('Hong Kong')
+    expect(getStaticIPCountryName('TW', '', 'zh-CN')).toBe('中国台湾')
+    expect(getStaticIPCountryName('MO', '', 'zh-CN')).toBe('中国澳门')
+    expect(getStaticIPCountryName('KR', '', 'zh-TW')).toBe('韓國')
+    expect(getStaticIPCountryName('AE', '', 'zh-TW')).toBe('阿聯酋')
+    expect(getStaticIPCountryName('CZ', 'Czechia', 'zh-CN')).toBe('捷克')
+    expect(getStaticIPCountryName('US', '美国（原生住宅）', 'zh-CN')).toBe('美国（原生住宅）')
+    expect(getStaticIPCountryName('ZZ', '', 'zh-CN')).toBe('ZZ')
     expect(getStaticIPCountryName('CUSTOM', 'Provider region', 'zh-CN')).toBe('Provider region')
     expect(getStaticIPCountryName('XX', 'Provider region', 'zh-CN')).toBe('Provider region')
   })
@@ -1304,6 +1314,56 @@ describe('static IP operator display and spec helpers', () => {
         { locale: 'zh-CN', randomCityLabel: '随机城市', catalogCountries: catalog },
       ),
     ).toBe('澳大利亚 / 随机城市')
+
+    expect(
+      formatStaticIPRegion(
+        {
+          area_name: 'NA',
+          area_code: 'NA',
+          country_name: '美国（原生住宅）',
+          country_code: 'US',
+          city_name: '洛杉矶',
+          city_code: 'LAX',
+        },
+        { locale: 'zh-CN', randomCityLabel: '随机城市' },
+      ),
+    ).toBe('美国（原生住宅） / 洛杉矶')
+
+    expect(
+      formatStaticIPRegion(
+        {
+          area_name: 'AP',
+          area_code: 'AP',
+          country_name: 'Singapore',
+          country_code: 'SG',
+          city_name: '新加坡',
+          city_code: 'SIN',
+        },
+        { locale: 'zh-CN' },
+      ),
+    ).toBe('新加坡')
+
+    const localizedFlat = flattenStaticProxyAreas(
+      [
+        {
+          code: 'NA',
+          name: '北美',
+          level: 1,
+          sort_code: 1,
+          children: [
+            {
+              code: 'US',
+              name: 'US',
+              level: 2,
+              sort_code: 1,
+              children: [{ code: 'LAX', name: 'Los Angeles', level: 3, sort_code: 1 }],
+            },
+          ],
+        },
+      ],
+      'zh-CN',
+    )
+    expect(localizedFlat[0]?.label).toBe('北美 / 美国 / Los Angeles')
   })
 
   it('maps proxy types, rounding modes, and connection protocols to i18n keys', () => {

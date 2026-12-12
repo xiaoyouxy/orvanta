@@ -1,0 +1,1277 @@
+{
+  "AD": {
+    "zh-CN": "安道尔",
+    "zh-TW": "安道爾",
+    "en-US": "Andorra"
+  },
+  "AE": {
+    "zh-CN": "阿联酋",
+    "zh-TW": "阿聯酋",
+    "en-US": "United Arab Emirates"
+  },
+  "AF": {
+    "zh-CN": "阿富汗",
+    "zh-TW": "阿富汗",
+    "en-US": "Afghanistan"
+  },
+  "AG": {
+    "zh-CN": "安提瓜和巴布达",
+    "zh-TW": "安地卡及巴布達",
+    "en-US": "Antigua & Barbuda"
+  },
+  "AI": {
+    "zh-CN": "安圭拉",
+    "zh-TW": "安奎拉",
+    "en-US": "Anguilla"
+  },
+  "AL": {
+    "zh-CN": "阿尔巴尼亚",
+    "zh-TW": "阿爾巴尼亞",
+    "en-US": "Albania"
+  },
+  "AM": {
+    "zh-CN": "亚美尼亚",
+    "zh-TW": "亞美尼亞",
+    "en-US": "Armenia"
+  },
+  "AO": {
+    "zh-CN": "安哥拉",
+    "zh-TW": "安哥拉",
+    "en-US": "Angola"
+  },
+  "AQ": {
+    "zh-CN": "南极洲",
+    "zh-TW": "南極洲",
+    "en-US": "Antarctica"
+  },
+  "AR": {
+    "zh-CN": "阿根廷",
+    "zh-TW": "阿根廷",
+    "en-US": "Argentina"
+  },
+  "AS": {
+    "zh-CN": "美属萨摩亚",
+    "zh-TW": "美屬薩摩亞",
+    "en-US": "American Samoa"
+  },
+  "AT": {
+    "zh-CN": "奥地利",
+    "zh-TW": "奧地利",
+    "en-US": "Austria"
+  },
+  "AU": {
+    "zh-CN": "澳大利亚",
+    "zh-TW": "澳洲",
+    "en-US": "Australia"
+  },
+  "AW": {
+    "zh-CN": "阿鲁巴",
+    "zh-TW": "荷屬阿魯巴",
+    "en-US": "Aruba"
+  },
+  "AX": {
+    "zh-CN": "奥兰群岛",
+    "zh-TW": "奧蘭群島",
+    "en-US": "Åland Islands"
+  },
+  "AZ": {
+    "zh-CN": "阿塞拜疆",
+    "zh-TW": "亞塞拜然",
+    "en-US": "Azerbaijan"
+  },
+  "BA": {
+    "zh-CN": "波斯尼亚和黑塞哥维那",
+    "zh-TW": "波士尼亞與赫塞哥維納",
+    "en-US": "Bosnia & Herzegovina"
+  },
+  "BB": {
+    "zh-CN": "巴巴多斯",
+    "zh-TW": "巴貝多",
+    "en-US": "Barbados"
+  },
+  "BD": {
+    "zh-CN": "孟加拉国",
+    "zh-TW": "孟加拉",
+    "en-US": "Bangladesh"
+  },
+  "BE": {
+    "zh-CN": "比利时",
+    "zh-TW": "比利時",
+    "en-US": "Belgium"
+  },
+  "BF": {
+    "zh-CN": "布基纳法索",
+    "zh-TW": "布吉納法索",
+    "en-US": "Burkina Faso"
+  },
+  "BG": {
+    "zh-CN": "保加利亚",
+    "zh-TW": "保加利亞",
+    "en-US": "Bulgaria"
+  },
+  "BH": {
+    "zh-CN": "巴林",
+    "zh-TW": "巴林",
+    "en-US": "Bahrain"
+  },
+  "BI": {
+    "zh-CN": "布隆迪",
+    "zh-TW": "蒲隆地",
+    "en-US": "Burundi"
+  },
+  "BJ": {
+    "zh-CN": "贝宁",
+    "zh-TW": "貝南",
+    "en-US": "Benin"
+  },
+  "BL": {
+    "zh-CN": "圣巴泰勒米",
+    "zh-TW": "聖巴瑟米",
+    "en-US": "St. Barthélemy"
+  },
+  "BM": {
+    "zh-CN": "百慕大",
+    "zh-TW": "百慕達",
+    "en-US": "Bermuda"
+  },
+  "BN": {
+    "zh-CN": "文莱",
+    "zh-TW": "汶萊",
+    "en-US": "Brunei"
+  },
+  "BO": {
+    "zh-CN": "玻利维亚",
+    "zh-TW": "玻利維亞",
+    "en-US": "Bolivia"
+  },
+  "BQ": {
+    "zh-CN": "荷属加勒比区",
+    "zh-TW": "荷蘭加勒比區",
+    "en-US": "Caribbean Netherlands"
+  },
+  "BR": {
+    "zh-CN": "巴西",
+    "zh-TW": "巴西",
+    "en-US": "Brazil"
+  },
+  "BS": {
+    "zh-CN": "巴哈马",
+    "zh-TW": "巴哈馬",
+    "en-US": "Bahamas"
+  },
+  "BT": {
+    "zh-CN": "不丹",
+    "zh-TW": "不丹",
+    "en-US": "Bhutan"
+  },
+  "BV": {
+    "zh-CN": "布韦岛",
+    "zh-TW": "布威島",
+    "en-US": "Bouvet Island"
+  },
+  "BW": {
+    "zh-CN": "博茨瓦纳",
+    "zh-TW": "波札那",
+    "en-US": "Botswana"
+  },
+  "BY": {
+    "zh-CN": "白俄罗斯",
+    "zh-TW": "白俄羅斯",
+    "en-US": "Belarus"
+  },
+  "BZ": {
+    "zh-CN": "伯利兹",
+    "zh-TW": "貝里斯",
+    "en-US": "Belize"
+  },
+  "CA": {
+    "zh-CN": "加拿大",
+    "zh-TW": "加拿大",
+    "en-US": "Canada"
+  },
+  "CC": {
+    "zh-CN": "科科斯（基林）群岛",
+    "zh-TW": "科克斯（基靈）群島",
+    "en-US": "Cocos (Keeling) Islands"
+  },
+  "CD": {
+    "zh-CN": "刚果（金）",
+    "zh-TW": "剛果（金夏沙）",
+    "en-US": "Congo - Kinshasa"
+  },
+  "CF": {
+    "zh-CN": "中非共和国",
+    "zh-TW": "中非共和國",
+    "en-US": "Central African Republic"
+  },
+  "CG": {
+    "zh-CN": "刚果（布）",
+    "zh-TW": "剛果（布拉薩）",
+    "en-US": "Congo - Brazzaville"
+  },
+  "CH": {
+    "zh-CN": "瑞士",
+    "zh-TW": "瑞士",
+    "en-US": "Switzerland"
+  },
+  "CI": {
+    "zh-CN": "科特迪瓦",
+    "zh-TW": "象牙海岸",
+    "en-US": "Côte d’Ivoire"
+  },
+  "CK": {
+    "zh-CN": "库克群岛",
+    "zh-TW": "庫克群島",
+    "en-US": "Cook Islands"
+  },
+  "CL": {
+    "zh-CN": "智利",
+    "zh-TW": "智利",
+    "en-US": "Chile"
+  },
+  "CM": {
+    "zh-CN": "喀麦隆",
+    "zh-TW": "喀麥隆",
+    "en-US": "Cameroon"
+  },
+  "CN": {
+    "zh-CN": "中国",
+    "zh-TW": "中國",
+    "en-US": "China"
+  },
+  "CO": {
+    "zh-CN": "哥伦比亚",
+    "zh-TW": "哥倫比亞",
+    "en-US": "Colombia"
+  },
+  "CR": {
+    "zh-CN": "哥斯达黎加",
+    "zh-TW": "哥斯大黎加",
+    "en-US": "Costa Rica"
+  },
+  "CU": {
+    "zh-CN": "古巴",
+    "zh-TW": "古巴",
+    "en-US": "Cuba"
+  },
+  "CV": {
+    "zh-CN": "佛得角",
+    "zh-TW": "維德角",
+    "en-US": "Cape Verde"
+  },
+  "CW": {
+    "zh-CN": "库拉索",
+    "zh-TW": "庫拉索",
+    "en-US": "Curaçao"
+  },
+  "CX": {
+    "zh-CN": "圣诞岛",
+    "zh-TW": "聖誕島",
+    "en-US": "Christmas Island"
+  },
+  "CY": {
+    "zh-CN": "塞浦路斯",
+    "zh-TW": "賽普勒斯",
+    "en-US": "Cyprus"
+  },
+  "CZ": {
+    "zh-CN": "捷克",
+    "zh-TW": "捷克",
+    "en-US": "Czechia"
+  },
+  "DE": {
+    "zh-CN": "德国",
+    "zh-TW": "德國",
+    "en-US": "Germany"
+  },
+  "DJ": {
+    "zh-CN": "吉布提",
+    "zh-TW": "吉布地",
+    "en-US": "Djibouti"
+  },
+  "DK": {
+    "zh-CN": "丹麦",
+    "zh-TW": "丹麥",
+    "en-US": "Denmark"
+  },
+  "DM": {
+    "zh-CN": "多米尼克",
+    "zh-TW": "多米尼克",
+    "en-US": "Dominica"
+  },
+  "DO": {
+    "zh-CN": "多米尼加共和国",
+    "zh-TW": "多明尼加共和國",
+    "en-US": "Dominican Republic"
+  },
+  "DY": {
+    "zh-CN": "贝宁",
+    "zh-TW": "貝南",
+    "en-US": "Benin"
+  },
+  "DZ": {
+    "zh-CN": "阿尔及利亚",
+    "zh-TW": "阿爾及利亞",
+    "en-US": "Algeria"
+  },
+  "EC": {
+    "zh-CN": "厄瓜多尔",
+    "zh-TW": "厄瓜多",
+    "en-US": "Ecuador"
+  },
+  "EE": {
+    "zh-CN": "爱沙尼亚",
+    "zh-TW": "愛沙尼亞",
+    "en-US": "Estonia"
+  },
+  "EG": {
+    "zh-CN": "埃及",
+    "zh-TW": "埃及",
+    "en-US": "Egypt"
+  },
+  "EH": {
+    "zh-CN": "西撒哈拉",
+    "zh-TW": "西撒哈拉",
+    "en-US": "Western Sahara"
+  },
+  "ER": {
+    "zh-CN": "厄立特里亚",
+    "zh-TW": "厄利垂亞",
+    "en-US": "Eritrea"
+  },
+  "ES": {
+    "zh-CN": "西班牙",
+    "zh-TW": "西班牙",
+    "en-US": "Spain"
+  },
+  "ET": {
+    "zh-CN": "埃塞俄比亚",
+    "zh-TW": "衣索比亞",
+    "en-US": "Ethiopia"
+  },
+  "FI": {
+    "zh-CN": "芬兰",
+    "zh-TW": "芬蘭",
+    "en-US": "Finland"
+  },
+  "FJ": {
+    "zh-CN": "斐济",
+    "zh-TW": "斐濟",
+    "en-US": "Fiji"
+  },
+  "FK": {
+    "zh-CN": "福克兰群岛",
+    "zh-TW": "福克蘭群島",
+    "en-US": "Falkland Islands"
+  },
+  "FM": {
+    "zh-CN": "密克罗尼西亚",
+    "zh-TW": "密克羅尼西亞",
+    "en-US": "Micronesia"
+  },
+  "FO": {
+    "zh-CN": "法罗群岛",
+    "zh-TW": "法羅群島",
+    "en-US": "Faroe Islands"
+  },
+  "FR": {
+    "zh-CN": "法国",
+    "zh-TW": "法國",
+    "en-US": "France"
+  },
+  "GA": {
+    "zh-CN": "加蓬",
+    "zh-TW": "加彭",
+    "en-US": "Gabon"
+  },
+  "GB": {
+    "zh-CN": "英国",
+    "zh-TW": "英國",
+    "en-US": "United Kingdom"
+  },
+  "GD": {
+    "zh-CN": "格林纳达",
+    "zh-TW": "格瑞那達",
+    "en-US": "Grenada"
+  },
+  "GE": {
+    "zh-CN": "格鲁吉亚",
+    "zh-TW": "喬治亞",
+    "en-US": "Georgia"
+  },
+  "GF": {
+    "zh-CN": "法属圭亚那",
+    "zh-TW": "法屬圭亞那",
+    "en-US": "French Guiana"
+  },
+  "GG": {
+    "zh-CN": "根西岛",
+    "zh-TW": "根息",
+    "en-US": "Guernsey"
+  },
+  "GH": {
+    "zh-CN": "加纳",
+    "zh-TW": "迦納",
+    "en-US": "Ghana"
+  },
+  "GI": {
+    "zh-CN": "直布罗陀",
+    "zh-TW": "直布羅陀",
+    "en-US": "Gibraltar"
+  },
+  "GL": {
+    "zh-CN": "格陵兰",
+    "zh-TW": "格陵蘭",
+    "en-US": "Greenland"
+  },
+  "GM": {
+    "zh-CN": "冈比亚",
+    "zh-TW": "甘比亞",
+    "en-US": "Gambia"
+  },
+  "GN": {
+    "zh-CN": "几内亚",
+    "zh-TW": "幾內亞",
+    "en-US": "Guinea"
+  },
+  "GP": {
+    "zh-CN": "瓜德罗普",
+    "zh-TW": "瓜地洛普",
+    "en-US": "Guadeloupe"
+  },
+  "GQ": {
+    "zh-CN": "赤道几内亚",
+    "zh-TW": "赤道幾內亞",
+    "en-US": "Equatorial Guinea"
+  },
+  "GR": {
+    "zh-CN": "希腊",
+    "zh-TW": "希臘",
+    "en-US": "Greece"
+  },
+  "GS": {
+    "zh-CN": "南乔治亚和南桑威奇群岛",
+    "zh-TW": "南喬治亞與南三明治群島",
+    "en-US": "South Georgia & South Sandwich Islands"
+  },
+  "GT": {
+    "zh-CN": "危地马拉",
+    "zh-TW": "瓜地馬拉",
+    "en-US": "Guatemala"
+  },
+  "GU": {
+    "zh-CN": "关岛",
+    "zh-TW": "關島",
+    "en-US": "Guam"
+  },
+  "GW": {
+    "zh-CN": "几内亚比绍",
+    "zh-TW": "幾內亞比索",
+    "en-US": "Guinea-Bissau"
+  },
+  "GY": {
+    "zh-CN": "圭亚那",
+    "zh-TW": "蓋亞那",
+    "en-US": "Guyana"
+  },
+  "HK": {
+    "zh-CN": "中国香港",
+    "zh-TW": "中國香港",
+    "en-US": "Hong Kong"
+  },
+  "HM": {
+    "zh-CN": "赫德岛和麦克唐纳群岛",
+    "zh-TW": "赫德島及麥唐納群島",
+    "en-US": "Heard & McDonald Islands"
+  },
+  "HN": {
+    "zh-CN": "洪都拉斯",
+    "zh-TW": "宏都拉斯",
+    "en-US": "Honduras"
+  },
+  "HR": {
+    "zh-CN": "克罗地亚",
+    "zh-TW": "克羅埃西亞",
+    "en-US": "Croatia"
+  },
+  "HT": {
+    "zh-CN": "海地",
+    "zh-TW": "海地",
+    "en-US": "Haiti"
+  },
+  "HU": {
+    "zh-CN": "匈牙利",
+    "zh-TW": "匈牙利",
+    "en-US": "Hungary"
+  },
+  "HV": {
+    "zh-CN": "布基纳法索",
+    "zh-TW": "布吉納法索",
+    "en-US": "Burkina Faso"
+  },
+  "ID": {
+    "zh-CN": "印度尼西亚",
+    "zh-TW": "印尼",
+    "en-US": "Indonesia"
+  },
+  "IE": {
+    "zh-CN": "爱尔兰",
+    "zh-TW": "愛爾蘭",
+    "en-US": "Ireland"
+  },
+  "IL": {
+    "zh-CN": "以色列",
+    "zh-TW": "以色列",
+    "en-US": "Israel"
+  },
+  "IM": {
+    "zh-CN": "马恩岛",
+    "zh-TW": "曼島",
+    "en-US": "Isle of Man"
+  },
+  "IN": {
+    "zh-CN": "印度",
+    "zh-TW": "印度",
+    "en-US": "India"
+  },
+  "IO": {
+    "zh-CN": "英属印度洋领地",
+    "zh-TW": "英屬印度洋領地",
+    "en-US": "British Indian Ocean Territory"
+  },
+  "IQ": {
+    "zh-CN": "伊拉克",
+    "zh-TW": "伊拉克",
+    "en-US": "Iraq"
+  },
+  "IR": {
+    "zh-CN": "伊朗",
+    "zh-TW": "伊朗",
+    "en-US": "Iran"
+  },
+  "IS": {
+    "zh-CN": "冰岛",
+    "zh-TW": "冰島",
+    "en-US": "Iceland"
+  },
+  "IT": {
+    "zh-CN": "意大利",
+    "zh-TW": "義大利",
+    "en-US": "Italy"
+  },
+  "JE": {
+    "zh-CN": "泽西岛",
+    "zh-TW": "澤西島",
+    "en-US": "Jersey"
+  },
+  "JM": {
+    "zh-CN": "牙买加",
+    "zh-TW": "牙買加",
+    "en-US": "Jamaica"
+  },
+  "JO": {
+    "zh-CN": "约旦",
+    "zh-TW": "約旦",
+    "en-US": "Jordan"
+  },
+  "JP": {
+    "zh-CN": "日本",
+    "zh-TW": "日本",
+    "en-US": "Japan"
+  },
+  "KE": {
+    "zh-CN": "肯尼亚",
+    "zh-TW": "肯亞",
+    "en-US": "Kenya"
+  },
+  "KG": {
+    "zh-CN": "吉尔吉斯斯坦",
+    "zh-TW": "吉爾吉斯",
+    "en-US": "Kyrgyzstan"
+  },
+  "KH": {
+    "zh-CN": "柬埔寨",
+    "zh-TW": "柬埔寨",
+    "en-US": "Cambodia"
+  },
+  "KI": {
+    "zh-CN": "基里巴斯",
+    "zh-TW": "吉里巴斯",
+    "en-US": "Kiribati"
+  },
+  "KM": {
+    "zh-CN": "科摩罗",
+    "zh-TW": "葛摩",
+    "en-US": "Comoros"
+  },
+  "KN": {
+    "zh-CN": "圣基茨和尼维斯",
+    "zh-TW": "聖克里斯多福及尼維斯",
+    "en-US": "St. Kitts & Nevis"
+  },
+  "KP": {
+    "zh-CN": "朝鲜",
+    "zh-TW": "北韓",
+    "en-US": "North Korea"
+  },
+  "KR": {
+    "zh-CN": "韩国",
+    "zh-TW": "韓國",
+    "en-US": "South Korea"
+  },
+  "KW": {
+    "zh-CN": "科威特",
+    "zh-TW": "科威特",
+    "en-US": "Kuwait"
+  },
+  "KY": {
+    "zh-CN": "开曼群岛",
+    "zh-TW": "開曼群島",
+    "en-US": "Cayman Islands"
+  },
+  "KZ": {
+    "zh-CN": "哈萨克斯坦",
+    "zh-TW": "哈薩克",
+    "en-US": "Kazakhstan"
+  },
+  "LA": {
+    "zh-CN": "老挝",
+    "zh-TW": "寮國",
+    "en-US": "Laos"
+  },
+  "LB": {
+    "zh-CN": "黎巴嫩",
+    "zh-TW": "黎巴嫩",
+    "en-US": "Lebanon"
+  },
+  "LC": {
+    "zh-CN": "圣卢西亚",
+    "zh-TW": "聖露西亞",
+    "en-US": "St. Lucia"
+  },
+  "LI": {
+    "zh-CN": "列支敦士登",
+    "zh-TW": "列支敦斯登",
+    "en-US": "Liechtenstein"
+  },
+  "LK": {
+    "zh-CN": "斯里兰卡",
+    "zh-TW": "斯里蘭卡",
+    "en-US": "Sri Lanka"
+  },
+  "LR": {
+    "zh-CN": "利比里亚",
+    "zh-TW": "賴比瑞亞",
+    "en-US": "Liberia"
+  },
+  "LS": {
+    "zh-CN": "莱索托",
+    "zh-TW": "賴索托",
+    "en-US": "Lesotho"
+  },
+  "LT": {
+    "zh-CN": "立陶宛",
+    "zh-TW": "立陶宛",
+    "en-US": "Lithuania"
+  },
+  "LU": {
+    "zh-CN": "卢森堡",
+    "zh-TW": "盧森堡",
+    "en-US": "Luxembourg"
+  },
+  "LV": {
+    "zh-CN": "拉脱维亚",
+    "zh-TW": "拉脫維亞",
+    "en-US": "Latvia"
+  },
+  "LY": {
+    "zh-CN": "利比亚",
+    "zh-TW": "利比亞",
+    "en-US": "Libya"
+  },
+  "MA": {
+    "zh-CN": "摩洛哥",
+    "zh-TW": "摩洛哥",
+    "en-US": "Morocco"
+  },
+  "MC": {
+    "zh-CN": "摩纳哥",
+    "zh-TW": "摩納哥",
+    "en-US": "Monaco"
+  },
+  "MD": {
+    "zh-CN": "摩尔多瓦",
+    "zh-TW": "摩爾多瓦",
+    "en-US": "Moldova"
+  },
+  "ME": {
+    "zh-CN": "黑山",
+    "zh-TW": "蒙特內哥羅",
+    "en-US": "Montenegro"
+  },
+  "MF": {
+    "zh-CN": "法属圣马丁",
+    "zh-TW": "法屬聖馬丁",
+    "en-US": "St. Martin"
+  },
+  "MG": {
+    "zh-CN": "马达加斯加",
+    "zh-TW": "馬達加斯加",
+    "en-US": "Madagascar"
+  },
+  "MH": {
+    "zh-CN": "马绍尔群岛",
+    "zh-TW": "馬紹爾群島",
+    "en-US": "Marshall Islands"
+  },
+  "MK": {
+    "zh-CN": "北马其顿",
+    "zh-TW": "北馬其頓",
+    "en-US": "North Macedonia"
+  },
+  "ML": {
+    "zh-CN": "马里",
+    "zh-TW": "馬利",
+    "en-US": "Mali"
+  },
+  "MM": {
+    "zh-CN": "缅甸",
+    "zh-TW": "緬甸",
+    "en-US": "Myanmar (Burma)"
+  },
+  "MN": {
+    "zh-CN": "蒙古",
+    "zh-TW": "蒙古",
+    "en-US": "Mongolia"
+  },
+  "MO": {
+    "zh-CN": "中国澳门",
+    "zh-TW": "中國澳門",
+    "en-US": "Macao"
+  },
+  "MP": {
+    "zh-CN": "北马里亚纳群岛",
+    "zh-TW": "北馬利安納群島",
+    "en-US": "Northern Mariana Islands"
+  },
+  "MQ": {
+    "zh-CN": "马提尼克",
+    "zh-TW": "馬丁尼克",
+    "en-US": "Martinique"
+  },
+  "MR": {
+    "zh-CN": "毛里塔尼亚",
+    "zh-TW": "茅利塔尼亞",
+    "en-US": "Mauritania"
+  },
+  "MS": {
+    "zh-CN": "蒙特塞拉特",
+    "zh-TW": "蒙哲臘",
+    "en-US": "Montserrat"
+  },
+  "MT": {
+    "zh-CN": "马耳他",
+    "zh-TW": "馬爾他",
+    "en-US": "Malta"
+  },
+  "MU": {
+    "zh-CN": "毛里求斯",
+    "zh-TW": "模里西斯",
+    "en-US": "Mauritius"
+  },
+  "MV": {
+    "zh-CN": "马尔代夫",
+    "zh-TW": "馬爾地夫",
+    "en-US": "Maldives"
+  },
+  "MW": {
+    "zh-CN": "马拉维",
+    "zh-TW": "馬拉威",
+    "en-US": "Malawi"
+  },
+  "MX": {
+    "zh-CN": "墨西哥",
+    "zh-TW": "墨西哥",
+    "en-US": "Mexico"
+  },
+  "MY": {
+    "zh-CN": "马来西亚",
+    "zh-TW": "馬來西亞",
+    "en-US": "Malaysia"
+  },
+  "MZ": {
+    "zh-CN": "莫桑比克",
+    "zh-TW": "莫三比克",
+    "en-US": "Mozambique"
+  },
+  "NA": {
+    "zh-CN": "纳米比亚",
+    "zh-TW": "納米比亞",
+    "en-US": "Namibia"
+  },
+  "NC": {
+    "zh-CN": "新喀里多尼亚",
+    "zh-TW": "新喀里多尼亞",
+    "en-US": "New Caledonia"
+  },
+  "NE": {
+    "zh-CN": "尼日尔",
+    "zh-TW": "尼日",
+    "en-US": "Niger"
+  },
+  "NF": {
+    "zh-CN": "诺福克岛",
+    "zh-TW": "諾福克島",
+    "en-US": "Norfolk Island"
+  },
+  "NG": {
+    "zh-CN": "尼日利亚",
+    "zh-TW": "奈及利亞",
+    "en-US": "Nigeria"
+  },
+  "NH": {
+    "zh-CN": "瓦努阿图",
+    "zh-TW": "萬那杜",
+    "en-US": "Vanuatu"
+  },
+  "NI": {
+    "zh-CN": "尼加拉瓜",
+    "zh-TW": "尼加拉瓜",
+    "en-US": "Nicaragua"
+  },
+  "NL": {
+    "zh-CN": "荷兰",
+    "zh-TW": "荷蘭",
+    "en-US": "Netherlands"
+  },
+  "NO": {
+    "zh-CN": "挪威",
+    "zh-TW": "挪威",
+    "en-US": "Norway"
+  },
+  "NP": {
+    "zh-CN": "尼泊尔",
+    "zh-TW": "尼泊爾",
+    "en-US": "Nepal"
+  },
+  "NR": {
+    "zh-CN": "瑙鲁",
+    "zh-TW": "諾魯",
+    "en-US": "Nauru"
+  },
+  "NU": {
+    "zh-CN": "纽埃",
+    "zh-TW": "紐埃島",
+    "en-US": "Niue"
+  },
+  "NZ": {
+    "zh-CN": "新西兰",
+    "zh-TW": "紐西蘭",
+    "en-US": "New Zealand"
+  },
+  "OM": {
+    "zh-CN": "阿曼",
+    "zh-TW": "阿曼",
+    "en-US": "Oman"
+  },
+  "PA": {
+    "zh-CN": "巴拿马",
+    "zh-TW": "巴拿馬",
+    "en-US": "Panama"
+  },
+  "PE": {
+    "zh-CN": "秘鲁",
+    "zh-TW": "秘魯",
+    "en-US": "Peru"
+  },
+  "PF": {
+    "zh-CN": "法属波利尼西亚",
+    "zh-TW": "法屬玻里尼西亞",
+    "en-US": "French Polynesia"
+  },
+  "PG": {
+    "zh-CN": "巴布亚新几内亚",
+    "zh-TW": "巴布亞紐幾內亞",
+    "en-US": "Papua New Guinea"
+  },
+  "PH": {
+    "zh-CN": "菲律宾",
+    "zh-TW": "菲律賓",
+    "en-US": "Philippines"
+  },
+  "PK": {
+    "zh-CN": "巴基斯坦",
+    "zh-TW": "巴基斯坦",
+    "en-US": "Pakistan"
+  },
+  "PL": {
+    "zh-CN": "波兰",
+    "zh-TW": "波蘭",
+    "en-US": "Poland"
+  },
+  "PM": {
+    "zh-CN": "圣皮埃尔和密克隆群岛",
+    "zh-TW": "聖皮埃與密克隆群島",
+    "en-US": "St. Pierre & Miquelon"
+  },
+  "PN": {
+    "zh-CN": "皮特凯恩群岛",
+    "zh-TW": "皮特肯群島",
+    "en-US": "Pitcairn Islands"
+  },
+  "PR": {
+    "zh-CN": "波多黎各",
+    "zh-TW": "波多黎各",
+    "en-US": "Puerto Rico"
+  },
+  "PS": {
+    "zh-CN": "巴勒斯坦",
+    "zh-TW": "巴勒斯坦",
+    "en-US": "Palestinian Territories"
+  },
+  "PT": {
+    "zh-CN": "葡萄牙",
+    "zh-TW": "葡萄牙",
+    "en-US": "Portugal"
+  },
+  "PW": {
+    "zh-CN": "帕劳",
+    "zh-TW": "帛琉",
+    "en-US": "Palau"
+  },
+  "PY": {
+    "zh-CN": "巴拉圭",
+    "zh-TW": "巴拉圭",
+    "en-US": "Paraguay"
+  },
+  "QA": {
+    "zh-CN": "卡塔尔",
+    "zh-TW": "卡達",
+    "en-US": "Qatar"
+  },
+  "RE": {
+    "zh-CN": "留尼汪",
+    "zh-TW": "留尼旺",
+    "en-US": "Réunion"
+  },
+  "RH": {
+    "zh-CN": "津巴布韦",
+    "zh-TW": "辛巴威",
+    "en-US": "Zimbabwe"
+  },
+  "RO": {
+    "zh-CN": "罗马尼亚",
+    "zh-TW": "羅馬尼亞",
+    "en-US": "Romania"
+  },
+  "RS": {
+    "zh-CN": "塞尔维亚",
+    "zh-TW": "塞爾維亞",
+    "en-US": "Serbia"
+  },
+  "RU": {
+    "zh-CN": "俄罗斯",
+    "zh-TW": "俄羅斯",
+    "en-US": "Russia"
+  },
+  "RW": {
+    "zh-CN": "卢旺达",
+    "zh-TW": "盧安達",
+    "en-US": "Rwanda"
+  },
+  "SA": {
+    "zh-CN": "沙特阿拉伯",
+    "zh-TW": "沙烏地阿拉伯",
+    "en-US": "Saudi Arabia"
+  },
+  "SB": {
+    "zh-CN": "所罗门群岛",
+    "zh-TW": "索羅門群島",
+    "en-US": "Solomon Islands"
+  },
+  "SC": {
+    "zh-CN": "塞舌尔",
+    "zh-TW": "塞席爾",
+    "en-US": "Seychelles"
+  },
+  "SD": {
+    "zh-CN": "苏丹",
+    "zh-TW": "蘇丹",
+    "en-US": "Sudan"
+  },
+  "SE": {
+    "zh-CN": "瑞典",
+    "zh-TW": "瑞典",
+    "en-US": "Sweden"
+  },
+  "SG": {
+    "zh-CN": "新加坡",
+    "zh-TW": "新加坡",
+    "en-US": "Singapore"
+  },
+  "SH": {
+    "zh-CN": "圣赫勒拿",
+    "zh-TW": "聖赫勒拿島",
+    "en-US": "St. Helena"
+  },
+  "SI": {
+    "zh-CN": "斯洛文尼亚",
+    "zh-TW": "斯洛維尼亞",
+    "en-US": "Slovenia"
+  },
+  "SJ": {
+    "zh-CN": "斯瓦尔巴和扬马延",
+    "zh-TW": "挪威屬斯瓦巴及尖棉",
+    "en-US": "Svalbard & Jan Mayen"
+  },
+  "SK": {
+    "zh-CN": "斯洛伐克",
+    "zh-TW": "斯洛伐克",
+    "en-US": "Slovakia"
+  },
+  "SL": {
+    "zh-CN": "塞拉利昂",
+    "zh-TW": "獅子山",
+    "en-US": "Sierra Leone"
+  },
+  "SM": {
+    "zh-CN": "圣马力诺",
+    "zh-TW": "聖馬利諾",
+    "en-US": "San Marino"
+  },
+  "SN": {
+    "zh-CN": "塞内加尔",
+    "zh-TW": "塞內加爾",
+    "en-US": "Senegal"
+  },
+  "SO": {
+    "zh-CN": "索马里",
+    "zh-TW": "索馬利亞",
+    "en-US": "Somalia"
+  },
+  "SR": {
+    "zh-CN": "苏里南",
+    "zh-TW": "蘇利南",
+    "en-US": "Suriname"
+  },
+  "SS": {
+    "zh-CN": "南苏丹",
+    "zh-TW": "南蘇丹",
+    "en-US": "South Sudan"
+  },
+  "ST": {
+    "zh-CN": "圣多美和普林西比",
+    "zh-TW": "聖多美普林西比",
+    "en-US": "São Tomé & Príncipe"
+  },
+  "SV": {
+    "zh-CN": "萨尔瓦多",
+    "zh-TW": "薩爾瓦多",
+    "en-US": "El Salvador"
+  },
+  "SX": {
+    "zh-CN": "荷属圣马丁",
+    "zh-TW": "荷屬聖馬丁",
+    "en-US": "Sint Maarten"
+  },
+  "SY": {
+    "zh-CN": "叙利亚",
+    "zh-TW": "敘利亞",
+    "en-US": "Syria"
+  },
+  "SZ": {
+    "zh-CN": "斯威士兰",
+    "zh-TW": "史瓦帝尼",
+    "en-US": "Eswatini"
+  },
+  "TC": {
+    "zh-CN": "特克斯和凯科斯群岛",
+    "zh-TW": "土克斯及開科斯群島",
+    "en-US": "Turks & Caicos Islands"
+  },
+  "TD": {
+    "zh-CN": "乍得",
+    "zh-TW": "查德",
+    "en-US": "Chad"
+  },
+  "TF": {
+    "zh-CN": "法属南部领地",
+    "zh-TW": "法屬南部屬地",
+    "en-US": "French Southern Territories"
+  },
+  "TG": {
+    "zh-CN": "多哥",
+    "zh-TW": "多哥",
+    "en-US": "Togo"
+  },
+  "TH": {
+    "zh-CN": "泰国",
+    "zh-TW": "泰國",
+    "en-US": "Thailand"
+  },
+  "TJ": {
+    "zh-CN": "塔吉克斯坦",
+    "zh-TW": "塔吉克",
+    "en-US": "Tajikistan"
+  },
+  "TK": {
+    "zh-CN": "托克劳",
+    "zh-TW": "托克勞群島",
+    "en-US": "Tokelau"
+  },
+  "TL": {
+    "zh-CN": "东帝汶",
+    "zh-TW": "東帝汶",
+    "en-US": "Timor-Leste"
+  },
+  "TM": {
+    "zh-CN": "土库曼斯坦",
+    "zh-TW": "土庫曼",
+    "en-US": "Turkmenistan"
+  },
+  "TN": {
+    "zh-CN": "突尼斯",
+    "zh-TW": "突尼西亞",
+    "en-US": "Tunisia"
+  },
+  "TO": {
+    "zh-CN": "汤加",
+    "zh-TW": "東加",
+    "en-US": "Tonga"
+  },
+  "TR": {
+    "zh-CN": "土耳其",
+    "zh-TW": "土耳其",
+    "en-US": "Turkey"
+  },
+  "TT": {
+    "zh-CN": "特立尼达和多巴哥",
+    "zh-TW": "千里達及托巴哥",
+    "en-US": "Trinidad & Tobago"
+  },
+  "TV": {
+    "zh-CN": "图瓦卢",
+    "zh-TW": "吐瓦魯",
+    "en-US": "Tuvalu"
+  },
+  "TW": {
+    "zh-CN": "中国台湾",
+    "zh-TW": "中國台灣",
+    "en-US": "Taiwan"
+  },
+  "TZ": {
+    "zh-CN": "坦桑尼亚",
+    "zh-TW": "坦尚尼亞",
+    "en-US": "Tanzania"
+  },
+  "UA": {
+    "zh-CN": "乌克兰",
+    "zh-TW": "烏克蘭",
+    "en-US": "Ukraine"
+  },
+  "UG": {
+    "zh-CN": "乌干达",
+    "zh-TW": "烏干達",
+    "en-US": "Uganda"
+  },
+  "UM": {
+    "zh-CN": "美国本土外小岛屿",
+    "zh-TW": "美國本土外小島嶼",
+    "en-US": "U.S. Outlying Islands"
+  },
+  "US": {
+    "zh-CN": "美国",
+    "zh-TW": "美國",
+    "en-US": "United States"
+  },
+  "UY": {
+    "zh-CN": "乌拉圭",
+    "zh-TW": "烏拉圭",
+    "en-US": "Uruguay"
+  },
+  "UZ": {
+    "zh-CN": "乌兹别克斯坦",
+    "zh-TW": "烏茲別克",
+    "en-US": "Uzbekistan"
+  },
+  "VA": {
+    "zh-CN": "梵蒂冈",
+    "zh-TW": "梵蒂岡",
+    "en-US": "Vatican City"
+  },
+  "VC": {
+    "zh-CN": "圣文森特和格林纳丁斯",
+    "zh-TW": "聖文森及格瑞那丁",
+    "en-US": "St. Vincent & Grenadines"
+  },
+  "VD": {
+    "zh-CN": "越南",
+    "zh-TW": "越南",
+    "en-US": "Vietnam"
+  },
+  "VE": {
+    "zh-CN": "委内瑞拉",
+    "zh-TW": "委內瑞拉",
+    "en-US": "Venezuela"
+  },
+  "VG": {
+    "zh-CN": "英属维尔京群岛",
+    "zh-TW": "英屬維京群島",
+    "en-US": "British Virgin Islands"
+  },
+  "VI": {
+    "zh-CN": "美属维尔京群岛",
+    "zh-TW": "美屬維京群島",
+    "en-US": "U.S. Virgin Islands"
+  },
+  "VN": {
+    "zh-CN": "越南",
+    "zh-TW": "越南",
+    "en-US": "Vietnam"
+  },
+  "VU": {
+    "zh-CN": "瓦努阿图",
+    "zh-TW": "萬那杜",
+    "en-US": "Vanuatu"
+  },
+  "WF": {
+    "zh-CN": "瓦利斯和富图纳",
+    "zh-TW": "瓦利斯群島和富圖那群島",
+    "en-US": "Wallis & Futuna"
+  },
+  "WS": {
+    "zh-CN": "萨摩亚",
+    "zh-TW": "薩摩亞",
+    "en-US": "Samoa"
+  },
+  "XK": {
+    "zh-CN": "科索沃",
+    "zh-TW": "科索沃",
+    "en-US": "Kosovo"
+  },
+  "YE": {
+    "zh-CN": "也门",
+    "zh-TW": "葉門",
+    "en-US": "Yemen"
+  },
+  "YT": {
+    "zh-CN": "马约特",
+    "zh-TW": "馬約特島",
+    "en-US": "Mayotte"
+  },
+  "ZA": {
+    "zh-CN": "南非",
+    "zh-TW": "南非",
+    "en-US": "South Africa"
+  },
+  "ZM": {
+    "zh-CN": "赞比亚",
+    "zh-TW": "尚比亞",
+    "en-US": "Zambia"
+  },
+  "ZW": {
+    "zh-CN": "津巴布韦",
+    "zh-TW": "辛巴威",
+    "en-US": "Zimbabwe"
+  }
+}

@@ -478,7 +478,7 @@ watch(
                             <span v-if="inst.admin_note">{{ inst.admin_note }}</span>
                           </div>
                         </TableCell>
-                        <TableCell class="px-3 py-2">{{ formatStaticIPRegion(inst, { locale }) }}</TableCell>
+                        <TableCell class="px-3 py-2">{{ formatStaticIPRegion(inst, { locale, randomCityLabel: t('staticIpSupply.common.randomCity') }) }}</TableCell>
                         <TableCell class="px-3 py-2 font-mono text-muted-foreground">{{ formatDate(inst.expire_at) || '-' }}</TableCell>
                       </TableRow>
                     </TableBody>

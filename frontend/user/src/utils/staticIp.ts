@@ -14,6 +14,7 @@ import type {
     PublicStaticIPSKUOption,
     StaticIPBandwidthChangeReceipt,
 } from '../api/staticIp'
+import { resolveCityDisplayName, resolveCountryDisplayName } from './sku.ts'
 
 export type ProxyFormat = 'colon' | 'http' | 'socks5'
 
@@ -1032,16 +1033,19 @@ export function getSupportedOperations(
     return CAPABILITY_ORDER.filter((key) => capabilities[key] === true)
 }
 
-export function formatStaticIPRegion(item: {
-    country_name?: string | null
-    country_code?: string | null
-    city_name?: string | null
-    city_code?: string | null
-    area_name?: string | null
-    area_code?: string | null
-}): string {
-    const country = cleanStr(item.country_name) || cleanStr(item.country_code)
-    const city = cleanStr(item.city_name) || cleanStr(item.city_code)
+export function formatStaticIPRegion(
+    item: {
+        country_name?: string | null
+        country_code?: string | null
+        city_name?: string | null
+        city_code?: string | null
+        area_name?: string | null
+        area_code?: string | null
+    },
+    locale: string,
+): string {
+    const country = resolveCountryDisplayName(item.country_code, item.country_name, locale)
+    const city = resolveCityDisplayName(item.city_code, item.city_name, locale)
     const parts: string[] = []
     if (country) parts.push(country)
     if (city && city.toLowerCase() !== country.toLowerCase()) parts.push(city)
@@ -1249,6 +1253,7 @@ export function formatStaticIPsCSV(
     items: ReadonlyArray<StaticIPExportableItem>,
     formatMode: ProxyCopyFormatMode = 'auto',
     headers?: Partial<StaticIPCSVHeaders>,
+    locale = 'en-US',
 ): string {
     const resolvedHeaders: StaticIPCSVHeaders = {
         ...DEFAULT_STATIC_IP_CSV_HEADERS,
@@ -1276,7 +1281,7 @@ export function formatStaticIPsCSV(
             const format = resolveInstanceProxyFormat(formatMode, item.protocol)
             const proxyUri = formatProxyString(item, format)
             if (!proxyUri) continue
-            const region = formatStaticIPRegion(item)
+            const region = formatStaticIPRegion(item, locale)
             const location = region === '-' ? '' : region
             const instanceId = cleanStr(item.external_instance_id) || cleanStr(item.id) || cleanStr(item.instance_id)
             const host = cleanStr(item.host) || cleanStr(item.exit_ip)
@@ -1489,6 +1494,7 @@ function buildPythonRequestsSnippet(proxyUrl: string): string {
 
 export function buildProxyClientGuideSnippets(
     item: StaticIPExportableItem | null | undefined,
+    locale = 'en-US',
 ): ProxyClientGuideSnippets | null {
     if (!hasStaticIPCredentials(item) || !item) return null
 
@@ -1507,7 +1513,7 @@ export function buildProxyClientGuideSnippets(
     const fingerprintProxyType = detected === 'mixed' || hasBothHttpAndSocks ? 'SOCKS5 / HTTP' : protocolLabel
     const port = resolvePortForFormat(item, protocol)
 
-    const region = formatStaticIPRegion(item)
+    const region = formatStaticIPRegion(item, locale)
     const rawNodeName = cleanStr(item.user_note) || (region !== '-' ? region : '') || exitIp || host
     const nodeName = rawNodeName.replace(/[\r\n]+/g, ' ').trim() || host
 
