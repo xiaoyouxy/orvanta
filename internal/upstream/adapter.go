@@ -337,6 +337,8 @@ func NewAdapter(conn *siteconnectiondomain.Connection, uploadsDir string) (Adapt
 		return NewDujiaoNextAdapter(conn, uploadsDir), nil
 	case constants.ConnectionProtocolIPDeep:
 		return NewIPDeepAdapter(conn), nil
+	case constants.ConnectionProtocolProxyCheap:
+		return NewProxyCheapAdapter(conn), nil
 	default:
 		return nil, fmt.Errorf("unsupported protocol: %s", conn.Protocol)
 	}
