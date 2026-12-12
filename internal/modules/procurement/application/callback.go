@@ -344,10 +344,14 @@ func (s *Service) HandleUpstreamCallback(procurementOrderID uint, upstreamStatus
 		}
 		var localOrder *procurementdomain.LocalOrder
 		if s.orderRepo != nil && procOrder.LocalOrderID > 0 {
-			localOrder, _ = s.orderRepo.GetByID(procOrder.LocalOrderID)
+			var orderErr error
+			localOrder, orderErr = s.orderRepo.GetByID(procOrder.LocalOrderID)
+			if orderErr != nil {
+				return fmt.Errorf("load local order (provision_failed): %w", orderErr)
+			}
 		}
 		targetStatus := constants.ProcurementStatusRejected
-		if localOrder != nil && localOrder.UserID > 0 {
+		if localOrder != nil && localOrder.UserID > 0 && s.OrderRefund != nil {
 			targetStatus = constants.ProcurementStatusFailedDefinitive
 		}
 		updated, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, targetStatus, updates)
