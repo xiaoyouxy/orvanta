@@ -3,12 +3,14 @@ import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminAuthStore } from '@/stores/auth'
-import { AlertTriangle } from 'lucide-vue-next'
+import { AlertTriangle, ChevronDown } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type {
   AdminSiteConnection,
   AdminSiteConnectionPingResult,
   AdminStaticIPPricingConfig,
+  ProxyCheapLocationGranularity,
+  ProxyCheapSyncConfig,
 } from '@/api/types'
 import IdCell from '@/components/IdCell.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -22,13 +24,21 @@ import { Switch } from '@/components/ui/switch'
 import { getLocalizedText } from '@/utils/format'
 import {
   CONNECTION_PROTOCOLS,
-  IPDEEP_BILLING_CURRENCY,
-  IPDEEP_DEFAULT_BASE_URL,
-  isIpdeepProtocol,
+  PROXY_CHEAP_PERIOD_OPTIONS,
+  PROXY_CHEAP_SERVICE_OPTIONS,
+  extractPreservedExtraConfig,
+  formatProxyCheapServiceKey,
+  getConnectionProtocolMeta,
+  isProxyCheapProtocol,
   isStaticProxyProtocol,
+  mergeConnectionExtraConfig,
   parseLowBalanceThreshold,
+  parseProxyCheapSyncConfig,
   resolveConnectionBalance,
+  resolveProtocolBaseUrlOnSwitch,
   supportsCategoryMarkups,
+  toProxyCheapSyncFormDraft,
+  validateAndSerializeProxyCheapSyncConfig,
   validateConnectionExchangeRate,
   type ConnectionBalanceDisplay,
 } from '@/utils/staticIp'
@@ -107,27 +117,49 @@ const pricingForm = reactive({
   duration_multipliers: [] as DurationMultiplierRow[],
 })
 const pricingErrors = reactive<Record<string, string>>({})
+const proxyCheapSectionOpen = ref(true)
+const proxyCheapForm = reactive({
+  serviceKeys: ['static-residential-ipv4:standard'] as string[],
+  countriesText: '',
+  location_granularity: 'country' as ProxyCheapLocationGranularity,
+  cityCountriesText: '',
+  periods_months: [1, 2, 3] as number[],
+  coupon_code: '',
+})
+const proxyCheapErrors = reactive<Record<string, string>>({})
 const modalFormRef = ref<HTMLFormElement | null>(null)
 let preservedExtraConfig: Record<string, unknown> = {}
 let minProfitPer30dTouched = false
 
 const reapplyingId = ref<number | null>(null)
-const isIpdeep = computed(() => isIpdeepProtocol(form.protocol))
+const protocolMeta = computed(() => getConnectionProtocolMeta(form.protocol))
+const isUsdBilled = computed(() => protocolMeta.value?.billingCurrency === 'USD')
+const hidesCallbackUrl = computed(() => protocolMeta.value?.hidesCallbackUrl ?? false)
+const hidesAutoSyncPrice = computed(() => protocolMeta.value?.hidesAutoSyncPrice ?? false)
+const isProxyCheap = computed(() => isProxyCheapProtocol(form.protocol))
 const showCategoryMarkups = computed(() => supportsCategoryMarkups(form.protocol))
 const showStaticIpPricing = computed(() => isStaticProxyProtocol(form.protocol))
-const showIpdeepExchangeRateCallout = computed(
-  () => isIpdeep.value && siteCurrency.value !== IPDEEP_BILLING_CURRENCY,
+const showUsdExchangeRateCallout = computed(
+  () => isUsdBilled.value && siteCurrency.value !== protocolMeta.value?.billingCurrency,
 )
 const showZeroMarkupWarning = computed(() => {
-  if (!isIpdeep.value) return false
+  if (!isUsdBilled.value) return false
   const minProfit = parseStrictDecimal(pricingForm.min_profit_per_30d)
   if (minProfit !== null && minProfit > 0) return false
   if (form.price_markup_percent === '' || form.price_markup_percent === null) return true
   const n = Number(form.price_markup_percent)
   return !Number.isFinite(n) || n <= 0
 })
-const lowBalanceCurrencyLabel = computed(() =>
-  isIpdeep.value ? IPDEEP_BILLING_CURRENCY : siteCurrency.value,
+const lowBalanceCurrencyLabel = computed(
+  () => protocolMeta.value?.billingCurrency || siteCurrency.value,
+)
+const proxyCheapSummaryText = computed(() =>
+  t('siteConnections.proxyCheap.summary', {
+    services: proxyCheapForm.serviceKeys.length,
+    periods: proxyCheapForm.periods_months.length > 0
+      ? [...proxyCheapForm.periods_months].sort((a, b) => a - b).join('/')
+      : '-',
+  }),
 )
 
 const clearPricingErrors = () => {
@@ -136,16 +168,81 @@ const clearPricingErrors = () => {
   }
 }
 
-const resetStaticIpPricing = (extraConfig?: Record<string, unknown> | null) => {
-  const base: Record<string, unknown> = {}
-  if (extraConfig && typeof extraConfig === 'object' && !Array.isArray(extraConfig)) {
-    for (const [key, value] of Object.entries(extraConfig)) {
-      if (key !== 'static_ip_pricing') {
-        base[key] = value
-      }
-    }
+const clearProxyCheapErrors = () => {
+  for (const key of Object.keys(proxyCheapErrors)) {
+    proxyCheapErrors[key] = ''
   }
-  preservedExtraConfig = base
+}
+
+const toggleProxyCheapService = (serviceKey: string) => {
+  const idx = proxyCheapForm.serviceKeys.indexOf(serviceKey)
+  if (idx >= 0) {
+    proxyCheapForm.serviceKeys.splice(idx, 1)
+  } else {
+    proxyCheapForm.serviceKeys.push(serviceKey)
+  }
+  proxyCheapErrors.services = ''
+}
+
+const toggleProxyCheapPeriod = (months: number) => {
+  const idx = proxyCheapForm.periods_months.indexOf(months)
+  if (idx >= 0) {
+    proxyCheapForm.periods_months.splice(idx, 1)
+  } else {
+    proxyCheapForm.periods_months.push(months)
+    proxyCheapForm.periods_months.sort((a, b) => a - b)
+  }
+  proxyCheapErrors.periods_months = ''
+}
+
+const validateAndBuildProxyCheapConfig = (): {
+  valid: boolean
+  config?: ProxyCheapSyncConfig
+} => {
+  clearProxyCheapErrors()
+  if (!isProxyCheap.value) {
+    return { valid: true }
+  }
+  const result = validateAndSerializeProxyCheapSyncConfig({
+    serviceKeys: proxyCheapForm.serviceKeys,
+    countriesText: proxyCheapForm.countriesText,
+    location_granularity: proxyCheapForm.location_granularity,
+    cityCountriesText: proxyCheapForm.cityCountriesText,
+    periods_months: proxyCheapForm.periods_months,
+    coupon_code: proxyCheapForm.coupon_code,
+  })
+  if (result.errors.services) {
+    proxyCheapErrors.services = t('siteConnections.proxyCheap.servicesRequired')
+  }
+  if (result.errors.countries) {
+    proxyCheapErrors.countries = t('siteConnections.proxyCheap.countriesInvalid')
+  }
+  if (result.errors.city_countries === 'required') {
+    proxyCheapErrors.city_countries = t('siteConnections.proxyCheap.cityCountriesRequired')
+  } else if (result.errors.city_countries === 'invalid_codes') {
+    proxyCheapErrors.city_countries = t('siteConnections.proxyCheap.cityCountriesInvalid')
+  }
+  if (result.errors.periods_months) {
+    proxyCheapErrors.periods_months = t('siteConnections.proxyCheap.periodsRequired')
+  }
+  if (result.errors.coupon_code) {
+    proxyCheapErrors.coupon_code = t('siteConnections.proxyCheap.couponCodeTooLong')
+  }
+  return { valid: result.valid, config: result.config }
+}
+
+const resetStaticIpPricing = (extraConfig?: Record<string, unknown> | null) => {
+  preservedExtraConfig = extractPreservedExtraConfig(extraConfig, ['static_ip_pricing', 'proxy_cheap'])
+
+  const parsedProxyCheap = toProxyCheapSyncFormDraft(parseProxyCheapSyncConfig(extraConfig))
+  proxyCheapForm.serviceKeys = parsedProxyCheap.serviceKeys
+  proxyCheapForm.countriesText = parsedProxyCheap.countriesText
+  proxyCheapForm.location_granularity = parsedProxyCheap.location_granularity
+  proxyCheapForm.cityCountriesText = parsedProxyCheap.cityCountriesText
+  proxyCheapForm.periods_months = parsedProxyCheap.periods_months
+  proxyCheapForm.coupon_code = parsedProxyCheap.coupon_code
+  proxyCheapSectionOpen.value = true
+  clearProxyCheapErrors()
 
   const rawPricing =
     extraConfig && typeof extraConfig === 'object' && !Array.isArray(extraConfig)
@@ -495,24 +592,29 @@ const fetchSiteCurrency = async () => {
 }
 
 const handleProtocolChange = (nextProtocol: string) => {
+  if (isEditing.value) return
+  const prevBaseUrl = form.base_url
   form.protocol = nextProtocol
-  if (isStaticProxyProtocol(nextProtocol) && !isEditing.value) {
+  const nextBaseUrl = resolveProtocolBaseUrlOnSwitch(prevBaseUrl, nextProtocol)
+  if (nextBaseUrl !== prevBaseUrl) {
+    form.base_url = nextBaseUrl
+    errors.base_url = ''
+  }
+  if (isStaticProxyProtocol(nextProtocol)) {
     if (!minProfitPer30dTouched && pricingForm.min_profit_per_30d.trim() === '') {
       pricingForm.min_profit_per_30d = DEFAULT_NEW_STATIC_PROXY_MIN_PROFIT_30D
     }
   }
-  if (isIpdeepProtocol(nextProtocol)) {
-    if (!isEditing.value) {
-      if (!form.base_url.trim()) {
-        form.base_url = IPDEEP_DEFAULT_BASE_URL
-        errors.base_url = ''
-      }
-      if (siteCurrency.value !== IPDEEP_BILLING_CURRENCY && Number(form.exchange_rate) === 1) {
-        form.exchange_rate = ''
-      }
+  const nextMeta = getConnectionProtocolMeta(nextProtocol)
+  if (nextMeta?.billingCurrency === 'USD') {
+    if (siteCurrency.value !== nextMeta.billingCurrency && Number(form.exchange_rate) === 1) {
+      form.exchange_rate = ''
     }
   } else {
     errors.exchange_rate = ''
+  }
+  if (!isProxyCheapProtocol(nextProtocol)) {
+    clearProxyCheapErrors()
   }
 }
 
@@ -648,36 +750,40 @@ const closeModal = () => {
   showModal.value = false
   clearErrors()
   clearPricingErrors()
+  clearProxyCheapErrors()
 }
 
-const buildPayload = (staticIpPricing?: AdminStaticIPPricingConfig) => {
+const buildPayload = (
+  staticIpPricing?: AdminStaticIPPricingConfig,
+  proxyCheapConfig?: ProxyCheapSyncConfig,
+) => {
   const intervals = form.retry_intervals
     .split(',')
     .map((s: string) => Number(s.trim()))
     .filter((n: number) => !Number.isNaN(n) && n > 0)
-  const extraConfig: Record<string, unknown> = { ...preservedExtraConfig }
-  if (showStaticIpPricing.value && staticIpPricing && Object.keys(staticIpPricing).length > 0) {
-    extraConfig.static_ip_pricing = staticIpPricing
-  }
+  const extraConfig = mergeConnectionExtraConfig(preservedExtraConfig, {
+    staticIpPricing: showStaticIpPricing.value ? staticIpPricing : undefined,
+    proxyCheap: isProxyCheap.value ? proxyCheapConfig : undefined,
+  })
   const payload: Record<string, unknown> = {
     name: form.name,
     base_url: form.base_url,
     api_key: form.api_key,
     api_secret: form.api_secret,
     protocol: form.protocol,
-    callback_url: isIpdeep.value ? '' : form.callback_url,
+    callback_url: hidesCallbackUrl.value ? '' : form.callback_url,
     retry_max: Number(form.retry_max) || 3,
     retry_intervals: JSON.stringify(intervals),
     exchange_rate: Number(form.exchange_rate) || 1,
     price_markup_percent: Number(form.price_markup_percent) || 0,
     price_rounding_mode: form.price_rounding_mode,
-    auto_sync_price: isIpdeep.value ? false : form.auto_sync_price === 'true',
+    auto_sync_price: hidesAutoSyncPrice.value ? false : form.auto_sync_price === 'true',
     allow_new_purchase: Boolean(form.allow_new_purchase),
     allow_renew: Boolean(form.allow_renew),
     low_balance_threshold: parseLowBalanceThreshold(form.low_balance_threshold) ?? 0,
     category_markups: supportsCategoryMarkups(form.protocol) ? buildCategoryMarkups() : {},
   }
-  if (showStaticIpPricing.value || Object.keys(extraConfig).length > 0) {
+  if (showStaticIpPricing.value || isProxyCheap.value || Object.keys(extraConfig).length > 0) {
     payload.extra_config = extraConfig
   }
   return payload
@@ -715,14 +821,18 @@ const handleSubmit = async () => {
   if (isEditing.value ? !canEditConnection.value : !canCreateConnection.value) return
   const baseValid = validate({ ...form } as Record<string, unknown>)
   const pricingResult = validateAndBuildStaticIpPricing()
-  if (!baseValid || !pricingResult.valid) {
+  const proxyCheapResult = validateAndBuildProxyCheapConfig()
+  if (!proxyCheapResult.valid) {
+    proxyCheapSectionOpen.value = true
+  }
+  if (!baseValid || !pricingResult.valid || !proxyCheapResult.valid) {
     await nextTick()
     const firstInvalid = modalFormRef.value?.querySelector<HTMLElement>('[aria-invalid="true"]')
     firstInvalid?.focus()
     return
   }
   try {
-    const payload = buildPayload(pricingResult.pricing)
+    const payload = buildPayload(pricingResult.pricing, proxyCheapResult.config)
     let savedId = editingId.value
     if (isEditing.value && editingId.value) {
       await adminAPI.updateSiteConnection(editingId.value, payload as Partial<AdminSiteConnection>)
@@ -1109,10 +1219,21 @@ onMounted(() => {
               />
               <p v-if="errors.api_secret" class="text-xs text-destructive mt-1">{{ errors.api_secret }}</p>
             </div>
+            <div
+              v-if="isProxyCheap"
+              data-testid="proxy-cheap-api-key-hint"
+              class="md:col-span-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200"
+            >
+              {{ t('siteConnections.form.proxyCheapApiKeyHint') }}
+            </div>
             <div>
               <label for="conn-protocol" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.protocol') }}</label>
-              <Select :model-value="form.protocol" @update:model-value="handleProtocolChange(String($event))">
-                <SelectTrigger id="conn-protocol" class="h-9 w-full">
+              <Select
+                :model-value="form.protocol"
+                :disabled="isEditing"
+                @update:model-value="handleProtocolChange(String($event))"
+              >
+                <SelectTrigger id="conn-protocol" :disabled="isEditing" data-testid="conn-protocol-trigger" class="h-9 w-full">
                   <SelectValue :placeholder="t('siteConnections.form.protocolPlaceholder')" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1125,8 +1246,11 @@ onMounted(() => {
                   </SelectItem>
                 </SelectContent>
               </Select>
+              <p v-if="isEditing" data-testid="conn-protocol-locked-hint" class="mt-1 text-xs text-muted-foreground">
+                {{ t('siteConnections.form.protocolLockedHint') }}
+              </p>
             </div>
-            <div v-if="!isIpdeep">
+            <div v-if="!hidesCallbackUrl">
               <label for="conn-callback-url" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.callbackUrl') }}</label>
               <Input id="conn-callback-url" v-model="form.callback_url" :placeholder="t('siteConnections.form.callbackUrlPlaceholder')" />
             </div>
@@ -1167,7 +1291,7 @@ onMounted(() => {
           <div class="border-t border-border pt-4">
             <h3 class="mb-3 text-sm font-medium text-foreground">{{ t('siteConnections.form.markupSection') }}</h3>
             <div
-              v-if="showIpdeepExchangeRateCallout"
+              v-if="showUsdExchangeRateCallout"
               role="note"
               data-testid="ipdeep-exchange-rate-callout"
               class="mb-4 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
@@ -1181,7 +1305,7 @@ onMounted(() => {
               <div>
                 <label for="conn-exchange-rate" class="mb-1.5 block text-xs font-medium text-muted-foreground">
                   {{ t('siteConnections.form.exchangeRate') }}
-                  <span v-if="isIpdeep" aria-hidden="true" class="text-destructive">*</span>
+                  <span v-if="isUsdBilled" aria-hidden="true" class="text-destructive">*</span>
                 </label>
                 <Input
                   id="conn-exchange-rate"
@@ -1192,7 +1316,7 @@ onMounted(() => {
                   data-testid="conn-exchange-rate-input"
                   :aria-invalid="Boolean(errors.exchange_rate)"
                   :aria-describedby="errors.exchange_rate ? 'conn-exchange-rate-error conn-exchange-rate-hint' : 'conn-exchange-rate-hint'"
-                  :placeholder="showIpdeepExchangeRateCallout ? t('siteConnections.form.exchangeRatePlaceholderIpdeep') : '1'"
+                  :placeholder="showUsdExchangeRateCallout ? t('siteConnections.form.exchangeRatePlaceholderIpdeep') : '1'"
                   @blur="handleExchangeRateBlur"
                   @input="handleExchangeRateInput"
                 />
@@ -1246,7 +1370,7 @@ onMounted(() => {
                   </SelectContent>
                 </Select>
               </div>
-              <div v-if="!isIpdeep">
+              <div v-if="!hidesAutoSyncPrice">
                 <label for="conn-auto-sync-price" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.autoSyncPrice') }}</label>
                 <Select v-model="form.auto_sync_price">
                   <SelectTrigger id="conn-auto-sync-price" class="h-9 w-full">
@@ -1259,7 +1383,7 @@ onMounted(() => {
                 </Select>
                 <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.form.autoSyncPriceHint') }}</p>
               </div>
-              <div :class="isIpdeep ? '' : 'md:col-span-2'">
+              <div :class="hidesAutoSyncPrice ? '' : 'md:col-span-2'">
                 <label for="conn-low-balance-threshold" class="mb-1.5 block text-xs font-medium text-muted-foreground">
                   {{ t('siteConnections.form.lowBalanceThreshold') }}
                 </label>
@@ -1292,6 +1416,165 @@ onMounted(() => {
                   <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{{ errors.low_balance_threshold }}</span>
                 </p>
+              </div>
+            </div>
+
+            <div
+              v-if="isProxyCheap"
+              class="mt-5 rounded-lg border border-border bg-muted/20"
+              data-testid="proxy-cheap-sync-section"
+            >
+              <button
+                type="button"
+                class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+                :aria-expanded="proxyCheapSectionOpen"
+                data-testid="proxy-cheap-sync-toggle"
+                @click="proxyCheapSectionOpen = !proxyCheapSectionOpen"
+              >
+                <div class="min-w-0">
+                  <div class="text-sm font-medium text-foreground">
+                    {{ t('siteConnections.proxyCheap.sectionTitle') }}
+                  </div>
+                  <div class="mt-0.5 text-xs text-muted-foreground">
+                    {{ proxyCheapSummaryText }}
+                  </div>
+                </div>
+                <ChevronDown
+                  class="h-4 w-4 shrink-0 text-muted-foreground transition-transform"
+                  :class="proxyCheapSectionOpen ? 'rotate-180' : ''"
+                  aria-hidden="true"
+                />
+              </button>
+
+              <div v-if="proxyCheapSectionOpen" class="space-y-4 border-t border-border px-4 py-4">
+                <p class="text-xs text-muted-foreground">{{ t('siteConnections.proxyCheap.sectionHint') }}</p>
+
+                <fieldset>
+                  <legend class="block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.proxyCheap.servicesLabel') }}
+                    <span aria-hidden="true" class="text-destructive">*</span>
+                  </legend>
+                  <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.proxyCheap.servicesHint') }}</p>
+                  <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label
+                      v-for="opt in PROXY_CHEAP_SERVICE_OPTIONS"
+                      :key="formatProxyCheapServiceKey(opt.service_id, opt.plan_id)"
+                      class="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs hover:bg-muted/40"
+                    >
+                      <input
+                        type="checkbox"
+                        class="h-4 w-4 rounded border-input accent-primary"
+                        :checked="proxyCheapForm.serviceKeys.includes(formatProxyCheapServiceKey(opt.service_id, opt.plan_id))"
+                        :aria-invalid="Boolean(proxyCheapErrors.services)"
+                        :data-testid="`proxy-cheap-service-${opt.service_id}-${opt.plan_id}`"
+                        @change="toggleProxyCheapService(formatProxyCheapServiceKey(opt.service_id, opt.plan_id))"
+                      />
+                      <span class="text-foreground">{{ t(opt.labelKey) }}</span>
+                    </label>
+                  </div>
+                  <p v-if="proxyCheapErrors.services" role="alert" class="mt-1 text-xs text-destructive" data-testid="proxy-cheap-services-error">
+                    {{ proxyCheapErrors.services }}
+                  </p>
+                </fieldset>
+
+                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div>
+                    <label for="pc-countries" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                      {{ t('siteConnections.proxyCheap.countriesLabel') }}
+                    </label>
+                    <Input
+                      id="pc-countries"
+                      v-model="proxyCheapForm.countriesText"
+                      data-testid="proxy-cheap-countries-input"
+                      :aria-invalid="Boolean(proxyCheapErrors.countries)"
+                      :placeholder="t('siteConnections.proxyCheap.countriesPlaceholder')"
+                      @input="proxyCheapErrors.countries = ''"
+                    />
+                    <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.proxyCheap.countriesHint') }}</p>
+                    <p v-if="proxyCheapErrors.countries" role="alert" class="mt-1 text-xs text-destructive" data-testid="proxy-cheap-countries-error">
+                      {{ proxyCheapErrors.countries }}
+                    </p>
+                  </div>
+
+                  <div>
+                    <label for="pc-granularity" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                      {{ t('siteConnections.proxyCheap.granularityLabel') }}
+                    </label>
+                    <Select v-model="proxyCheapForm.location_granularity" @update:model-value="proxyCheapErrors.city_countries = ''">
+                      <SelectTrigger id="pc-granularity" data-testid="proxy-cheap-granularity-trigger" class="h-9 w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="country">{{ t('siteConnections.proxyCheap.granularityCountry') }}</SelectItem>
+                        <SelectItem value="city">{{ t('siteConnections.proxyCheap.granularityCity') }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div v-if="proxyCheapForm.location_granularity === 'city'" class="md:col-span-2">
+                    <label for="pc-city-countries" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                      {{ t('siteConnections.proxyCheap.cityCountriesLabel') }}
+                      <span aria-hidden="true" class="text-destructive">*</span>
+                    </label>
+                    <Input
+                      id="pc-city-countries"
+                      v-model="proxyCheapForm.cityCountriesText"
+                      data-testid="proxy-cheap-city-countries-input"
+                      :aria-invalid="Boolean(proxyCheapErrors.city_countries)"
+                      :placeholder="t('siteConnections.proxyCheap.cityCountriesPlaceholder')"
+                      @input="proxyCheapErrors.city_countries = ''"
+                    />
+                    <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.proxyCheap.cityCountriesHint') }}</p>
+                    <p v-if="proxyCheapErrors.city_countries" role="alert" class="mt-1 text-xs text-destructive" data-testid="proxy-cheap-city-countries-error">
+                      {{ proxyCheapErrors.city_countries }}
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.proxyCheap.periodsLabel') }}
+                    <span aria-hidden="true" class="text-destructive">*</span>
+                  </label>
+                  <div class="flex flex-wrap gap-2">
+                    <Button
+                      v-for="months in PROXY_CHEAP_PERIOD_OPTIONS"
+                      :key="months"
+                      type="button"
+                      size="sm"
+                      :variant="proxyCheapForm.periods_months.includes(months) ? 'default' : 'outline'"
+                      class="h-8 text-xs"
+                      :aria-pressed="proxyCheapForm.periods_months.includes(months)"
+                      :aria-invalid="Boolean(proxyCheapErrors.periods_months)"
+                      :data-testid="`proxy-cheap-period-${months}`"
+                      @click="toggleProxyCheapPeriod(months)"
+                    >
+                      {{ t('siteConnections.proxyCheap.monthOption', { months }) }}
+                    </Button>
+                  </div>
+                  <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.proxyCheap.periodsHint') }}</p>
+                  <p v-if="proxyCheapErrors.periods_months" role="alert" class="mt-1 text-xs text-destructive" data-testid="proxy-cheap-periods-error">
+                    {{ proxyCheapErrors.periods_months }}
+                  </p>
+                </div>
+
+                <div>
+                  <label for="pc-coupon" class="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    {{ t('siteConnections.proxyCheap.couponCodeLabel') }}
+                  </label>
+                  <Input
+                    id="pc-coupon"
+                    v-model="proxyCheapForm.coupon_code"
+                    data-testid="proxy-cheap-coupon-input"
+                    :aria-invalid="Boolean(proxyCheapErrors.coupon_code)"
+                    :placeholder="t('siteConnections.proxyCheap.couponCodePlaceholder')"
+                    @input="proxyCheapErrors.coupon_code = ''"
+                  />
+                  <p class="mt-1 text-xs text-muted-foreground">{{ t('siteConnections.proxyCheap.couponCodeHint') }}</p>
+                  <p v-if="proxyCheapErrors.coupon_code" role="alert" class="mt-1 text-xs text-destructive" data-testid="proxy-cheap-coupon-error">
+                    {{ proxyCheapErrors.coupon_code }}
+                  </p>
+                </div>
               </div>
             </div>
 

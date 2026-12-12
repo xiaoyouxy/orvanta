@@ -78,7 +78,7 @@ vi.mock('@/components/ui/dialog', () => ({
 
 vi.mock('@/components/ui/select', () => ({
   Select: defineComponent({
-    props: ['modelValue'],
+    props: ['modelValue', 'disabled'],
     emits: ['update:modelValue'],
     setup(props, { emit, slots }) {
       return () =>
@@ -87,12 +87,16 @@ vi.mock('@/components/ui/select', () => ({
             'select',
             {
               value: props.modelValue,
+              disabled: Boolean(props.disabled),
               onChange: (event: Event) =>
                 emit('update:modelValue', (event.target as HTMLSelectElement).value),
             },
             [
               h('option', { value: 'dujiao-next' }, 'dujiao-next'),
               h('option', { value: 'ipdeep' }, 'ipdeep'),
+              h('option', { value: 'proxy-cheap' }, 'proxy-cheap'),
+              h('option', { value: 'country' }, 'country'),
+              h('option', { value: 'city' }, 'city'),
               h('option', { value: 'none' }, 'none'),
               h('option', { value: 'ceil_int' }, 'ceil_int'),
               h('option', { value: 'ceil_tenth' }, 'ceil_tenth'),
@@ -286,5 +290,131 @@ describe('SiteConnections static IP pricing policy form', () => {
     expect(root.querySelector<HTMLInputElement>('[data-testid="pricing-discount-rate-0"]')?.value).toBe('90')
     expect(root.querySelector<HTMLInputElement>('[data-testid="pricing-discount-days-1"]')?.value).toBe('365')
     expect(root.querySelector<HTMLInputElement>('[data-testid="pricing-discount-rate-1"]')?.value).toBe('85')
+  })
+
+  it('auto-switches default base_url from ipdeep to proxy-cheap, configures sync scope, and locks protocol on edit preserving unknown extra_config keys', async () => {
+    vi.mocked(adminAPI.createSiteConnection).mockResolvedValue({ data: { data: { id: 101 } } } as never)
+    vi.mocked(adminAPI.updateSiteConnection).mockResolvedValue({ data: { data: { id: 21 } } } as never)
+
+    await mountView([
+      {
+        id: 21,
+        name: 'Existing Proxy-Cheap',
+        protocol: 'proxy-cheap',
+        base_url: 'https://api.proxy-cheap.com',
+        api_key: 'pc-key',
+        exchange_rate: 7.25,
+        price_markup_percent: 30,
+        price_rounding_mode: 'ceil_int',
+        status: 'active',
+        is_active: true,
+        extra_config: {
+          custom_preserved_flag: 'keep-me',
+          static_ip_pricing: { min_profit_per_30d: 18 },
+          proxy_cheap: {
+            services: [
+              { service_id: 'static-residential-ipv4', plan_id: 'standard' },
+              { service_id: 'dedicated-mobile', plan_id: 'premium' },
+            ],
+            countries: ['US', 'GB'],
+            location_granularity: 'city',
+            city_countries: ['US'],
+            periods_months: [1, 3],
+            coupon_code: 'SAVE10',
+          },
+        },
+      },
+    ])
+
+    const createBtn = [...root.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('siteConnections.createButton'),
+    )!
+    createBtn.click()
+    await nextTick()
+
+    const protocolSelect = root.querySelector<HTMLSelectElement>('[data-testid="mock-dialog"] select')!
+    expect(protocolSelect.disabled).toBe(false)
+
+    protocolSelect.value = 'ipdeep'
+    protocolSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(root.querySelector<HTMLInputElement>('#conn-base-url')?.value).toBe('https://openapi.ipdeep.com')
+
+    protocolSelect.value = 'proxy-cheap'
+    protocolSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(root.querySelector<HTMLInputElement>('#conn-base-url')?.value).toBe('https://api.proxy-cheap.com')
+    expect(root.querySelector('[data-testid="proxy-cheap-api-key-hint"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="proxy-cheap-sync-section"]')).not.toBeNull()
+    expect(root.querySelector('#conn-callback-url')).toBeNull()
+
+    const mobilePrem = root.querySelector<HTMLInputElement>('[data-testid="proxy-cheap-service-dedicated-mobile-premium"]')!
+    mobilePrem.click()
+    await nextTick()
+    await setInput('[data-testid="proxy-cheap-countries-input"]', 'us, de')
+    await setInput('[data-testid="proxy-cheap-coupon-input"]', 'PROMO5')
+
+    await setInput('#conn-name', 'Proxy-Cheap Prod')
+    await setInput('#conn-api-key', 'key-pc')
+    await setInput('#conn-api-secret', 'sec-pc')
+    await setInput('[data-testid="conn-exchange-rate-input"]', '7.3')
+
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))
+    await vi.waitFor(() => expect(adminAPI.createSiteConnection).toHaveBeenCalledTimes(1))
+    expect(adminAPI.createSiteConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: 'proxy-cheap',
+        base_url: 'https://api.proxy-cheap.com',
+        callback_url: '',
+        auto_sync_price: false,
+        extra_config: {
+          static_ip_pricing: { min_profit_per_30d: 20 },
+          proxy_cheap: {
+            services: [
+              { service_id: 'static-residential-ipv4', plan_id: 'standard' },
+              { service_id: 'dedicated-mobile', plan_id: 'premium' },
+            ],
+            countries: ['US', 'DE'],
+            location_granularity: 'country',
+            periods_months: [1, 2, 3],
+            coupon_code: 'PROMO5',
+          },
+        },
+      }),
+    )
+
+    root.querySelector<HTMLButtonElement>('[data-testid="edit-connection-btn-21"]')!.click()
+    await nextTick()
+
+    const editProtocolSelect = root.querySelector<HTMLSelectElement>('[data-testid="mock-dialog"] select')!
+    expect(editProtocolSelect.disabled).toBe(true)
+    expect(root.querySelector('[data-testid="conn-protocol-locked-hint"]')).not.toBeNull()
+    expect(root.querySelector<HTMLInputElement>('[data-testid="proxy-cheap-countries-input"]')?.value).toBe('US, GB')
+    expect(root.querySelector<HTMLInputElement>('[data-testid="proxy-cheap-city-countries-input"]')?.value).toBe('US')
+    expect(root.querySelector<HTMLInputElement>('[data-testid="proxy-cheap-coupon-input"]')?.value).toBe('SAVE10')
+
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))
+    await vi.waitFor(() => expect(adminAPI.updateSiteConnection).toHaveBeenCalledTimes(1))
+    expect(adminAPI.updateSiteConnection).toHaveBeenCalledWith(
+      21,
+      expect.objectContaining({
+        protocol: 'proxy-cheap',
+        extra_config: {
+          custom_preserved_flag: 'keep-me',
+          static_ip_pricing: { min_profit_per_30d: 18 },
+          proxy_cheap: {
+            services: [
+              { service_id: 'static-residential-ipv4', plan_id: 'standard' },
+              { service_id: 'dedicated-mobile', plan_id: 'premium' },
+            ],
+            countries: ['US', 'GB'],
+            location_granularity: 'city',
+            city_countries: ['US'],
+            periods_months: [1, 3],
+            coupon_code: 'SAVE10',
+          },
+        },
+      }),
+    )
   })
 })

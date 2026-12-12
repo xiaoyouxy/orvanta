@@ -9,10 +9,13 @@ import type { StaticIPCatalogCountryOption } from '@/api/staticIpSupply'
 import {
   CONNECTION_PROTOCOLS,
   IPDEEP_DEFAULT_BASE_URL,
+  PROXY_CHEAP_DEFAULT_BASE_URL,
+  PROXY_CHEAP_SERVICE_OPTIONS,
   STATIC_IP_CAPABILITY_ITEMS,
   STATIC_IP_PERMISSIONS,
   STATIC_IP_STATUSES,
   STATIC_IP_STATUS_META,
+  applyCapabilityDraftToContract,
   buildBindSKUPayload,
   buildManualStaticIPRenewalsRouteLocation,
   buildProcurementOrdersRouteLocation,
@@ -24,6 +27,11 @@ import {
   canCancelProcurementOrder,
   canQueryOrderProcurement,
   canReclaimManualStaticIP,
+  createEmptyCapabilityDraft,
+  extractPreservedExtraConfig,
+  extractStaticIPAuthMode,
+  extractStaticIPISPName,
+  extractStaticIPPorts,
   extractStaticIPPricingConfig,
   flattenStaticProxyAreas,
   formatDateTimeLocalInput,
@@ -34,6 +42,7 @@ import {
   formatStaticIPRegion,
   formatStaticIPSpecSummary,
   getConnectionProtocolLabelKey,
+  getConnectionProtocolMeta,
   getPriceRoundingModeLabelKey,
   getStaticIPCountryName,
   getStaticIPProxyTypeLabelKey,
@@ -43,23 +52,30 @@ import {
   isConnectionLowBalance,
   isIpdeepProtocol,
   isManualStaticIPInstance,
+  isProxyCheapProtocol,
   isStaticIPProcurementOrder,
   isStaticProxyProtocol,
   isValidStaticIPCountryCode,
+  mergeConnectionExtraConfig,
+  parseCapabilityContractToDraft,
   parseDateTimeLocalToISO,
   parseLowBalanceThreshold,
   parseProcurementOrdersRouteQuery,
+  parseProxyCheapSyncConfig,
   parseStaticIPSKUCode,
   parseStaticIPSpecKey,
   parseStaticIPsRouteQuery,
   resolveAdminOrderStaticIPOrderNo,
   resolveConnectionBalance,
   resolveProcurementOrdersViewPermissions,
+  resolveProtocolBaseUrlOnSwitch,
   resolveStaticIPCityDisplayName,
   resolveStaticIPCountryCodeInput,
   resolveStaticIPCountryDisplayName,
   resolveStaticIPViewPermissions,
   supportsCategoryMarkups,
+  toProxyCheapSyncFormDraft,
+  validateAndSerializeProxyCheapSyncConfig,
   validateConnectionExchangeRate,
 } from './staticIp'
 
@@ -105,39 +121,70 @@ describe('staticIp domain tables', () => {
   })
 
   it('distinguishes static proxy protocol capabilities cleanly', () => {
-    expect(CONNECTION_PROTOCOLS.map((p) => p.value)).toEqual(['dujiao-next', 'ipdeep'])
+    expect(CONNECTION_PROTOCOLS.map((p) => p.value)).toEqual(['dujiao-next', 'ipdeep', 'proxy-cheap'])
     expect(isStaticProxyProtocol('ipdeep')).toBe(true)
     expect(isStaticProxyProtocol(' IPDEEP ')).toBe(true)
+    expect(isStaticProxyProtocol('proxy-cheap')).toBe(true)
+    expect(isStaticProxyProtocol(' PROXY-CHEAP ')).toBe(true)
     expect(isStaticProxyProtocol('dujiao-next')).toBe(false)
     expect(isStaticProxyProtocol(undefined)).toBe(false)
 
     expect(supportsCategoryMarkups('dujiao-next')).toBe(true)
     expect(supportsCategoryMarkups('ipdeep')).toBe(false)
+    expect(supportsCategoryMarkups('proxy-cheap')).toBe(false)
     expect(isIpdeepProtocol('ipdeep')).toBe(true)
     expect(isIpdeepProtocol('dujiao-next')).toBe(false)
+    expect(isProxyCheapProtocol('proxy-cheap')).toBe(true)
+    expect(isProxyCheapProtocol('ipdeep')).toBe(false)
     expect(IPDEEP_DEFAULT_BASE_URL).toBe('https://openapi.ipdeep.com')
+    expect(PROXY_CHEAP_DEFAULT_BASE_URL).toBe('https://api.proxy-cheap.com')
+
+    expect(getConnectionProtocolMeta('proxy-cheap')).toEqual({
+      value: 'proxy-cheap',
+      labelKey: 'siteConnections.protocols.proxyCheap',
+      isStaticProxy: true,
+      supportsCategoryMarkups: false,
+      billingCurrency: 'USD',
+      defaultBaseUrl: 'https://api.proxy-cheap.com',
+      hidesCallbackUrl: true,
+      hidesAutoSyncPrice: true,
+    })
+  })
+
+  it('switches default base_url cleanly across protocols without overwriting custom URLs', () => {
+    expect(resolveProtocolBaseUrlOnSwitch('', 'ipdeep')).toBe('https://openapi.ipdeep.com')
+    expect(resolveProtocolBaseUrlOnSwitch('https://openapi.ipdeep.com', 'proxy-cheap')).toBe('https://api.proxy-cheap.com')
+    expect(resolveProtocolBaseUrlOnSwitch('https://api.proxy-cheap.com', 'dujiao-next')).toBe('')
+    expect(resolveProtocolBaseUrlOnSwitch('https://custom.upstream.local', 'proxy-cheap')).toBe('https://custom.upstream.local')
+    expect(resolveProtocolBaseUrlOnSwitch('https://custom.upstream.local', 'dujiao-next')).toBe('https://custom.upstream.local')
   })
 })
 
 describe('validateConnectionExchangeRate', () => {
-  it('rejects non-positive and empty exchange rates on ipdeep', () => {
-    expect(validateConnectionExchangeRate('ipdeep', 0, 'CNY')).toBe('non_positive')
-    expect(validateConnectionExchangeRate('ipdeep', -1.5, 'USD')).toBe('non_positive')
-    expect(validateConnectionExchangeRate('ipdeep', '', 'CNY')).toBe('non_positive')
-    expect(validateConnectionExchangeRate('ipdeep', 'abc', 'CNY')).toBe('non_positive')
+  it('rejects non-positive and empty exchange rates on USD-billed protocols', () => {
+    for (const protocol of ['ipdeep', 'proxy-cheap'] as const) {
+      expect(validateConnectionExchangeRate(protocol, 0, 'CNY')).toBe('non_positive')
+      expect(validateConnectionExchangeRate(protocol, -1.5, 'USD')).toBe('non_positive')
+      expect(validateConnectionExchangeRate(protocol, '', 'CNY')).toBe('non_positive')
+      expect(validateConnectionExchangeRate(protocol, 'abc', 'CNY')).toBe('non_positive')
+    }
   })
 
-  it('rejects rate 1 on ipdeep when site currency is not USD', () => {
-    expect(validateConnectionExchangeRate('ipdeep', 1, 'CNY')).toBe('ipdeep_same_rate_mismatch')
-    expect(validateConnectionExchangeRate('ipdeep', '1', 'EUR')).toBe('ipdeep_same_rate_mismatch')
-    expect(validateConnectionExchangeRate('ipdeep', 1, undefined)).toBe('ipdeep_same_rate_mismatch')
+  it('rejects rate 1 on USD-billed protocols when site currency is not USD', () => {
+    for (const protocol of ['ipdeep', 'proxy-cheap'] as const) {
+      expect(validateConnectionExchangeRate(protocol, 1, 'CNY')).toBe('ipdeep_same_rate_mismatch')
+      expect(validateConnectionExchangeRate(protocol, '1', 'EUR')).toBe('ipdeep_same_rate_mismatch')
+      expect(validateConnectionExchangeRate(protocol, 1, undefined)).toBe('ipdeep_same_rate_mismatch')
+    }
   })
 
-  it('allows rate 1 on USD sites, realistic FX rates on CNY sites, and skips non-ipdeep protocols', () => {
-    expect(validateConnectionExchangeRate('ipdeep', 1, 'USD')).toBeNull()
-    expect(validateConnectionExchangeRate('ipdeep', '1', 'usd')).toBeNull()
-    expect(validateConnectionExchangeRate('ipdeep', 7.2, 'CNY')).toBeNull()
-    expect(validateConnectionExchangeRate('ipdeep', '7.25', 'CNY')).toBeNull()
+  it('allows rate 1 on USD sites, realistic FX rates on CNY sites, and skips non-USD protocols', () => {
+    for (const protocol of ['ipdeep', 'proxy-cheap'] as const) {
+      expect(validateConnectionExchangeRate(protocol, 1, 'USD')).toBeNull()
+      expect(validateConnectionExchangeRate(protocol, '1', 'usd')).toBeNull()
+      expect(validateConnectionExchangeRate(protocol, 7.2, 'CNY')).toBeNull()
+      expect(validateConnectionExchangeRate(protocol, '7.25', 'CNY')).toBeNull()
+    }
     expect(validateConnectionExchangeRate('dujiao-next', 1, 'CNY')).toBeNull()
   })
 })
@@ -878,11 +925,11 @@ describe('canCancelProcurementOrder matrix', () => {
     }
   })
 
-  it('handles missing capability flag, protocol fallback, and null inputs safely', () => {
+  it('trusts supports_cancel_order directly and handles null inputs safely', () => {
     expect(canCancelProcurementOrder(null)).toBe(false)
     expect(canCancelProcurementOrder(undefined)).toBe(false)
-    expect(canCancelProcurementOrder({ status: 'accepted', connection: { protocol: 'IPDEEP' } })).toBe(false)
     expect(canCancelProcurementOrder({ status: 'accepted', supports_cancel_order: false })).toBe(false)
+    expect(canCancelProcurementOrder({ status: 'accepted', supports_cancel_order: false, connection: { protocol: 'proxy-cheap' } })).toBe(false)
     expect(canCancelProcurementOrder({ status: 'accepted', connection: { protocol: 'dujiao-next' } })).toBe(true)
     expect(canCancelProcurementOrder({ status: 'accepted', supports_cancel_order: true })).toBe(true)
   })
@@ -1276,6 +1323,7 @@ describe('static IP operator display and spec helpers', () => {
     expect(getPriceRoundingModeLabelKey(undefined)).toBe('siteConnections.form.roundingNone')
 
     expect(getConnectionProtocolLabelKey('ipdeep')).toBe('siteConnections.protocols.ipdeep')
+    expect(getConnectionProtocolLabelKey('proxy-cheap')).toBe('siteConnections.protocols.proxyCheap')
     expect(getConnectionProtocolLabelKey('dujiao-next')).toBe('siteConnections.protocols.dujiaoNext')
     expect(getConnectionProtocolLabelKey('custom')).toBe('')
   })
@@ -1339,5 +1387,192 @@ describe('manual static IP lifecycle and datetime helpers', () => {
     expect(formatDateTimeLocalInput('not-a-date')).toBe('')
     expect(parseDateTimeLocalToISO('')).toBeNull()
     expect(parseDateTimeLocalToISO('invalid')).toBeNull()
+  })
+})
+
+describe('ProxyCheapSyncConfig parse, validate, serialize, and extra_config preservation', () => {
+  it('exposes all supported services including dedicated-mobile dedicated and premium', () => {
+    const keys = PROXY_CHEAP_SERVICE_OPTIONS.map((opt) => `${opt.service_id}:${opt.plan_id}`)
+    expect(keys).toContain('static-residential-ipv4:basic')
+    expect(keys).toContain('static-residential-ipv4:standard')
+    expect(keys).toContain('static-residential-ipv4:premium')
+    expect(keys).toContain('static-datacenter-ipv4:basic')
+    expect(keys).toContain('static-datacenter-ipv4:standard')
+    expect(keys).toContain('static-datacenter-ipv4:premium')
+    expect(keys).toContain('dedicated-mobile:dedicated')
+    expect(keys).toContain('dedicated-mobile:premium')
+  })
+
+  it('parses defaults and sanitizes persisted proxy_cheap config cleanly', () => {
+    expect(parseProxyCheapSyncConfig(null)).toEqual({
+      services: [{ service_id: 'static-residential-ipv4', plan_id: 'standard' }],
+      countries: [],
+      location_granularity: 'country',
+      city_countries: [],
+      periods_months: [1, 2, 3],
+      coupon_code: '',
+    })
+
+    const parsed = parseProxyCheapSyncConfig({
+      custom_key: 'keep-me',
+      proxy_cheap: {
+        services: [
+          { service_id: 'dedicated-mobile', plan_id: 'premium' },
+          { service_id: 'static-residential-ipv4', plan_id: 'standard' },
+          { service_id: 'static-residential-ipv4', plan_id: 'standard' },
+          { service_id: 'invalid-service', plan_id: 'basic' },
+        ],
+        countries: ['us', 'GB', 'us', 'INVALID'],
+        location_granularity: 'city',
+        city_countries: ['us'],
+        periods_months: [6, 1, 3, 1, 99],
+        coupon_code: '  SAVE10  ',
+      },
+    })
+    expect(parsed).toEqual({
+      services: [
+        { service_id: 'dedicated-mobile', plan_id: 'premium' },
+        { service_id: 'static-residential-ipv4', plan_id: 'standard' },
+      ],
+      countries: ['US', 'GB'],
+      location_granularity: 'city',
+      city_countries: ['US'],
+      periods_months: [1, 3, 6],
+      coupon_code: 'SAVE10',
+    })
+  })
+
+  it('validates draft inputs and serializes while preserving unknown extra_config keys', () => {
+    const invalid = validateAndSerializeProxyCheapSyncConfig({
+      serviceKeys: [],
+      countriesText: 'US, INVALID',
+      location_granularity: 'city',
+      cityCountriesText: '',
+      periods_months: [],
+      coupon_code: 'x'.repeat(65),
+    })
+    expect(invalid.valid).toBe(false)
+    expect(invalid.errors).toEqual({
+      services: 'required',
+      countries: 'invalid_codes',
+      city_countries: 'required',
+      periods_months: 'required',
+      coupon_code: 'too_long',
+    })
+
+    const draft = toProxyCheapSyncFormDraft(
+      parseProxyCheapSyncConfig({
+        proxy_cheap: {
+          services: [{ service_id: 'dedicated-mobile', plan_id: 'dedicated' }],
+          countries: ['US', 'DE'],
+          location_granularity: 'city',
+          city_countries: ['US'],
+          periods_months: [1, 3],
+          coupon_code: 'VIP5',
+        },
+      }),
+    )
+    const valid = validateAndSerializeProxyCheapSyncConfig(draft)
+    expect(valid.valid).toBe(true)
+    expect(valid.config).toEqual({
+      services: [{ service_id: 'dedicated-mobile', plan_id: 'dedicated' }],
+      countries: ['US', 'DE'],
+      location_granularity: 'city',
+      city_countries: ['US'],
+      periods_months: [1, 3],
+      coupon_code: 'VIP5',
+    })
+
+    const preserved = extractPreservedExtraConfig({
+      static_ip_pricing: { min_profit_per_30d: 20 },
+      proxy_cheap: { services: [] },
+      webhook_secret_note: 'custom-value',
+      nested_meta: { flag: true },
+    })
+    expect(preserved).toEqual({
+      webhook_secret_note: 'custom-value',
+      nested_meta: { flag: true },
+    })
+
+    const merged = mergeConnectionExtraConfig(preserved, {
+      staticIpPricing: { min_profit_per_30d: 25 },
+      proxyCheap: valid.config,
+    })
+    expect(merged).toEqual({
+      webhook_secret_note: 'custom-value',
+      nested_meta: { flag: true },
+      static_ip_pricing: { min_profit_per_30d: 25 },
+      proxy_cheap: valid.config,
+    })
+  })
+})
+
+describe('structured capability_contract parse and sync helpers', () => {
+  it('parses full contract including legacy udp key and preserves unknown keys on write-back', () => {
+    const base = {
+      native_type: 1,
+      custom_hint: 'preserve-me',
+      service_tier: 'dedicated',
+      badge_text: { 'zh-CN': '高速推荐', 'zh-TW': '高速推薦', 'en-US': 'High Speed', 'ja-JP': '高速' },
+      badge_style: 'primary',
+      bandwidth_label: { 'zh-CN': '高速带宽', 'en-US': 'High Speed' },
+      bandwidth_desc: { 'zh-CN': '原生独享 ISP' },
+      use_case: { 'zh-CN': '直播推流' },
+      high_bandwidth: true,
+      protocols: ['socks5', 'HTTP'],
+      supports_change_password: true,
+      supports_change_bandwidth: false,
+      whitelist: false,
+      udp: true,
+    }
+
+    const draft = parseCapabilityContractToDraft(base)
+    expect(draft.service_tier).toBe('dedicated')
+    expect(draft.badge_style).toBe('primary')
+    expect(draft.high_bandwidth).toBe(true)
+    expect(draft.protocols).toEqual(['HTTP', 'SOCKS5'])
+    expect(draft.supports_change_password).toBe(true)
+    expect(draft.supports_change_bandwidth).toBe(false)
+    expect(draft.supports_udp).toBe(true)
+
+    draft.protocols = ['HTTP', 'HTTPS', 'SOCKS5']
+    draft.supports_udp = false
+    const updated = applyCapabilityDraftToContract(base, draft)
+    expect(updated.native_type).toBe(1)
+    expect(updated.custom_hint).toBe('preserve-me')
+    expect(updated.badge_text).toEqual({
+      'ja-JP': '高速',
+      'zh-CN': '高速推荐',
+      'zh-TW': '高速推薦',
+      'en-US': 'High Speed',
+    })
+    expect(updated.protocols).toEqual(['HTTP', 'HTTPS', 'SOCKS5'])
+    expect(updated.udp).toBeUndefined()
+    expect(updated.supports_udp).toBeUndefined()
+    expect(updated.supports_change_bandwidth).toBe(false)
+  })
+
+  it('keeps untouched empty capability draft as empty object', () => {
+    expect(applyCapabilityDraftToContract({}, createEmptyCapabilityDraft())).toEqual({})
+  })
+})
+
+describe('instance auth_mode, ISP, and multi-port extractors', () => {
+  it('extracts auth_mode, isp_name, and non-zero ports in canonical order', () => {
+    const inst = {
+      auth_mode: 'userpass',
+      provider_meta: {
+        isp_name: 'AT&T',
+        ports: { socks5: '31114', http: 31112, https: '0' },
+      },
+    }
+    expect(extractStaticIPAuthMode(inst)).toBe('userpass')
+    expect(extractStaticIPISPName(inst)).toBe('AT&T')
+    expect(extractStaticIPPorts(inst)).toEqual([
+      { protocol: 'http', label: 'HTTP', port: '31112' },
+      { protocol: 'socks5', label: 'SOCKS5', port: '31114' },
+    ])
+    expect(extractStaticIPAuthMode({ provider_meta: { auth_mode: 'WHITELIST' } })).toBe('whitelist')
+    expect(extractStaticIPPorts({ provider_meta: {} })).toEqual([])
   })
 })

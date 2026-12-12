@@ -256,4 +256,37 @@ describe('StaticIPSupply routes table margin display', () => {
     expect(emptyCell?.getAttribute('colspan')).toBe('11')
     expect(emptyCell?.textContent?.trim()).toBe('staticIpSupply.routes.empty')
   })
+
+  it('renders exact stock quantity alongside stock status badge only when stock_mode is exact', async () => {
+    await mountWithRoutes([
+      makeRoute({
+        id: 10,
+        stock_mode: 'exact',
+        stock_status: 'in_stock',
+        stock_quantity: 585,
+      }),
+      makeRoute({
+        id: 11,
+        stock_mode: 'exact',
+        stock_status: 'out_of_stock',
+        stock_quantity: 0,
+      }),
+      makeRoute({
+        id: 12,
+        stock_mode: 'status',
+        stock_status: 'in_stock',
+        stock_quantity: 99,
+      }),
+    ])
+
+    expect(root.querySelector('[data-testid="route-stock-status-badge-10"]')?.textContent?.trim()).toBe(
+      'staticIpSupply.routes.stockStatus.in_stock · 585',
+    )
+    expect(root.querySelector('[data-testid="route-stock-status-badge-11"]')?.textContent?.trim()).toBe(
+      'staticIpSupply.routes.stockStatus.out_of_stock · 0',
+    )
+    expect(root.querySelector('[data-testid="route-stock-status-badge-12"]')?.textContent?.trim()).toBe(
+      'staticIpSupply.routes.stockStatus.in_stock',
+    )
+  })
 })

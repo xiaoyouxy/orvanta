@@ -14,6 +14,10 @@ import type {
   AdminStaticIPSpec,
   AdminStaticIPStatus,
   AdminStaticProxyAreaNode,
+  ProxyCheapLocationGranularity,
+  ProxyCheapServiceID,
+  ProxyCheapServiceSelection,
+  ProxyCheapSyncConfig,
 } from '@/api/types'
 
 export interface StaticIPStatusMeta {
@@ -120,11 +124,17 @@ export const getStaticIPStatusMeta = (status?: string): StaticIPStatusMeta => {
   return STATIC_IP_STATUS_META.released
 }
 
+export type ConnectionProtocolValue = 'dujiao-next' | 'ipdeep' | 'proxy-cheap'
+
 export interface ConnectionProtocolMeta {
-  value: 'dujiao-next' | 'ipdeep'
+  value: ConnectionProtocolValue
   labelKey: string
   isStaticProxy: boolean
   supportsCategoryMarkups: boolean
+  billingCurrency: 'USD' | ''
+  defaultBaseUrl: string
+  hidesCallbackUrl: boolean
+  hidesAutoSyncPrice: boolean
 }
 
 export const CONNECTION_PROTOCOLS: ConnectionProtocolMeta[] = [
@@ -133,12 +143,30 @@ export const CONNECTION_PROTOCOLS: ConnectionProtocolMeta[] = [
     labelKey: 'siteConnections.protocols.dujiaoNext',
     isStaticProxy: false,
     supportsCategoryMarkups: true,
+    billingCurrency: '',
+    defaultBaseUrl: '',
+    hidesCallbackUrl: false,
+    hidesAutoSyncPrice: false,
   },
   {
     value: 'ipdeep',
     labelKey: 'siteConnections.protocols.ipdeep',
     isStaticProxy: true,
     supportsCategoryMarkups: false,
+    billingCurrency: 'USD',
+    defaultBaseUrl: 'https://openapi.ipdeep.com',
+    hidesCallbackUrl: true,
+    hidesAutoSyncPrice: true,
+  },
+  {
+    value: 'proxy-cheap',
+    labelKey: 'siteConnections.protocols.proxyCheap',
+    isStaticProxy: true,
+    supportsCategoryMarkups: false,
+    billingCurrency: 'USD',
+    defaultBaseUrl: 'https://api.proxy-cheap.com',
+    hidesCallbackUrl: true,
+    hidesAutoSyncPrice: true,
   },
 ]
 
@@ -146,14 +174,33 @@ const CONNECTION_PROTOCOL_MAP = new Map<string, ConnectionProtocolMeta>(
   CONNECTION_PROTOCOLS.map((item) => [item.value, item]),
 )
 
-export const isStaticProxyProtocol = (protocol?: string): boolean => {
+export const getConnectionProtocolMeta = (protocol?: string): ConnectionProtocolMeta | undefined => {
   const key = String(protocol || '').trim().toLowerCase()
-  return CONNECTION_PROTOCOL_MAP.get(key)?.isStaticProxy ?? false
+  return CONNECTION_PROTOCOL_MAP.get(key)
 }
 
-export const getConnectionProtocolLabelKey = (protocol?: string): string => {
-  const key = String(protocol || '').trim().toLowerCase()
-  return CONNECTION_PROTOCOL_MAP.get(key)?.labelKey ?? ''
+export const isStaticProxyProtocol = (protocol?: string): boolean =>
+  getConnectionProtocolMeta(protocol)?.isStaticProxy ?? false
+
+export const getConnectionProtocolLabelKey = (protocol?: string): string =>
+  getConnectionProtocolMeta(protocol)?.labelKey ?? ''
+
+export const isProxyCheapProtocol = (protocol?: string): boolean =>
+  String(protocol || '').trim().toLowerCase() === 'proxy-cheap'
+
+export const resolveProtocolBaseUrlOnSwitch = (
+  currentBaseUrl: string | undefined,
+  nextProtocol: string | undefined,
+): string => {
+  const trimmed = String(currentBaseUrl || '').trim()
+  const normalizedCurrent = trimmed.toLowerCase()
+  const matchesAnyDefault = CONNECTION_PROTOCOLS.some(
+    (item) => item.defaultBaseUrl !== '' && item.defaultBaseUrl.toLowerCase() === normalizedCurrent,
+  )
+  if (!trimmed || matchesAnyDefault) {
+    return getConnectionProtocolMeta(nextProtocol)?.defaultBaseUrl ?? ''
+  }
+  return trimmed
 }
 
 export const getStaticIPCountryName = (code: string, name: string, locale: string): string => {
@@ -1085,6 +1132,7 @@ export const formatStaticIPEndpoint = (
 }
 
 export const IPDEEP_DEFAULT_BASE_URL = 'https://openapi.ipdeep.com'
+export const PROXY_CHEAP_DEFAULT_BASE_URL = 'https://api.proxy-cheap.com'
 export const IPDEEP_BILLING_CURRENCY = 'USD'
 
 export const isIpdeepProtocol = (protocol?: string): boolean =>
@@ -1097,13 +1145,14 @@ export const validateConnectionExchangeRate = (
   exchangeRate: unknown,
   siteCurrency: string | undefined,
 ): ExchangeRateValidationError | null => {
-  if (!isIpdeepProtocol(protocol)) return null
+  const meta = getConnectionProtocolMeta(protocol)
+  if (meta?.billingCurrency !== 'USD') return null
   const rate = parseFiniteNumber(exchangeRate)
   if (rate === null || rate <= 0) {
     return 'non_positive'
   }
   const currency = String(siteCurrency || 'CNY').trim().toUpperCase() || 'CNY'
-  if (currency !== IPDEEP_BILLING_CURRENCY && rate === 1) {
+  if (currency !== meta.billingCurrency && rate === 1) {
     return 'ipdeep_same_rate_mismatch'
   }
   return null
@@ -1328,9 +1377,7 @@ export const canCancelProcurementOrder = (
     case 'rejected':
       return true
     case 'accepted':
-      if (order.supports_cancel_order === false) return false
-      if (isIpdeepProtocol(order.connection?.protocol ?? undefined)) return false
-      return true
+      return order.supports_cancel_order !== false
     case 'submitted':
     default:
       return false
@@ -1618,4 +1665,568 @@ export const resolveStaticIPAffiliateRatePayload = (
   const parsed = Number(trimmed)
   if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) return { ok: false }
   return { ok: true, value: parsed }
+}
+
+export interface ProxyCheapServiceOption {
+  service_id: ProxyCheapServiceID
+  plan_id: string
+  labelKey: string
+  serviceTier: 'basic' | 'dedicated' | 'premium'
+}
+
+export const PROXY_CHEAP_SERVICE_OPTIONS: ProxyCheapServiceOption[] = [
+  {
+    service_id: 'static-residential-ipv4',
+    plan_id: 'basic',
+    labelKey: 'siteConnections.proxyCheap.services.residentialBasic',
+    serviceTier: 'basic',
+  },
+  {
+    service_id: 'static-residential-ipv4',
+    plan_id: 'standard',
+    labelKey: 'siteConnections.proxyCheap.services.residentialStandard',
+    serviceTier: 'dedicated',
+  },
+  {
+    service_id: 'static-residential-ipv4',
+    plan_id: 'premium',
+    labelKey: 'siteConnections.proxyCheap.services.residentialPremium',
+    serviceTier: 'premium',
+  },
+  {
+    service_id: 'static-datacenter-ipv4',
+    plan_id: 'basic',
+    labelKey: 'siteConnections.proxyCheap.services.datacenterBasic',
+    serviceTier: 'basic',
+  },
+  {
+    service_id: 'static-datacenter-ipv4',
+    plan_id: 'standard',
+    labelKey: 'siteConnections.proxyCheap.services.datacenterStandard',
+    serviceTier: 'dedicated',
+  },
+  {
+    service_id: 'static-datacenter-ipv4',
+    plan_id: 'premium',
+    labelKey: 'siteConnections.proxyCheap.services.datacenterPremium',
+    serviceTier: 'premium',
+  },
+  {
+    service_id: 'dedicated-mobile',
+    plan_id: 'dedicated',
+    labelKey: 'siteConnections.proxyCheap.services.mobileDedicated',
+    serviceTier: 'dedicated',
+  },
+  {
+    service_id: 'dedicated-mobile',
+    plan_id: 'premium',
+    labelKey: 'siteConnections.proxyCheap.services.mobilePremium',
+    serviceTier: 'premium',
+  },
+]
+
+export const PROXY_CHEAP_PERIOD_OPTIONS = [1, 2, 3, 6, 12] as const
+const MAX_PROXY_CHEAP_COUPON_LEN = 64
+
+const ALLOWED_PROXY_CHEAP_SERVICE_KEYS = new Set(
+  PROXY_CHEAP_SERVICE_OPTIONS.map((opt) => `${opt.service_id}:${opt.plan_id}`),
+)
+
+export const formatProxyCheapServiceKey = (serviceId: string, planId: string): string =>
+  `${String(serviceId || '').trim().toLowerCase()}:${String(planId || '').trim().toLowerCase()}`
+
+export const parseProxyCheapServiceKey = (key: string): ProxyCheapServiceSelection | null => {
+  const normalized = String(key || '').trim().toLowerCase()
+  if (!ALLOWED_PROXY_CHEAP_SERVICE_KEYS.has(normalized)) return null
+  const [service_id, plan_id] = normalized.split(':')
+  if (!service_id || !plan_id) return null
+  return { service_id: service_id as ProxyCheapServiceID, plan_id }
+}
+
+export const createDefaultProxyCheapSyncConfig = (): ProxyCheapSyncConfig => ({
+  services: [{ service_id: 'static-residential-ipv4', plan_id: 'standard' }],
+  countries: [],
+  location_granularity: 'country',
+  city_countries: [],
+  periods_months: [1, 2, 3],
+  coupon_code: '',
+})
+
+const normalizeIso2Array = (raw: unknown): string[] => {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const code = item.trim().toUpperCase()
+    if (/^[A-Z]{2}$/.test(code) && !seen.has(code)) {
+      seen.add(code)
+      out.push(code)
+    }
+  }
+  return out
+}
+
+export const parseProxyCheapCountryCodesInput = (
+  raw: string | undefined | null,
+): { codes: string[]; invalid: string[] } => {
+  const tokens = String(raw || '')
+    .split(/[\s,，;；]+/)
+    .map((token) => token.trim().toUpperCase())
+    .filter(Boolean)
+  const codes: string[] = []
+  const invalid: string[] = []
+  const seen = new Set<string>()
+  for (const token of tokens) {
+    if (/^[A-Z]{2}$/.test(token)) {
+      if (!seen.has(token)) {
+        seen.add(token)
+        codes.push(token)
+      }
+    } else {
+      invalid.push(token)
+    }
+  }
+  return { codes, invalid }
+}
+
+export const parseProxyCheapSyncConfig = (
+  extraConfig?: Record<string, unknown> | null,
+): ProxyCheapSyncConfig => {
+  const cfg = createDefaultProxyCheapSyncConfig()
+  if (!extraConfig || typeof extraConfig !== 'object' || Array.isArray(extraConfig)) {
+    return cfg
+  }
+  const raw = extraConfig.proxy_cheap
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return cfg
+  }
+  const record = raw as Record<string, unknown>
+
+  if (Array.isArray(record.services)) {
+    const seen = new Set<string>()
+    const services: ProxyCheapServiceSelection[] = []
+    for (const item of record.services) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const pair = item as Record<string, unknown>
+      const key = formatProxyCheapServiceKey(String(pair.service_id || ''), String(pair.plan_id || ''))
+      if (ALLOWED_PROXY_CHEAP_SERVICE_KEYS.has(key) && !seen.has(key)) {
+        seen.add(key)
+        const parsed = parseProxyCheapServiceKey(key)
+        if (parsed) services.push(parsed)
+      }
+    }
+    if (services.length > 0) {
+      cfg.services = services
+    }
+  }
+
+  cfg.countries = normalizeIso2Array(record.countries)
+
+  const rawGranularity = String(record.location_granularity || '').trim().toLowerCase()
+  cfg.location_granularity = rawGranularity === 'city' ? 'city' : 'country'
+  cfg.city_countries = normalizeIso2Array(record.city_countries)
+
+  if (Array.isArray(record.periods_months)) {
+    const seen = new Set<number>()
+    const periods: number[] = []
+    for (const item of record.periods_months) {
+      const n = Number(item)
+      if (Number.isInteger(n) && n >= 1 && n <= 12 && !seen.has(n)) {
+        seen.add(n)
+        periods.push(n)
+      }
+    }
+    if (periods.length > 0) {
+      cfg.periods_months = periods.sort((a, b) => a - b)
+    }
+  }
+
+  if (typeof record.coupon_code === 'string') {
+    cfg.coupon_code = record.coupon_code.trim().slice(0, MAX_PROXY_CHEAP_COUPON_LEN)
+  }
+
+  return cfg
+}
+
+export interface ProxyCheapSyncFormDraft {
+  serviceKeys: string[]
+  countriesText: string
+  location_granularity: ProxyCheapLocationGranularity
+  cityCountriesText: string
+  periods_months: number[]
+  coupon_code: string
+}
+
+export interface ProxyCheapSyncValidationErrors {
+  services?: 'required'
+  countries?: 'invalid_codes'
+  city_countries?: 'required' | 'invalid_codes'
+  periods_months?: 'required'
+  coupon_code?: 'too_long'
+}
+
+export const toProxyCheapSyncFormDraft = (config: ProxyCheapSyncConfig): ProxyCheapSyncFormDraft => ({
+  serviceKeys: config.services.map((item) => formatProxyCheapServiceKey(item.service_id, item.plan_id)),
+  countriesText: (config.countries || []).join(', '),
+  location_granularity: config.location_granularity === 'city' ? 'city' : 'country',
+  cityCountriesText: (config.city_countries || []).join(', '),
+  periods_months: [...config.periods_months],
+  coupon_code: config.coupon_code || '',
+})
+
+export const validateAndSerializeProxyCheapSyncConfig = (
+  draft: ProxyCheapSyncFormDraft,
+): {
+  valid: boolean
+  config?: ProxyCheapSyncConfig
+  errors: ProxyCheapSyncValidationErrors
+} => {
+  const errors: ProxyCheapSyncValidationErrors = {}
+
+  const seenServices = new Set<string>()
+  const services: ProxyCheapServiceSelection[] = []
+  for (const key of draft.serviceKeys || []) {
+    const parsed = parseProxyCheapServiceKey(key)
+    if (!parsed) continue
+    const canonical = formatProxyCheapServiceKey(parsed.service_id, parsed.plan_id)
+    if (!seenServices.has(canonical)) {
+      seenServices.add(canonical)
+      services.push(parsed)
+    }
+  }
+  if (services.length === 0) {
+    errors.services = 'required'
+  }
+
+  const parsedCountries = parseProxyCheapCountryCodesInput(draft.countriesText)
+  if (parsedCountries.invalid.length > 0) {
+    errors.countries = 'invalid_codes'
+  }
+
+  const granularity: ProxyCheapLocationGranularity =
+    draft.location_granularity === 'city' ? 'city' : 'country'
+  const parsedCityCountries = parseProxyCheapCountryCodesInput(draft.cityCountriesText)
+  if (granularity === 'city') {
+    if (parsedCityCountries.invalid.length > 0) {
+      errors.city_countries = 'invalid_codes'
+    } else if (parsedCityCountries.codes.length === 0) {
+      errors.city_countries = 'required'
+    }
+  }
+
+  const seenPeriods = new Set<number>()
+  const periods: number[] = []
+  for (const rawPeriod of draft.periods_months || []) {
+    const n = Number(rawPeriod)
+    if (Number.isInteger(n) && n >= 1 && n <= 12 && !seenPeriods.has(n)) {
+      seenPeriods.add(n)
+      periods.push(n)
+    }
+  }
+  periods.sort((a, b) => a - b)
+  if (periods.length === 0) {
+    errors.periods_months = 'required'
+  }
+
+  const couponCode = String(draft.coupon_code || '').trim()
+  if (couponCode.length > MAX_PROXY_CHEAP_COUPON_LEN) {
+    errors.coupon_code = 'too_long'
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { valid: false, errors }
+  }
+
+  const config: ProxyCheapSyncConfig = {
+    services,
+    location_granularity: granularity,
+    periods_months: periods,
+  }
+  if (parsedCountries.codes.length > 0) {
+    config.countries = parsedCountries.codes
+  }
+  if (granularity === 'city' && parsedCityCountries.codes.length > 0) {
+    config.city_countries = parsedCityCountries.codes
+  }
+  if (couponCode) {
+    config.coupon_code = couponCode
+  }
+  return { valid: true, config, errors }
+}
+
+export const extractPreservedExtraConfig = (
+  extraConfig?: Record<string, unknown> | null,
+  managedKeys: readonly string[] = ['static_ip_pricing', 'proxy_cheap'],
+): Record<string, unknown> => {
+  const preserved: Record<string, unknown> = {}
+  if (!extraConfig || typeof extraConfig !== 'object' || Array.isArray(extraConfig)) {
+    return preserved
+  }
+  const managed = new Set(managedKeys)
+  for (const [key, value] of Object.entries(extraConfig)) {
+    if (!managed.has(key)) {
+      preserved[key] = value
+    }
+  }
+  return preserved
+}
+
+export const mergeConnectionExtraConfig = (
+  preserved: Record<string, unknown>,
+  updates: {
+    staticIpPricing?: AdminStaticIPPricingConfig
+    proxyCheap?: ProxyCheapSyncConfig
+  },
+): Record<string, unknown> => {
+  const next: Record<string, unknown> = { ...preserved }
+  if (updates.staticIpPricing && Object.keys(updates.staticIpPricing).length > 0) {
+    next.static_ip_pricing = updates.staticIpPricing
+  }
+  if (updates.proxyCheap) {
+    next.proxy_cheap = updates.proxyCheap
+  }
+  return next
+}
+
+export type ProductLineServiceTier = '' | 'basic' | 'dedicated' | 'premium'
+export type ProductLineBadgeStyle = 'neutral' | 'primary'
+export type ProductLineProtocolOption = 'HTTP' | 'HTTPS' | 'SOCKS5'
+
+export const PRODUCT_LINE_SERVICE_TIERS = ['basic', 'dedicated', 'premium'] as const
+export const PRODUCT_LINE_PROTOCOLS: readonly ProductLineProtocolOption[] = ['HTTP', 'HTTPS', 'SOCKS5']
+
+export interface ProductLineLocalizedFields {
+  'zh-CN': string
+  'zh-TW': string
+  'en-US': string
+}
+
+export interface ProductLineCapabilityDraft {
+  service_tier: ProductLineServiceTier
+  badge_text: ProductLineLocalizedFields
+  badge_style: ProductLineBadgeStyle
+  bandwidth_label: ProductLineLocalizedFields
+  bandwidth_desc: ProductLineLocalizedFields
+  use_case: ProductLineLocalizedFields
+  high_bandwidth: boolean
+  protocols: ProductLineProtocolOption[]
+  supports_change_password: boolean
+  supports_change_bandwidth: boolean
+  whitelist: boolean
+  supports_udp: boolean
+}
+
+const createEmptyLocalizedFields = (): ProductLineLocalizedFields => ({
+  'zh-CN': '',
+  'zh-TW': '',
+  'en-US': '',
+})
+
+export const createEmptyCapabilityDraft = (): ProductLineCapabilityDraft => ({
+  service_tier: '',
+  badge_text: createEmptyLocalizedFields(),
+  badge_style: 'neutral',
+  bandwidth_label: createEmptyLocalizedFields(),
+  bandwidth_desc: createEmptyLocalizedFields(),
+  use_case: createEmptyLocalizedFields(),
+  high_bandwidth: false,
+  protocols: [],
+  supports_change_password: false,
+  supports_change_bandwidth: false,
+  whitelist: false,
+  supports_udp: false,
+})
+
+const readLocalizedFieldsFromRaw = (raw: unknown): ProductLineLocalizedFields => {
+  if (typeof raw === 'string') {
+    return { 'zh-CN': raw.trim(), 'zh-TW': '', 'en-US': '' }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return createEmptyLocalizedFields()
+  }
+  const map = raw as Record<string, unknown>
+  return {
+    'zh-CN': typeof map['zh-CN'] === 'string' ? map['zh-CN'] : '',
+    'zh-TW': typeof map['zh-TW'] === 'string' ? map['zh-TW'] : '',
+    'en-US': typeof map['en-US'] === 'string' ? map['en-US'] : '',
+  }
+}
+
+export const parseCapabilityContractToDraft = (
+  contract?: Record<string, unknown> | null,
+): ProductLineCapabilityDraft => {
+  const draft = createEmptyCapabilityDraft()
+  if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
+    return draft
+  }
+
+  const rawTier = String(contract.service_tier || '').trim().toLowerCase()
+  if (rawTier === 'basic' || rawTier === 'dedicated' || rawTier === 'premium') {
+    draft.service_tier = rawTier
+  }
+
+  draft.badge_text = readLocalizedFieldsFromRaw(contract.badge_text)
+  const rawBadgeStyle = String(contract.badge_style || '').trim().toLowerCase()
+  draft.badge_style = rawBadgeStyle === 'primary' ? 'primary' : 'neutral'
+
+  draft.bandwidth_label = readLocalizedFieldsFromRaw(contract.bandwidth_label)
+  draft.bandwidth_desc = readLocalizedFieldsFromRaw(contract.bandwidth_desc)
+  draft.use_case = readLocalizedFieldsFromRaw(contract.use_case)
+  draft.high_bandwidth = contract.high_bandwidth === true
+
+  if (Array.isArray(contract.protocols)) {
+    const selected = new Set(
+      contract.protocols
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim().toUpperCase()),
+    )
+    draft.protocols = PRODUCT_LINE_PROTOCOLS.filter((proto) => selected.has(proto))
+  }
+
+  draft.supports_change_password = contract.supports_change_password === true
+  draft.supports_change_bandwidth = contract.supports_change_bandwidth === true
+  draft.whitelist = contract.whitelist === true
+  draft.supports_udp = contract.supports_udp === true || contract.udp === true
+
+  return draft
+}
+
+const buildLocalizedMapPreservingExtra = (
+  existingRaw: unknown,
+  fields: ProductLineLocalizedFields,
+): Record<string, string> | undefined => {
+  const next: Record<string, string> = {}
+  if (existingRaw && typeof existingRaw === 'object' && !Array.isArray(existingRaw)) {
+    for (const [localeKey, value] of Object.entries(existingRaw as Record<string, unknown>)) {
+      if (
+        localeKey !== 'zh-CN'
+        && localeKey !== 'zh-TW'
+        && localeKey !== 'en-US'
+        && typeof value === 'string'
+        && value.trim() !== ''
+      ) {
+        next[localeKey] = value.trim()
+      }
+    }
+  }
+  for (const localeKey of ['zh-CN', 'zh-TW', 'en-US'] as const) {
+    const trimmed = String(fields[localeKey] || '').trim()
+    if (trimmed) {
+      next[localeKey] = trimmed
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
+const applyBooleanCapabilityKey = (
+  target: Record<string, unknown>,
+  base: Record<string, unknown>,
+  key: string,
+  value: boolean,
+) => {
+  if (value) {
+    target[key] = true
+  } else if (key in base) {
+    target[key] = false
+  } else {
+    delete target[key]
+  }
+}
+
+export const applyCapabilityDraftToContract = (
+  baseContract: Record<string, unknown> | null | undefined,
+  draft: ProductLineCapabilityDraft,
+): Record<string, unknown> => {
+  const base =
+    baseContract && typeof baseContract === 'object' && !Array.isArray(baseContract)
+      ? baseContract
+      : {}
+  const next: Record<string, unknown> = { ...base }
+
+  if (draft.service_tier) {
+    next.service_tier = draft.service_tier
+  } else {
+    delete next.service_tier
+  }
+
+  for (const field of ['badge_text', 'bandwidth_label', 'bandwidth_desc', 'use_case'] as const) {
+    const built = buildLocalizedMapPreservingExtra(base[field], draft[field])
+    if (built) {
+      next[field] = built
+    } else {
+      delete next[field]
+    }
+  }
+
+  if (draft.badge_style === 'primary' || next.badge_text || 'badge_style' in base) {
+    next.badge_style = draft.badge_style
+  } else {
+    delete next.badge_style
+  }
+
+  const normalizedProtocols = PRODUCT_LINE_PROTOCOLS.filter((proto) => draft.protocols.includes(proto))
+  if (normalizedProtocols.length > 0) {
+    next.protocols = normalizedProtocols
+  } else {
+    delete next.protocols
+  }
+
+  applyBooleanCapabilityKey(next, base, 'high_bandwidth', draft.high_bandwidth)
+  applyBooleanCapabilityKey(next, base, 'supports_change_password', draft.supports_change_password)
+  applyBooleanCapabilityKey(next, base, 'supports_change_bandwidth', draft.supports_change_bandwidth)
+  applyBooleanCapabilityKey(next, base, 'whitelist', draft.whitelist)
+  if ('udp' in next) {
+    delete next.udp
+  }
+  applyBooleanCapabilityKey(next, base, 'supports_udp', draft.supports_udp)
+
+  return next
+}
+
+export interface StaticIPInstancePortEntry {
+  protocol: 'http' | 'https' | 'socks5'
+  label: string
+  port: string
+}
+
+export const extractStaticIPAuthMode = (
+  item: Pick<AdminStaticIPInstance, 'auth_mode' | 'provider_meta'> | null | undefined,
+): string => {
+  const direct = String(item?.auth_mode || '').trim().toLowerCase()
+  if (direct) return direct
+  const metaAuth = item?.provider_meta?.auth_mode
+  return typeof metaAuth === 'string' ? metaAuth.trim().toLowerCase() : ''
+}
+
+export const extractStaticIPISPName = (
+  item: Pick<AdminStaticIPInstance, 'provider_meta'> | null | undefined,
+): string => {
+  const raw = item?.provider_meta?.isp_name
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+export const extractStaticIPPorts = (
+  item: Pick<AdminStaticIPInstance, 'provider_meta'> | null | undefined,
+): StaticIPInstancePortEntry[] => {
+  const rawPorts = item?.provider_meta?.ports
+  if (!rawPorts || typeof rawPorts !== 'object' || Array.isArray(rawPorts)) {
+    return []
+  }
+  const map = rawPorts as Record<string, unknown>
+  const entries: StaticIPInstancePortEntry[] = []
+  const order: Array<{ key: 'http' | 'https' | 'socks5'; label: string }> = [
+    { key: 'http', label: 'HTTP' },
+    { key: 'https', label: 'HTTPS' },
+    { key: 'socks5', label: 'SOCKS5' },
+  ]
+  for (const { key, label } of order) {
+    const val = map[key]
+    if (val === null || val === undefined) continue
+    const port = String(val).trim()
+    if (port && port !== '0') {
+      entries.push({ protocol: key, label, port })
+    }
+  }
+  return entries
 }

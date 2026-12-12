@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, Calculator, CalendarClock, ChevronLeft, ChevronRight, Globe, Layers, Plus, RefreshCw, RotateCcw, Route, UploadCloud, X } from 'lucide-vue-next'
+import { AlertTriangle, Calculator, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Globe, Layers, Plus, RefreshCw, RotateCcw, Route, UploadCloud, X } from 'lucide-vue-next'
 import type { AdminSiteConnection } from '@/api/types'
 import {
   staticIpSupplyAPI,
@@ -37,14 +37,20 @@ import { useAdminAuthStore } from '@/stores/auth'
 import { formatDate, getLocalizedText } from '@/utils/format'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import {
+  PRODUCT_LINE_PROTOCOLS,
+  applyCapabilityDraftToContract,
   buildStaticIPRenewSpecKey,
+  createEmptyCapabilityDraft,
   formatStaticIPDiscountRate,
   formatStaticIPSpecSummary,
   getConnectionProtocolLabelKey,
   getPriceRoundingModeLabelKey,
   isActiveStaticIPDiscountRate,
+  isProxyCheapProtocol,
   isStaticProxyProtocol,
   isValidStaticIPCountryCode,
+  parseCapabilityContractToDraft,
+  parseProxyCheapSyncConfig,
   parseStaticIPAffiliateRate,
   parseStaticIPSpecKey,
   resolveStaticIPAffiliateMode,
@@ -52,10 +58,15 @@ import {
   resolveStaticIPCityDisplayName,
   resolveStaticIPCountryCodeInput,
   resolveStaticIPCountryDisplayName,
+  type ProductLineBadgeStyle,
+  type ProductLineCapabilityDraft,
+  type ProductLineProtocolOption,
+  type ProductLineServiceTier,
   type StaticIPAffiliateMode,
 } from '@/utils/staticIp'
 
 const ALL_VALUE = '__all__'
+const NONE_VALUE = '__none__'
 const PRESET_COUNTRIES = ['US', 'JP', 'SG', 'GB', 'DE', 'HK', 'TW', 'KR', 'CA', 'AU']
 const pageSizeOptions = [10, 20, 50, 100]
 
@@ -170,6 +181,10 @@ const lineDialogOpen = ref(false)
 const savingLine = ref(false)
 const editingLineId = ref<number | null>(null)
 const lineAffiliateRateError = ref('')
+const lineCapabilityJsonOpen = ref(false)
+const lineCapabilityJsonError = ref('')
+let capabilityBaseContract: Record<string, unknown> = {}
+const capabilityDraft = reactive<ProductLineCapabilityDraft>(createEmptyCapabilityDraft())
 const lineForm = reactive({
   code: '',
   proxy_category: 'residential',
@@ -206,6 +221,16 @@ const sortedConnections = computed(() =>
     .filter((conn) => isStaticProxyProtocol(conn.protocol))
     .sort((a, b) => a.id - b.id),
 )
+
+const selectedSyncConnection = computed(() =>
+  sortedConnections.value.find((conn) => String(conn.id) === String(syncForm.connection_id)) || null,
+)
+
+const selectedSyncProxyCheapScope = computed(() => {
+  const conn = selectedSyncConnection.value
+  if (!conn || !isProxyCheapProtocol(conn.protocol)) return null
+  return parseProxyCheapSyncConfig(conn.extra_config)
+})
 
 const countryDisplayName = (code: string) =>
   resolveStaticIPCountryDisplayName(code, undefined, locale.value, catalogCountries.value)
@@ -721,6 +746,82 @@ const validateLineAffiliateRateOnBlur = () => {
   lineAffiliateRateError.value = resolved.ok ? '' : t('staticIpSupply.messages.invalidAffiliateRate')
 }
 
+const assignCapabilityDraft = (next: ProductLineCapabilityDraft) => {
+  capabilityDraft.service_tier = next.service_tier
+  capabilityDraft.badge_style = next.badge_style
+  capabilityDraft.high_bandwidth = next.high_bandwidth
+  capabilityDraft.protocols = [...next.protocols]
+  capabilityDraft.supports_change_password = next.supports_change_password
+  capabilityDraft.supports_change_bandwidth = next.supports_change_bandwidth
+  capabilityDraft.whitelist = next.whitelist
+  capabilityDraft.supports_udp = next.supports_udp
+  capabilityDraft.badge_text = { ...next.badge_text }
+  capabilityDraft.bandwidth_label = { ...next.bandwidth_label }
+  capabilityDraft.bandwidth_desc = { ...next.bandwidth_desc }
+  capabilityDraft.use_case = { ...next.use_case }
+}
+
+const syncCapabilityDraftToJson = () => {
+  const next = applyCapabilityDraftToContract(capabilityBaseContract, capabilityDraft)
+  capabilityBaseContract = next
+  lineForm.capability_json = JSON.stringify(next, null, 2)
+  lineCapabilityJsonError.value = ''
+}
+
+const handleCapabilityServiceTierChange = (raw: string) => {
+  capabilityDraft.service_tier = (raw === NONE_VALUE ? '' : raw) as ProductLineServiceTier
+  syncCapabilityDraftToJson()
+}
+
+const handleCapabilityBadgeStyleChange = (raw: string) => {
+  capabilityDraft.badge_style = (raw === 'primary' ? 'primary' : 'neutral') as ProductLineBadgeStyle
+  syncCapabilityDraftToJson()
+}
+
+const toggleCapabilityProtocol = (proto: ProductLineProtocolOption) => {
+  const idx = capabilityDraft.protocols.indexOf(proto)
+  if (idx >= 0) {
+    capabilityDraft.protocols.splice(idx, 1)
+  } else {
+    capabilityDraft.protocols.push(proto)
+  }
+  syncCapabilityDraftToJson()
+}
+
+const handleCapabilitySwitchChange = (
+  key: 'high_bandwidth' | 'supports_change_password' | 'supports_change_bandwidth' | 'whitelist' | 'supports_udp',
+  nextVal: boolean,
+) => {
+  capabilityDraft[key] = nextVal
+  syncCapabilityDraftToJson()
+}
+
+const handleCapabilityJsonInput = (rawVal: string | number) => {
+  const text = String(rawVal)
+  lineForm.capability_json = text
+  const trimmed = text.trim()
+  if (!trimmed) {
+    capabilityBaseContract = {}
+    assignCapabilityDraft(createEmptyCapabilityDraft())
+    lineCapabilityJsonError.value = ''
+    return
+  }
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      lineCapabilityJsonError.value = t('staticIpSupply.messages.invalidCapabilityJson')
+      return
+    }
+    capabilityBaseContract = parsed as Record<string, unknown>
+    assignCapabilityDraft(parseCapabilityContractToDraft(capabilityBaseContract))
+    lineCapabilityJsonError.value = ''
+  } catch (err: any) {
+    lineCapabilityJsonError.value = err?.message
+      ? `${t('staticIpSupply.messages.invalidCapabilityJson')}: ${err.message}`
+      : t('staticIpSupply.messages.invalidCapabilityJson')
+  }
+}
+
 const openCreateLineDialog = () => {
   editingLineId.value = null
   lineForm.code = ''
@@ -736,7 +837,11 @@ const openCreateLineDialog = () => {
   lineForm.desc_zh_cn = ''
   lineForm.desc_zh_tw = ''
   lineForm.desc_en_us = ''
+  capabilityBaseContract = {}
+  assignCapabilityDraft(createEmptyCapabilityDraft())
   lineForm.capability_json = '{}'
+  lineCapabilityJsonOpen.value = false
+  lineCapabilityJsonError.value = ''
   lineDialogOpen.value = true
 }
 
@@ -758,7 +863,15 @@ const openEditLineDialog = (line: StaticIPProductLine) => {
   lineForm.desc_zh_cn = line.description?.['zh-CN'] || ''
   lineForm.desc_zh_tw = line.description?.['zh-TW'] || ''
   lineForm.desc_en_us = line.description?.['en-US'] || ''
-  lineForm.capability_json = JSON.stringify(line.capability_contract || {}, null, 2)
+  const initialContract =
+    line.capability_contract && typeof line.capability_contract === 'object' && !Array.isArray(line.capability_contract)
+      ? { ...line.capability_contract }
+      : {}
+  capabilityBaseContract = initialContract
+  assignCapabilityDraft(parseCapabilityContractToDraft(initialContract))
+  lineForm.capability_json = JSON.stringify(initialContract, null, 2)
+  lineCapabilityJsonOpen.value = false
+  lineCapabilityJsonError.value = ''
   lineDialogOpen.value = true
 }
 
@@ -791,12 +904,17 @@ const handleSaveLine = async () => {
     try {
       const parsed = JSON.parse(rawJson)
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        lineCapabilityJsonOpen.value = true
+        lineCapabilityJsonError.value = t('staticIpSupply.messages.invalidCapabilityJson')
         notifyError(t('staticIpSupply.messages.invalidCapabilityJson'))
         return
       }
       capabilityContract = parsed as Record<string, unknown>
     } catch (err: any) {
-      notifyError(err?.message ? `${t('staticIpSupply.messages.invalidCapabilityJson')}: ${err.message}` : t('staticIpSupply.messages.invalidCapabilityJson'))
+      const msg = err?.message ? `${t('staticIpSupply.messages.invalidCapabilityJson')}: ${err.message}` : t('staticIpSupply.messages.invalidCapabilityJson')
+      lineCapabilityJsonOpen.value = true
+      lineCapabilityJsonError.value = msg
+      notifyError(msg)
       return
     }
   }
@@ -1119,6 +1237,14 @@ const stockStatusVariant = (status?: string): 'default' | 'secondary' | 'destruc
 const stockStatusLabel = (status?: string) => {
   const normalized = status && ['in_stock', 'low_stock', 'out_of_stock', 'unknown'].includes(status) ? status : 'unknown'
   return t(`staticIpSupply.routes.stockStatus.${normalized}`)
+}
+
+const formatRouteStockBadgeText = (item: Pick<StaticIPRouteAdminView, 'stock_mode' | 'stock_status' | 'stock_quantity'>) => {
+  const label = stockStatusLabel(item.stock_status)
+  if (item.stock_mode === 'exact' && typeof item.stock_quantity === 'number' && item.stock_quantity >= 0) {
+    return `${label} · ${item.stock_quantity}`
+  }
+  return label
 }
 
 const lineDisplayName = (line: StaticIPProductLine) =>
@@ -1492,7 +1618,7 @@ onMounted(async () => {
                       :variant="stockStatusVariant(item.stock_status)"
                       :data-testid="`route-stock-status-badge-${item.id}`"
                     >
-                      {{ stockStatusLabel(item.stock_status) }}
+                      {{ formatRouteStockBadgeText(item) }}
                     </Badge>
                   </TableCell>
                   <TableCell class="whitespace-nowrap">
@@ -2280,6 +2406,37 @@ onMounted(async () => {
               :placeholder="t('staticIpSupply.syncDialog.connectionPlaceholder')"
             />
           </div>
+          <div
+            v-if="selectedSyncProxyCheapScope"
+            data-testid="sync-proxy-cheap-summary"
+            class="space-y-1.5 rounded-lg border border-sky-200 bg-sky-50/70 p-3 text-xs text-sky-950 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-100"
+          >
+            <div class="font-medium">{{ t('staticIpSupply.syncDialog.proxyCheapScopeTitle') }}</div>
+            <div class="flex flex-wrap gap-x-3 gap-y-1 text-sky-900/90 dark:text-sky-200">
+              <span>{{ t('staticIpSupply.syncDialog.proxyCheapScopeServices', { count: selectedSyncProxyCheapScope.services.length }) }}</span>
+              <span>
+                {{
+                  selectedSyncProxyCheapScope.countries && selectedSyncProxyCheapScope.countries.length > 0
+                    ? t('staticIpSupply.syncDialog.proxyCheapScopeCountriesList', { countries: selectedSyncProxyCheapScope.countries.join(', ') })
+                    : t('staticIpSupply.syncDialog.proxyCheapScopeCountriesAll')
+                }}
+              </span>
+              <span>
+                {{
+                  selectedSyncProxyCheapScope.location_granularity === 'city'
+                    ? t('staticIpSupply.syncDialog.proxyCheapScopeGranularityCity', { countries: (selectedSyncProxyCheapScope.city_countries || []).join(', ') })
+                    : t('staticIpSupply.syncDialog.proxyCheapScopeGranularityCountry')
+                }}
+              </span>
+              <span>{{ t('staticIpSupply.syncDialog.proxyCheapScopePeriods', { periods: selectedSyncProxyCheapScope.periods_months.join(' / ') }) }}</span>
+              <span v-if="selectedSyncProxyCheapScope.coupon_code">
+                {{ t('staticIpSupply.syncDialog.proxyCheapScopeCoupon', { code: selectedSyncProxyCheapScope.coupon_code }) }}
+              </span>
+            </div>
+            <p class="leading-relaxed text-sky-900/80 dark:text-sky-200/80">
+              {{ t('staticIpSupply.syncDialog.proxyCheapLatencyTip') }}
+            </p>
+          </div>
           <div class="space-y-1.5">
             <Label>{{ t('staticIpSupply.syncDialog.productLine') }}</Label>
             <Select v-model="syncForm.product_line_id">
@@ -2445,7 +2602,7 @@ onMounted(async () => {
     </Dialog>
 
     <Dialog v-model:open="lineDialogOpen">
-      <DialogScrollContent class="max-w-xl" data-testid="product-line-dialog">
+      <DialogScrollContent class="max-w-2xl" data-testid="product-line-dialog">
         <DialogHeader>
           <DialogTitle>
             {{ editingLineId ? t('staticIpSupply.lines.dialog.editTitle', { id: editingLineId }) : t('staticIpSupply.lines.dialog.createTitle') }}
@@ -2589,9 +2746,297 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div class="space-y-1.5">
-            <Label for="line-capability-json">{{ t('staticIpSupply.lines.dialog.capabilityContract') }}</Label>
-            <Textarea id="line-capability-json" v-model="lineForm.capability_json" name="capability_json" rows="4" class="font-mono text-xs" />
+          <div class="space-y-4 rounded-lg border border-border bg-muted/20 p-4" data-testid="line-capability-structured-form">
+            <div>
+              <div class="text-sm font-medium text-foreground">
+                {{ t('staticIpSupply.lines.dialog.capabilitySectionTitle') }}
+              </div>
+              <p class="mt-0.5 text-xs text-muted-foreground">
+                {{ t('staticIpSupply.lines.dialog.capabilitySectionHint') }}
+              </p>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div class="space-y-1.5">
+                <Label for="line-cap-service-tier">{{ t('staticIpSupply.lines.dialog.serviceTier') }}</Label>
+                <Select
+                  :model-value="capabilityDraft.service_tier || NONE_VALUE"
+                  @update:model-value="handleCapabilityServiceTierChange(String($event))"
+                >
+                  <SelectTrigger id="line-cap-service-tier" class="h-9 w-full" data-testid="line-cap-service-tier">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem :value="NONE_VALUE">{{ t('staticIpSupply.lines.dialog.serviceTierNone') }}</SelectItem>
+                    <SelectItem value="basic">{{ t('staticIpSupply.lines.dialog.serviceTierBasic') }}</SelectItem>
+                    <SelectItem value="dedicated">{{ t('staticIpSupply.lines.dialog.serviceTierDedicated') }}</SelectItem>
+                    <SelectItem value="premium">{{ t('staticIpSupply.lines.dialog.serviceTierPremium') }}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p class="text-[11px] text-muted-foreground">{{ t('staticIpSupply.lines.dialog.serviceTierHint') }}</p>
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-badge-style">{{ t('staticIpSupply.lines.dialog.badgeStyle') }}</Label>
+                <Select
+                  :model-value="capabilityDraft.badge_style"
+                  @update:model-value="handleCapabilityBadgeStyleChange(String($event))"
+                >
+                  <SelectTrigger id="line-cap-badge-style" class="h-9 w-full" data-testid="line-cap-badge-style">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="neutral">{{ t('staticIpSupply.lines.dialog.badgeStyleNeutral') }}</SelectItem>
+                    <SelectItem value="primary">{{ t('staticIpSupply.lines.dialog.badgeStylePrimary') }}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div class="flex items-start justify-between gap-3 rounded-md border border-border bg-background px-3 py-2.5">
+              <div class="space-y-0.5">
+                <Label for="line-cap-high-bandwidth" class="text-xs font-medium">
+                  {{ t('staticIpSupply.lines.dialog.highBandwidth') }}
+                </Label>
+                <p class="text-[11px] text-muted-foreground">
+                  {{ t('staticIpSupply.lines.dialog.highBandwidthHint') }}
+                </p>
+              </div>
+              <Switch
+                id="line-cap-high-bandwidth"
+                :model-value="capabilityDraft.high_bandwidth"
+                data-testid="line-cap-high-bandwidth"
+                @update:model-value="handleCapabilitySwitchChange('high_bandwidth', Boolean($event))"
+              />
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div class="space-y-1.5">
+                <Label for="line-cap-badge-zh-cn">{{ t('staticIpSupply.lines.dialog.badgeTextZhCN') }}</Label>
+                <Input
+                  id="line-cap-badge-zh-cn"
+                  v-model="capabilityDraft.badge_text['zh-CN']"
+                  class="h-9"
+                  data-testid="line-cap-badge-zh-cn"
+                  :placeholder="t('staticIpSupply.lines.dialog.badgeTextPlaceholder')"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-badge-zh-tw">{{ t('staticIpSupply.lines.dialog.badgeTextZhTW') }}</Label>
+                <Input
+                  id="line-cap-badge-zh-tw"
+                  v-model="capabilityDraft.badge_text['zh-TW']"
+                  class="h-9"
+                  data-testid="line-cap-badge-zh-tw"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-badge-en-us">{{ t('staticIpSupply.lines.dialog.badgeTextEnUS') }}</Label>
+                <Input
+                  id="line-cap-badge-en-us"
+                  v-model="capabilityDraft.badge_text['en-US']"
+                  class="h-9"
+                  data-testid="line-cap-badge-en-us"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div class="space-y-1.5">
+                <Label for="line-cap-bw-label-zh-cn">{{ t('staticIpSupply.lines.dialog.bandwidthLabelZhCN') }}</Label>
+                <Input
+                  id="line-cap-bw-label-zh-cn"
+                  v-model="capabilityDraft.bandwidth_label['zh-CN']"
+                  class="h-9"
+                  data-testid="line-cap-bw-label-zh-cn"
+                  :placeholder="t('staticIpSupply.lines.dialog.bandwidthLabelPlaceholder')"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-bw-label-zh-tw">{{ t('staticIpSupply.lines.dialog.bandwidthLabelZhTW') }}</Label>
+                <Input
+                  id="line-cap-bw-label-zh-tw"
+                  v-model="capabilityDraft.bandwidth_label['zh-TW']"
+                  class="h-9"
+                  data-testid="line-cap-bw-label-zh-tw"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-bw-label-en-us">{{ t('staticIpSupply.lines.dialog.bandwidthLabelEnUS') }}</Label>
+                <Input
+                  id="line-cap-bw-label-en-us"
+                  v-model="capabilityDraft.bandwidth_label['en-US']"
+                  class="h-9"
+                  data-testid="line-cap-bw-label-en-us"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div class="space-y-1.5">
+                <Label for="line-cap-bw-desc-zh-cn">{{ t('staticIpSupply.lines.dialog.bandwidthDescZhCN') }}</Label>
+                <Input
+                  id="line-cap-bw-desc-zh-cn"
+                  v-model="capabilityDraft.bandwidth_desc['zh-CN']"
+                  class="h-9"
+                  data-testid="line-cap-bw-desc-zh-cn"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-bw-desc-zh-tw">{{ t('staticIpSupply.lines.dialog.bandwidthDescZhTW') }}</Label>
+                <Input
+                  id="line-cap-bw-desc-zh-tw"
+                  v-model="capabilityDraft.bandwidth_desc['zh-TW']"
+                  class="h-9"
+                  data-testid="line-cap-bw-desc-zh-tw"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-bw-desc-en-us">{{ t('staticIpSupply.lines.dialog.bandwidthDescEnUS') }}</Label>
+                <Input
+                  id="line-cap-bw-desc-en-us"
+                  v-model="capabilityDraft.bandwidth_desc['en-US']"
+                  class="h-9"
+                  data-testid="line-cap-bw-desc-en-us"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div class="space-y-1.5">
+                <Label for="line-cap-use-case-zh-cn">{{ t('staticIpSupply.lines.dialog.useCaseZhCN') }}</Label>
+                <Input
+                  id="line-cap-use-case-zh-cn"
+                  v-model="capabilityDraft.use_case['zh-CN']"
+                  class="h-9"
+                  data-testid="line-cap-use-case-zh-cn"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-use-case-zh-tw">{{ t('staticIpSupply.lines.dialog.useCaseZhTW') }}</Label>
+                <Input
+                  id="line-cap-use-case-zh-tw"
+                  v-model="capabilityDraft.use_case['zh-TW']"
+                  class="h-9"
+                  data-testid="line-cap-use-case-zh-tw"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="line-cap-use-case-en-us">{{ t('staticIpSupply.lines.dialog.useCaseEnUS') }}</Label>
+                <Input
+                  id="line-cap-use-case-en-us"
+                  v-model="capabilityDraft.use_case['en-US']"
+                  class="h-9"
+                  data-testid="line-cap-use-case-en-us"
+                  @input="syncCapabilityDraftToJson"
+                />
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="text-xs font-medium text-foreground">{{ t('staticIpSupply.lines.dialog.protocols') }}</div>
+              <div class="flex flex-wrap gap-3">
+                <label
+                  v-for="proto in PRODUCT_LINE_PROTOCOLS"
+                  :key="proto"
+                  class="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-1.5 text-xs"
+                >
+                  <input
+                    type="checkbox"
+                    class="h-4 w-4 rounded border-input accent-primary"
+                    :checked="capabilityDraft.protocols.includes(proto)"
+                    :data-testid="`line-cap-protocol-${proto}`"
+                    @change="toggleCapabilityProtocol(proto)"
+                  />
+                  <span>{{ proto }}</span>
+                </label>
+              </div>
+              <p class="text-[11px] text-muted-foreground">{{ t('staticIpSupply.lines.dialog.protocolsHint') }}</p>
+            </div>
+
+            <div class="space-y-2">
+              <div class="text-xs font-medium text-foreground">{{ t('staticIpSupply.lines.dialog.capabilityFlags') }}</div>
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label class="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                  <span>{{ t('staticIpSupply.lines.dialog.supportsChangePassword') }}</span>
+                  <Switch
+                    :model-value="capabilityDraft.supports_change_password"
+                    data-testid="line-cap-change-password"
+                    @update:model-value="handleCapabilitySwitchChange('supports_change_password', Boolean($event))"
+                  />
+                </label>
+                <label class="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                  <span>{{ t('staticIpSupply.lines.dialog.supportsChangeBandwidth') }}</span>
+                  <Switch
+                    :model-value="capabilityDraft.supports_change_bandwidth"
+                    data-testid="line-cap-change-bandwidth"
+                    @update:model-value="handleCapabilitySwitchChange('supports_change_bandwidth', Boolean($event))"
+                  />
+                </label>
+                <label class="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                  <span>{{ t('staticIpSupply.lines.dialog.whitelist') }}</span>
+                  <Switch
+                    :model-value="capabilityDraft.whitelist"
+                    data-testid="line-cap-whitelist"
+                    @update:model-value="handleCapabilitySwitchChange('whitelist', Boolean($event))"
+                  />
+                </label>
+                <label class="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                  <span>{{ t('staticIpSupply.lines.dialog.supportsUdp') }}</span>
+                  <Switch
+                    :model-value="capabilityDraft.supports_udp"
+                    data-testid="line-cap-supports-udp"
+                    @update:model-value="handleCapabilitySwitchChange('supports_udp', Boolean($event))"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div class="rounded-md border border-border bg-background">
+              <button
+                type="button"
+                class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
+                :aria-expanded="lineCapabilityJsonOpen"
+                data-testid="line-capability-json-toggle"
+                @click="lineCapabilityJsonOpen = !lineCapabilityJsonOpen"
+              >
+                <span>{{ t('staticIpSupply.lines.dialog.advancedJsonToggle') }}</span>
+                <ChevronDown
+                  class="h-4 w-4 shrink-0 transition-transform"
+                  :class="lineCapabilityJsonOpen ? 'rotate-180' : ''"
+                  aria-hidden="true"
+                />
+              </button>
+              <div v-if="lineCapabilityJsonOpen" class="space-y-1.5 border-t border-border p-3">
+                <Label for="line-capability-json" class="sr-only">{{ t('staticIpSupply.lines.dialog.capabilityContract') }}</Label>
+                <Textarea
+                  id="line-capability-json"
+                  :model-value="lineForm.capability_json"
+                  name="capability_json"
+                  rows="5"
+                  class="font-mono text-xs"
+                  data-testid="line-capability-json-input"
+                  :aria-invalid="Boolean(lineCapabilityJsonError)"
+                  @update:model-value="handleCapabilityJsonInput"
+                />
+                <p v-if="lineCapabilityJsonError" role="alert" class="text-xs text-destructive" data-testid="line-capability-json-error">
+                  {{ lineCapabilityJsonError }}
+                </p>
+                <p class="text-[11px] text-muted-foreground">
+                  {{ t('staticIpSupply.lines.dialog.advancedJsonHint') }}
+                </p>
+              </div>
+            </div>
           </div>
           <DialogFooter class="gap-2">
             <Button type="button" variant="outline" @click="lineDialogOpen = false">

@@ -45,6 +45,9 @@ import {
   canAssignManualStaticIP,
   canReclaimManualStaticIP,
   createEmptyRenewPlanDraft,
+  extractStaticIPAuthMode,
+  extractStaticIPISPName,
+  extractStaticIPPorts,
   extractStaticIPPricingConfig,
   flattenStaticProxyAreas,
   formatExpiryRemaining,
@@ -654,6 +657,22 @@ const openDetailDialog = (item: AdminStaticIPInstance) => {
 const detailConnectionString = computed(() =>
   detailInstance.value ? formatStaticIPConnectionString(detailInstance.value) : '-',
 )
+
+const detailAuthMode = computed(() => extractStaticIPAuthMode(detailInstance.value))
+
+const detailAuthModeLabel = computed(() => {
+  switch (detailAuthMode.value) {
+    case 'userpass':
+      return t('staticIps.detailDialog.authModeUserpass')
+    case 'whitelist':
+      return t('staticIps.detailDialog.authModeWhitelist')
+    default:
+      return detailAuthMode.value
+  }
+})
+
+const detailISPName = computed(() => extractStaticIPISPName(detailInstance.value))
+const detailPorts = computed(() => extractStaticIPPorts(detailInstance.value))
 
 const formatInstanceRegion = (item: AdminStaticIPInstance) =>
   formatStaticIPRegion(item, {
@@ -1865,6 +1884,14 @@ onMounted(async () => {
             >
               {{ isManualStaticIPInstance(detailInstance) ? t('staticIps.manual.source.manualBadge') : t('staticIps.manual.source.upstreamBadge') }}
             </Badge>
+            <Badge
+              v-if="detailAuthMode"
+              variant="secondary"
+              class="text-xs"
+              data-testid="admin-detail-auth-mode-badge"
+            >
+              {{ t('staticIps.detailDialog.authMode') }}: {{ detailAuthModeLabel }}
+            </Badge>
           </DialogTitle>
         </DialogHeader>
 
@@ -2017,6 +2044,10 @@ onMounted(async () => {
                   ({{ formatInstanceProxyType(detailInstance.proxy_type) }})
                 </span>
               </div>
+              <div v-if="detailISPName" class="mt-1.5 text-xs text-muted-foreground" data-testid="admin-detail-isp-name">
+                {{ t('staticIps.detailDialog.ispName') }}:
+                <span class="text-foreground">{{ detailISPName }}</span>
+              </div>
             </div>
             <div class="rounded-lg border border-border p-3">
               <div class="text-xs text-muted-foreground">{{ t('staticIps.detailDialog.credentials') }}</div>
@@ -2025,6 +2056,22 @@ onMounted(async () => {
                 <div>{{ t('staticIps.detailDialog.exitIp') }}: {{ detailInstance.exit_ip || '-' }}</div>
                 <div>{{ t('staticIps.detailDialog.username') }}: {{ detailInstance.username || '-' }}</div>
                 <div>{{ t('staticIps.detailDialog.password') }}: {{ detailInstance.password || '-' }}</div>
+              </div>
+              <div
+                v-if="detailPorts.length > 0"
+                class="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 text-xs"
+                data-testid="admin-detail-ports"
+              >
+                <span class="text-muted-foreground">{{ t('staticIps.detailDialog.ports') }}:</span>
+                <Badge
+                  v-for="entry in detailPorts"
+                  :key="entry.protocol"
+                  variant="outline"
+                  class="font-mono text-[11px]"
+                  :data-testid="`admin-detail-port-${entry.protocol}`"
+                >
+                  {{ entry.label }}: {{ entry.port }}
+                </Badge>
               </div>
             </div>
             <div class="rounded-lg border border-border p-3">
@@ -2074,6 +2121,13 @@ onMounted(async () => {
               </Badge>
               <Badge v-if="detailInstance.capabilities?.renew_scope" variant="secondary" data-testid="detail-cap-renew-scope">
                 {{ t('staticIps.capabilities.renew_scope') }}: {{ detailInstance.capabilities.renew_scope }}
+              </Badge>
+              <Badge
+                v-if="detailInstance.capabilities?.max_renew_batch_size === 1"
+                variant="secondary"
+                data-testid="detail-cap-single-renew-only"
+              >
+                {{ t('staticIps.capabilities.single_renew_only') }}
               </Badge>
             </div>
           </div>

@@ -598,6 +598,27 @@ export interface AdminStaticIPPricingConfig {
   duration_discounts?: Record<string, number>
 }
 
+export type ProxyCheapServiceID =
+  | 'static-residential-ipv4'
+  | 'static-datacenter-ipv4'
+  | 'dedicated-mobile'
+
+export type ProxyCheapLocationGranularity = 'country' | 'city'
+
+export interface ProxyCheapServiceSelection {
+  service_id: ProxyCheapServiceID | string
+  plan_id: string
+}
+
+export interface ProxyCheapSyncConfig {
+  services: ProxyCheapServiceSelection[]
+  countries?: string[]
+  location_granularity: ProxyCheapLocationGranularity
+  city_countries?: string[]
+  periods_months: number[]
+  coupon_code?: string
+}
+
 export interface AdminSiteConnectionPingResult {
   site_name?: string
   protocol_version?: string
@@ -740,8 +761,12 @@ export interface AdminStaticIPSpec {
 export interface AdminStaticIPCapabilities {
   supports_catalog_sync: boolean
   supports_renew: boolean
+  max_renew_batch_size?: number
+  supports_upstream_refund?: boolean
   supports_change_password: boolean
   supports_change_bandwidth: boolean
+  supports_change_protocol?: boolean
+  supports_auth_mode_switch?: boolean
   supports_replace_ip: boolean
   supports_per_ip_whitelist: boolean
   supports_cancel_order: boolean
@@ -1073,6 +1098,12 @@ export interface AdminFulfillOrderFromManualPoolPayload {
   note?: string
 }
 
+export interface AdminStaticIPInstancePorts {
+  http?: string
+  https?: string
+  socks5?: string
+}
+
 export interface AdminStaticIPInstance {
   id: number
   source_type?: AdminStaticIPSourceType | string
@@ -1107,6 +1138,7 @@ export interface AdminStaticIPInstance {
   username: string
   password: string
   protocol: string
+  auth_mode?: string
   status: AdminStaticIPStatus | string
   native_type: number
   mbps: number

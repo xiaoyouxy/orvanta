@@ -335,4 +335,140 @@ describe('StaticIPSupply product lines affiliate UI', () => {
       expect.objectContaining({ affiliate_rate_percent: 0 }),
     )
   })
+
+  it('syncs structured capability_contract form with collapsible advanced JSON while preserving unknown keys', async () => {
+    await mountWithLines([
+      makeLine({
+        id: 9,
+        code: 'res_high_bw',
+        capability_contract: {
+          native_type: 1,
+          custom_note: 'keep-unknown',
+          service_tier: 'dedicated',
+          badge_text: { 'zh-CN': '高速推荐', 'en-US': 'High Speed' },
+          badge_style: 'primary',
+          high_bandwidth: true,
+          protocols: ['HTTP', 'SOCKS5'],
+          supports_change_password: true,
+        },
+      }),
+    ])
+
+    const editBtn = root.querySelector('[data-testid="edit-line-btn-9"]') as HTMLButtonElement
+    editBtn.click()
+    await nextTick()
+
+    expect(root.querySelector('[data-testid="line-capability-structured-form"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="line-capability-json-input"]')).toBeNull()
+    expect(root.querySelector<HTMLInputElement>('[data-testid="line-cap-badge-zh-cn"]')?.value).toBe('高速推荐')
+    expect(root.querySelector<HTMLInputElement>('[data-testid="line-cap-protocol-HTTP"]')?.checked).toBe(true)
+    expect(root.querySelector<HTMLInputElement>('[data-testid="line-cap-protocol-HTTPS"]')?.checked).toBe(false)
+
+    await setInputValue('[data-testid="line-cap-bw-label-zh-cn"]', '高速带宽 · 不限速')
+    const httpsBox = root.querySelector<HTMLInputElement>('[data-testid="line-cap-protocol-HTTPS"]')!
+    httpsBox.click()
+    await nextTick()
+
+    const toggleBtn = root.querySelector<HTMLButtonElement>('[data-testid="line-capability-json-toggle"]')!
+    toggleBtn.click()
+    await nextTick()
+
+    const textarea = root.querySelector<HTMLTextAreaElement>('[data-testid="line-capability-json-input"]')!
+    expect(textarea).not.toBeNull()
+    const syncedFromForm = JSON.parse(textarea.value)
+    expect(syncedFromForm).toMatchObject({
+      native_type: 1,
+      custom_note: 'keep-unknown',
+      service_tier: 'dedicated',
+      bandwidth_label: { 'zh-CN': '高速带宽 · 不限速' },
+      protocols: ['HTTP', 'HTTPS', 'SOCKS5'],
+      high_bandwidth: true,
+    })
+
+    textarea.value = JSON.stringify({
+      ...syncedFromForm,
+      service_tier: 'premium',
+      extra_custom: 42,
+    })
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    const tierWrapper = root.querySelector('[data-testid="line-cap-service-tier"]')?.closest('[data-mock-select]')
+    expect(tierWrapper?.getAttribute('data-model-value')).toBe('premium')
+
+    const form = root.querySelector('[data-testid="product-line-dialog"] form') as HTMLFormElement
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(staticIpSupplyAPI.updateProductLine).toHaveBeenCalledTimes(1))
+    expect(staticIpSupplyAPI.updateProductLine).toHaveBeenCalledWith(
+      9,
+      expect.objectContaining({
+        capability_contract: expect.objectContaining({
+          native_type: 1,
+          custom_note: 'keep-unknown',
+          extra_custom: 42,
+          service_tier: 'premium',
+          bandwidth_label: { 'zh-CN': '高速带宽 · 不限速' },
+          protocols: ['HTTP', 'HTTPS', 'SOCKS5'],
+        }),
+      }),
+    )
+  })
+
+  it('displays Proxy-Cheap sync scope summary and latency tip in the offer sync dialog', async () => {
+    vi.mocked(staticIpSupplyAPI.listProductLines).mockResolvedValue({ data: { data: [] } } as never)
+    vi.mocked(staticIpSupplyAPI.getHotCountries).mockResolvedValue({
+      data: { data: { countries: [], catalog_countries: [] } },
+    } as never)
+    vi.mocked(staticIpSupplyAPI.listConnections).mockResolvedValue({
+      data: {
+        data: [
+          {
+            id: 77,
+            name: 'Proxy-Cheap US',
+            protocol: 'proxy-cheap',
+            is_active: true,
+            extra_config: {
+              proxy_cheap: {
+                services: [
+                  { service_id: 'static-residential-ipv4', plan_id: 'standard' },
+                  { service_id: 'dedicated-mobile', plan_id: 'dedicated' },
+                ],
+                countries: ['US', 'GB'],
+                location_granularity: 'city',
+                city_countries: ['US'],
+                periods_months: [1, 3],
+                coupon_code: 'VIP10',
+              },
+            },
+          },
+        ],
+      },
+    } as never)
+    vi.mocked(staticIpSupplyAPI.listRoutes).mockResolvedValue({
+      data: { data: [], pagination: { page: 1, page_size: 20, total: 0, total_page: 1 } },
+    } as never)
+    vi.mocked(staticIpSupplyAPI.listRenewPlans).mockResolvedValue({
+      data: { data: [], pagination: { page: 1, page_size: 20, total: 0, total_page: 1 } },
+    } as never)
+
+    root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp(StaticIPSupply)
+    app.mount(root)
+    await vi.waitFor(() => expect(staticIpSupplyAPI.listConnections).toHaveBeenCalled())
+    await nextTick()
+    await nextTick()
+
+    const syncBtn = root.querySelector<HTMLButtonElement>('[data-testid="open-sync-offers-btn"]')!
+    syncBtn.click()
+    await nextTick()
+
+    const summary = root.querySelector('[data-testid="sync-proxy-cheap-summary"]')
+    expect(summary).not.toBeNull()
+    expect(summary?.textContent).toContain('staticIpSupply.syncDialog.proxyCheapScopeServices(count=2)')
+    expect(summary?.textContent).toContain('US, GB')
+    expect(summary?.textContent).toContain('1 / 3')
+    expect(summary?.textContent).toContain('VIP10')
+    expect(summary?.textContent).toContain('staticIpSupply.syncDialog.proxyCheapLatencyTip')
+  })
 })
