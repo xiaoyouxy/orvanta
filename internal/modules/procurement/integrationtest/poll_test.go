@@ -848,3 +848,246 @@ func TestPollAndCallback_TerminalStatesNotifyOperationTerminationHook(t *testing
 		}
 	})
 }
+
+func TestPollUpstreamStatus_ProvisionFailedAutoRefundsMemberOrder(t *testing.T) {
+	t.Run("member_order_refunds_wallet_and_syncs_parent_idempotently", func(t *testing.T) {
+		db := setupProcurementTestDB(t)
+		if err := db.AutoMigrate(
+			&userdomain.User{},
+			&walletdomain.Account{},
+			&walletdomain.Transaction{},
+			&paymentdomain.Payment{},
+			&affiliatedomain.Profile{},
+			&affiliatedomain.Commission{},
+			&affiliatedomain.WithdrawRequest{},
+			&settingsgormstore.SettingRecord{},
+		); err != nil {
+			t.Fatalf("automigrate extra tables: %v", err)
+		}
+
+		now := time.Now()
+		paidAt := now.Add(-10 * time.Minute)
+		amount := money.FromDecimal(decimal.RequireFromString("75.00"))
+
+		buyer := &userdomain.User{
+			Email:        "provision-failed-buyer@example.com",
+			PasswordHash: "hash",
+			Status:       constants.UserStatusActive,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		if err := db.Create(buyer).Error; err != nil {
+			t.Fatalf("create buyer: %v", err)
+		}
+
+		parentOrder := &orderdomain.Order{
+			OrderNo:        "PF-PARENT-001",
+			UserID:         buyer.ID,
+			Status:         constants.OrderStatusFulfilling,
+			Currency:       "CNY",
+			OriginalAmount: amount,
+			TotalAmount:    amount,
+			PaidAt:         &paidAt,
+		}
+		if err := db.Create(parentOrder).Error; err != nil {
+			t.Fatalf("create parent order: %v", err)
+		}
+
+		childOrder := &orderdomain.Order{
+			ParentID:       &parentOrder.ID,
+			OrderNo:        "PF-CHILD-001",
+			UserID:         buyer.ID,
+			Status:         constants.OrderStatusFulfilling,
+			Currency:       "CNY",
+			OriginalAmount: amount,
+			TotalAmount:    amount,
+			PaidAt:         &paidAt,
+		}
+		if err := db.Create(childOrder).Error; err != nil {
+			t.Fatalf("create child order: %v", err)
+		}
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"order_id": 6001,
+				"order_no": "UP-PF-6001",
+				"status":   "provision_failed",
+			})
+		}))
+		defer server.Close()
+
+		connSvc := newTestSiteConnectionService(db, "test-key", t.TempDir())
+		conn, err := connSvc.Create(siteconnectionapp.CreateInput{
+			Name:      "poll-provision-failed-member",
+			BaseURL:   server.URL,
+			ApiKey:    "k",
+			ApiSecret: "s",
+			Protocol:  constants.ConnectionProtocolDujiaoNext,
+		})
+		if err != nil {
+			t.Fatalf("create connection: %v", err)
+		}
+
+		proc := createTestProcurementOrder(t, db, conn.ID, childOrder.ID, childOrder.OrderNo, constants.ProcurementStatusAccepted)
+		if err := db.Model(proc).Updates(map[string]any{
+			"upstream_order_id": uint(6001),
+			"upstream_order_no": "UP-PF-6001",
+			"expected_quantity": 2,
+		}).Error; err != nil {
+			t.Fatalf("update procurement order: %v", err)
+		}
+
+		walletStore := walletgormstore.New(db)
+		walletSvc := walletapp.NewService(walletapp.Options{
+			Repository:   walletStore,
+			Transactions: walletStore,
+		})
+		orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+		refundSvc := orderrefund.New(
+			orderStore,
+			usergormstore.New(db),
+			affiliateapp.NewService(affiliategormstore.New(db), nil, nil, nil, nil, nil),
+			settingsapp.NewService(settingsgormstore.New(db)),
+			walletSvc,
+			paymentgormstore.New(db, "test-guest-credential-secret-with-32-bytes"),
+		)
+		refundPort := &flakyAutoRefundPort{
+			refunder: orderwiring.NewAutoRefunder(orderStore, refundSvc),
+		}
+		termHook := &recordingOperationTerminationHook{}
+
+		svc := procurementapp.NewService(procurementapp.Options{
+			Repository:               procurementgormstore.New(db),
+			Orders:                   procurementorder.New(orderStore),
+			Connections:              procurementupstream.New(connSvc),
+			OrderLifecycle:           procurementgormstore.NewLifecycle(db, nil, nil, config.EmailConfig{}),
+			OrderRefund:              refundPort,
+			OperationTerminationHook: termHook,
+		})
+
+		if err := svc.PollUpstreamStatus(proc.ID); err != nil {
+			t.Fatalf("PollUpstreamStatus: %v", err)
+		}
+
+		var updatedProc ProcurementOrder
+		if err := db.First(&updatedProc, proc.ID).Error; err != nil {
+			t.Fatalf("reload procurement order: %v", err)
+		}
+		if updatedProc.Status != constants.ProcurementStatusFailedDefinitive {
+			t.Fatalf("expected procurement status %q, got %q", constants.ProcurementStatusFailedDefinitive, updatedProc.Status)
+		}
+
+		var updatedChild orderdomain.Order
+		if err := db.First(&updatedChild, childOrder.ID).Error; err != nil {
+			t.Fatalf("reload child order: %v", err)
+		}
+		if updatedChild.Status != constants.OrderStatusRefunded || !updatedChild.RefundedAmount.Decimal.Equal(amount.Decimal) {
+			t.Fatalf("expected child order refunded 75.00, got status=%q refunded=%s", updatedChild.Status, updatedChild.RefundedAmount.String())
+		}
+
+		var updatedParent orderdomain.Order
+		if err := db.First(&updatedParent, parentOrder.ID).Error; err != nil {
+			t.Fatalf("reload parent order: %v", err)
+		}
+		if updatedParent.Status != constants.OrderStatusRefunded || !updatedParent.RefundedAmount.Decimal.Equal(amount.Decimal) {
+			t.Fatalf("expected parent order refunded 75.00, got status=%q refunded=%s", updatedParent.Status, updatedParent.RefundedAmount.String())
+		}
+
+		acct, err := walletStore.GetAccountByUserID(buyer.ID)
+		if err != nil || acct == nil || !acct.Balance.Decimal.Equal(amount.Decimal) {
+			t.Fatalf("expected buyer wallet balance 75.00, got acct=%+v err=%v", acct, err)
+		}
+
+		wantRef := fmt.Sprintf("proc_order_refund:%d", proc.ID)
+		var txnCount int64
+		if err := db.Model(&walletdomain.Transaction{}).Where("reference = ?", wantRef).Count(&txnCount).Error; err != nil || txnCount != 1 {
+			t.Fatalf("expected 1 wallet refund txn with ref %s, got count=%d err=%v", wantRef, txnCount, err)
+		}
+
+		hooks := termHook.snapshot()
+		if len(hooks) != 1 || hooks[0].LocalOrderID != childOrder.ID || hooks[0].Status != constants.StaticIPOperationStatusFailed {
+			t.Fatalf("expected 1 failed termination hook for child order %d, got %+v", childOrder.ID, hooks)
+		}
+		if refundPort.totalCalls != 1 {
+			t.Fatalf("expected 1 auto-refund call, got %d", refundPort.totalCalls)
+		}
+
+		if err := svc.HandleUpstreamCallback(proc.ID, "provision_failed", nil); err != nil {
+			t.Fatalf("replay HandleUpstreamCallback: %v", err)
+		}
+		if refundPort.totalCalls != 1 {
+			t.Fatalf("expected replay callback to skip auto-refund, totalCalls=%d", refundPort.totalCalls)
+		}
+		if len(termHook.snapshot()) != 1 {
+			t.Fatalf("expected replay callback not to duplicate termination hook, got %+v", termHook.snapshot())
+		}
+		acctAfterReplay, err := walletStore.GetAccountByUserID(buyer.ID)
+		if err != nil || acctAfterReplay == nil || !acctAfterReplay.Balance.Decimal.Equal(amount.Decimal) {
+			t.Fatalf("expected buyer wallet balance unchanged at 75.00 after replay, got acct=%+v err=%v", acctAfterReplay, err)
+		}
+		var txnCountAfterReplay int64
+		if err := db.Model(&walletdomain.Transaction{}).Where("reference = ?", wantRef).Count(&txnCountAfterReplay).Error; err != nil || txnCountAfterReplay != 1 {
+			t.Fatalf("expected wallet txn count unchanged at 1 after replay, got count=%d err=%v", txnCountAfterReplay, err)
+		}
+	})
+
+	t.Run("guest_order_stays_rejected_without_wallet_refund", func(t *testing.T) {
+		db := setupProcurementTestDB(t)
+		now := time.Now()
+		paidAt := now.Add(-10 * time.Minute)
+		amount := money.FromDecimal(decimal.RequireFromString("50.00"))
+
+		guestOrder := &orderdomain.Order{
+			OrderNo:        "PF-GUEST-001",
+			UserID:         0,
+			GuestEmail:     "guest-pf@example.com",
+			Status:         constants.OrderStatusFulfilling,
+			Currency:       "CNY",
+			OriginalAmount: amount,
+			TotalAmount:    amount,
+			PaidAt:         &paidAt,
+		}
+		if err := db.Create(guestOrder).Error; err != nil {
+			t.Fatalf("create guest order: %v", err)
+		}
+
+		proc := createTestProcurementOrder(t, db, 1, guestOrder.ID, guestOrder.OrderNo, constants.ProcurementStatusAccepted)
+		refundStub := &recordingAutoRefundPort{}
+		termHook := &recordingOperationTerminationHook{}
+		orderStore := ordergormstore.New(db, "test-guest-credential-secret-with-32-bytes")
+
+		svc := procurementapp.NewService(procurementapp.Options{
+			Repository:               procurementgormstore.New(db),
+			Orders:                   procurementorder.New(orderStore),
+			OrderRefund:              refundStub,
+			OperationTerminationHook: termHook,
+		})
+
+		if err := svc.HandleUpstreamCallback(proc.ID, "provision_failed", nil); err != nil {
+			t.Fatalf("HandleUpstreamCallback guest provision_failed: %v", err)
+		}
+
+		var updatedProc ProcurementOrder
+		if err := db.First(&updatedProc, proc.ID).Error; err != nil {
+			t.Fatalf("reload procurement order: %v", err)
+		}
+		if updatedProc.Status != constants.ProcurementStatusRejected {
+			t.Fatalf("expected guest procurement status %q, got %q", constants.ProcurementStatusRejected, updatedProc.Status)
+		}
+		if len(refundStub.inputs) != 0 {
+			t.Fatalf("expected no wallet refund for guest order, got %+v", refundStub.inputs)
+		}
+		var updatedGuest orderdomain.Order
+		if err := db.First(&updatedGuest, guestOrder.ID).Error; err != nil {
+			t.Fatalf("reload guest order: %v", err)
+		}
+		if updatedGuest.Status != constants.OrderStatusPaid {
+			t.Fatalf("expected guest order rolled back to %q, got %q", constants.OrderStatusPaid, updatedGuest.Status)
+		}
+		hooks := termHook.snapshot()
+		if len(hooks) != 1 || hooks[0].LocalOrderID != guestOrder.ID || hooks[0].Status != constants.StaticIPOperationStatusFailed {
+			t.Fatalf("expected 1 failed termination hook for guest order, got %+v", hooks)
+		}
+	})
+}

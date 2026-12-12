@@ -8,6 +8,7 @@ import (
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/logger"
 	procurementcontract "github.com/dujiao-next/internal/modules/procurement/contract"
+	procurementdomain "github.com/dujiao-next/internal/modules/procurement/domain"
 )
 
 // HandleUpstreamCallback 处理上游回调通知
@@ -341,12 +342,48 @@ func (s *Service) HandleUpstreamCallback(procurementOrderID uint, upstreamStatus
 			"error_message": errMsg,
 			"updated_at":    now,
 		}
-		rejected, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, constants.ProcurementStatusRejected, updates)
+		var localOrder *procurementdomain.LocalOrder
+		if s.orderRepo != nil && procOrder.LocalOrderID > 0 {
+			localOrder, _ = s.orderRepo.GetByID(procOrder.LocalOrderID)
+		}
+		targetStatus := constants.ProcurementStatusRejected
+		if localOrder != nil && localOrder.UserID > 0 {
+			targetStatus = constants.ProcurementStatusFailedDefinitive
+		}
+		updated, err := s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, targetStatus, updates)
 		if err != nil {
 			return fmt.Errorf("update procurement status (provision_failed): %w", err)
 		}
-		if !rejected {
+		if !updated {
 			return nil
+		}
+		if targetStatus == constants.ProcurementStatusFailedDefinitive && s.OrderRefund != nil {
+			qty := procOrder.ExpectedQuantity
+			if qty <= 0 {
+				qty = 1
+			}
+			if refundErr := s.OrderRefund.RefundProcurementFailure(procurementcontract.AutoRefundInput{
+				OrderID:     procOrder.LocalOrderID,
+				FailedCount: qty,
+				TotalCount:  qty,
+				Reference:   fmt.Sprintf("proc_order_refund:%d", procOrder.ID),
+				Remark:      errMsg,
+			}); refundErr != nil {
+				logger.Errorw("procurement_auto_refund_failed",
+					"procurement_order_id", procOrder.ID,
+					"local_order_id", procOrder.LocalOrderID,
+					"error", refundErr,
+				)
+			}
+			if localOrder != nil && localOrder.ParentID != nil && s.orderLifecycle != nil {
+				if _, syncErr := s.orderLifecycle.SyncParentStatus(*localOrder.ParentID, now); syncErr != nil {
+					logger.Warnw("procurement_provision_failed_sync_parent_status_failed",
+						"procurement_order_id", procOrder.ID,
+						"parent_order_id", *localOrder.ParentID,
+						"error", syncErr,
+					)
+				}
+			}
 		}
 		if s.operationTerminationHook != nil {
 			if hookErr := s.operationTerminationHook.MarkOperationTerminatedByOrderID(procOrder.LocalOrderID, constants.StaticIPOperationStatusFailed, errMsg); hookErr != nil {
